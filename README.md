@@ -51,11 +51,14 @@ installation (python.org installer), not the Microsoft Store one: the sandbox ma
 Run the guest agent inside the Windows VM (Hyper-V, VirtualBox, another machine) and point the host at it:
 
 ```
-python -m claude_arms.guest --bind auto --token-file C:\arms-token.txt
+python -m claude_arms.guest --bind auto --token-file %LOCALAPPDATA%\claude-arms\guest-token.txt
 ```
 
-(copy the `claude_arms` folder there; the standard library is all it needs). Then, in the environment that starts
-Claude Code:
+(copy the `claude_arms` folder there; the standard library is all it needs). Keep the token file under
+`%LOCALAPPDATA%` (only your account can read it there; on Linux/macOS it is created with mode 0600), never in a
+shared folder such as `C:\`. If the file already holds a token the agent reuses it, also after a restart (with
+`--supervise` too); delete the file to get a new token. The agent prints a loud warning if it would listen on a
+non-private address. Then, in the environment that starts Claude Code:
 
 ```
 set ARMS_WORLD_URL=http://<vm-ip>:47801
@@ -67,9 +70,11 @@ it on a private network.
 
 ### The real desktop (opt-in)
 
-Set `ARMS_ALLOW_HOST=1` in the environment that starts Claude Code, then Claude must call `set_target host`
-(or set `ARMS_TARGET=host`). The model cannot enable this itself. On the host, a fail-safe corner/hotkey and
-yield-to-human protect you (see below).
+Set **both** `ARMS_ALLOW_HOST=1` and `ARMS_TARGET=host` in the environment that starts Claude Code, then start
+(or restart) it. That is the only way to reach your real desktop: the model cannot switch to it at runtime.
+`set_target host` works only in a server started this way (Claude can then move between `world` and `host`); in
+any other server it answers that the user has to restart with those settings. On the host, fail-safe corners and
+a hotkey, yield-to-human and a denylist for lock / sign-out / shut-down keys and commands protect you (see below).
 
 ## Tools
 
@@ -88,7 +93,7 @@ yield-to-human protect you (see below).
 | `world_status` | State of the world and the active target |
 | `world_start` | Start the parallel world and target it |
 | `world_stop` | Close the world (a sandbox is discarded) |
-| `set_target` | `world` or `host` (host only if allowed) |
+| `set_target` | `world` or `host` (host only in a server started with `ARMS_ALLOW_HOST=1` and `ARMS_TARGET=host`) |
 
 Actions return a fresh screenshot by default (`ARMS_AUTO_SCREENSHOT`). Coordinates refer to the last screenshot.
 
@@ -98,17 +103,17 @@ Environment variables, read when the MCP server starts. Out-of-range numbers are
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `ARMS_ALLOW_HOST` | `0` | Allow targeting the real desktop |
-| `ARMS_TARGET` | `world` | Initial target: `world` or `host` |
+| `ARMS_ALLOW_HOST` | `0` | Allow the real desktop (needs `ARMS_TARGET=host` too) |
+| `ARMS_TARGET` | `world` | Initial target; `host` together with `ARMS_ALLOW_HOST=1` enables the real desktop |
 | `ARMS_MAX_SIDE` | `1280` | Screenshot long side in px (256-4096) |
 | `ARMS_AUTO_SCREENSHOT` | `1` | Attach a screenshot to every action |
 | `ARMS_SETTLE_MS` | `400` | Wait after an action before the screenshot (0-10000) |
 | `ARMS_DRAW_CURSOR` | `1` | Draw the cursor into screenshots |
 | `ARMS_RATE_LIMIT` | `120` | Actions per minute (1-6000) |
 | `ARMS_RATE_BURST` | `20` | Burst size (1-1000) |
-| `ARMS_FAILSAFE_CORNER` | `1` | Top-left corner stops host control |
+| `ARMS_FAILSAFE_CORNER` | `1` | Any corner of any screen stops host control |
 | `ARMS_FAILSAFE_HOTKEY` | `ctrl+alt+f12` | Hotkey that stops host control (empty = off) |
-| `ARMS_YIELD_TO_HUMAN` | `1` | Pause host actions after human input |
+| `ARMS_YIELD_TO_HUMAN` | `1` | Stop/refuse host actions when a human uses the PC |
 | `ARMS_ALLOW_SECRETS` | `0` | Allow `type_text` to type secret-looking text |
 | `ARMS_STATE_DIR` | `%LOCALAPPDATA%\claude-arms` | State folder (world files, audit log) |
 | `ARMS_AUDIT_LOG` | `<state dir>\audit.jsonl` | Audit log path |
@@ -123,18 +128,28 @@ Environment variables, read when the MCP server starts. Out-of-range numbers are
 
 ## Safety
 
-- Parallel world by default; real desktop needs `ARMS_ALLOW_HOST=1` plus `set_target host`.
+- Parallel world by default; the real desktop needs `ARMS_ALLOW_HOST=1` and `ARMS_TARGET=host` set by you
+  before the server starts. The model cannot switch to it.
 - Rate limiting (token bucket).
-- Fail-safe: mouse to the top-left corner or `ctrl+alt+f12` stops host control until the MCP server restarts.
-- Yield to human: your own input pauses the next host action.
-- Secret heuristics refuse to type passwords/keys/card numbers.
-- Audit log of every action, typed text redacted.
-- Guest agent: token auth, single-interface bind, DNS-rebinding and browser-origin checks.
+- Fail-safe: the mouse in any corner of any screen, or `ctrl+alt+f12`, stops host control until the MCP server
+  restarts. It is also checked between input batches, so a long `type_text` stops mid-way; while it is tripped
+  every host call (screenshots too) is refused.
+- Yield to human: your own input refuses the next host action and stops a running one (sampled; see SECURITY.md).
+- Host denylist: `win+l`, `win+x`, `ctrl+alt+delete`, `alt+f4` on the desktop/taskbar, and typed
+  shutdown/restart/sign-out/lock commands are refused on the real desktop.
+- Secret heuristics refuse to type text that looks like a password, key, PIN or one-time code (a heuristic, not
+  a guarantee).
+- Audit log of every action; on the host typed text is stored only as length + a keyed fingerprint.
+- Guest agent: token auth with back-off, single-interface bind, DNS-rebinding and browser-origin checks, request
+  deadline and connection cap.
+- The launchers run from the plugin folder, so code planted in your project folder is never imported.
 - The agent powers off an OS only inside Windows Sandbox (guard against the host being shut down).
 
 Details and the threat model: [SECURITY.md](SECURITY.md).
 
-**Audit log:** `%LOCALAPPDATA%\claude-arms\audit.jsonl` (JSON lines), or `ARMS_AUDIT_LOG`.
+**Audit log:** `%LOCALAPPDATA%\claude-arms\audit.jsonl` (JSON lines), or `ARMS_AUDIT_LOG`. At 10 MB it is
+renamed to `audit.jsonl.1` (older files shift up to `.9`), so about 100 MB of history is kept. If the log cannot
+be written, every tool result says so.
 
 ## Status and limitations
 
@@ -161,8 +176,9 @@ Details and the threat model: [SECURITY.md](SECURITY.md).
 python -m unittest discover -s tests -t .
 ```
 
-80 tests, fake backend. CI runs them on Windows with Python 3.9 and 3.13. Three tests in `tests/test_world.py`
-need a Windows Python install and fail on Linux, so Linux is not in the CI matrix.
+130 tests, fake backends only (nothing touches the real mouse, keyboard or power state). CI runs them on
+Windows and Ubuntu with Python 3.9 and 3.13; the tests that need Windows (Windows Sandbox preparation, the `.cmd`
+launcher) skip themselves on Ubuntu.
 
 ## Troubleshooting
 
@@ -171,6 +187,11 @@ need a Windows Python install and fail on Linux, so Linux is not in the CI matri
 - **"FAIL-SAFE TRIPPED"**: you or the corner/hotkey stopped host control; reconnect the server with `/mcp`.
 - **"a human is using this PC"**: the action was skipped because you touched the mouse/keyboard; take a screenshot
   and retry, or use the world.
+- **"STOPPED after N of M ..."**: a host action was interrupted (fail-safe or your input); only the first N
+  characters/keys were sent.
+- **"refused on the user's real desktop"**: lock, sign-out and shut-down keys or commands; do it yourself.
+- **"switching to the user's real desktop needs the user's own decision"**: restart Claude Code with
+  `ARMS_ALLOW_HOST=1` and `ARMS_TARGET=host` if you want host control.
 - **World does not start**: read `boot.log` and `guest.log` in `<state dir>\world\exchange`;
   the Microsoft Store Python cannot be shared with the sandbox.
 - **Refused to type text**: it looked like a secret; type it yourself, or set `ARMS_ALLOW_SECRETS=1`.

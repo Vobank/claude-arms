@@ -4,6 +4,29 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Security
+- The real desktop is enabled only by `ARMS_ALLOW_HOST=1` together with `ARMS_TARGET=host` at startup;
+  `set_target host` can no longer switch to it at runtime (it tells the model to ask the user to restart).
+- Host input is interruptible: the fail-safe and human activity are checked between input batches, a stopped
+  action reports how much was sent, and human input is no longer erased by the post-action re-baseline.
+- Host denylist for `win+l`, `win+x`, `ctrl+alt+delete`, `alt+f4` on the shell, and typed shutdown / restart /
+  sign-out / lock commands.
+- The fail-safe trips in every corner of every monitor; while tripped, every host call is refused.
+- Audit log: host typed text is stored as length + keyed fingerprint only; write failures are reported; rotation
+  keeps 9 numbered files.
+- Secret heuristics recognise `pass:`, `pwd`, "password is ...", PINs and OTP/2FA codes.
+- Handshake accepts only RFC 1918 IPv4; sandbox log tails are sanitized and labelled untrusted.
+- Guest agent: request deadline, connection cap, global auth back-off, NaN/Infinity -> 400, stable token across
+  restarts, warning for non-private bind addresses, `shutdown.exe` by full path.
+- MCP server: deep nesting, empty batches and non-finite numbers are handled cleanly.
+- Launchers change into the plugin folder (no imports from an untrusted working directory); `bin/claude-arms`
+  is executable in git; the `.cmd` launcher checks for Python 3.9+.
+
+### Changed
+- CI runs on Windows and Ubuntu; 130 tests.
+
 ## [0.1.0] - 2026-11-21
 
 ### Added
