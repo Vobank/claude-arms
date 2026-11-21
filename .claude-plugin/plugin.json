@@ -1,0 +1,23 @@
+{
+  "name": "arms",
+  "displayName": "Arms",
+  "version": "0.1.0",
+  "description": "Hands and eyes for Claude Code on Windows: screenshots, mouse and keyboard, window control. Works in a parallel world (Windows Sandbox or a VM) so you keep your own mouse and keyboard; the real desktop only when you allow it. Fail-safe corner and hotkey, rate limits, audit log. Pure Python standard library.",
+  "author": {
+    "name": "Vobank",
+    "url": "https://github.com/Vobank"
+  },
+  "homepage": "https://github.com/Vobank/claude-arms",
+  "repository": "https://github.com/Vobank/claude-arms",
+  "license": "MIT",
+  "keywords": [
+    "computer-use",
+    "mcp",
+    "windows",
+    "automation",
+    "screenshot",
+    "mouse",
+    "keyboard",
+    "sandbox"
+  ]
+}
