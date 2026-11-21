@@ -2,8 +2,9 @@
 
 A :class:`Session` owns the active target (``world`` or ``host``), the last
 screenshot geometry per target, and the safety layer. Every input action goes
-through :meth:`Session._act`: target check -> fail-safe / human-yield (host) ->
-rate limit -> coordinate mapping -> backend call -> audit -> follow-up screenshot.
+through :meth:`Session._act`: target check -> rate limit (may wait) -> fail-safe /
+human-yield (host, checked after the wait so input during it is not missed) -> backend
+call -> audit -> follow-up screenshot (withheld on the host once the fail-safe trips).
 """
 
 from __future__ import annotations
@@ -21,8 +22,8 @@ from . import keys as K
 from .backends.base import BUTTONS, Backend, BackendError, BackendUnavailable, InputAborted
 from .config import Config, valid_hotkey
 from .geometry import GeometryError, Rect, View, full_view, zoom_view
-from .safety import (AuditLog, HostGuard, RateLimiter, SafetyError, check_host_keys, check_host_text,
-                     check_target_point, secret_guard, summarize_args)
+from .safety import (AuditLog, HostGuard, RateLimiter, SafetyError, check_host_combos, check_host_keys,
+                     check_host_text, check_target_point, has_alt_f4, secret_guard, summarize_args)
 
 log = logging.getLogger("claude_arms")
 
@@ -331,8 +332,17 @@ class Session:
 
     # --- screenshots ---
     def _capture(self, be: Backend, view: View, follow_up: bool = False) -> List[Dict]:
-        """``follow_up``: the automatic screenshot after an action (the model has not looked yet)."""
+        """``follow_up``: the automatic screenshot after an action (the model has not looked yet).
+
+        On the host the fail-safe is checked before and after the capture (it can trip during the
+        settle delay or the capture itself): a tripped fail-safe means no image of the real desktop.
+        """
+        host_guard = self.guard if self.target == "host" else None
+        if host_guard is not None:
+            self._check_tripped(host_guard)
         cap = be.capture(view.src, view.width, view.height, self.cfg.draw_cursor)
+        if host_guard is not None:
+            self._check_tripped(host_guard)
         self.views[self.target] = view
         if self.target == "host" and self.guard is not None:
             if follow_up:
@@ -348,6 +358,13 @@ class Session:
             desc += (" WARNING: the frame is completely black - the screen may be locked, asleep, or (for a "
                      "sandbox/VM) its window minimized; see README 'Limitations'.")
         return [text_block(desc), image_block(cap.png)]
+
+    def _check_tripped(self, guard: HostGuard) -> None:
+        try:
+            guard.check_tripped()
+        except SafetyError:
+            self.audit.write({"target": "host", "result": "refused", "reason": "fail-safe tripped"})
+            raise
 
     def _current_view(self, be: Backend) -> View:
         v = self.views.get(self.target)
@@ -384,16 +401,16 @@ class Session:
         """Run ``fn(backend, abort)``; ``abort`` is the host guard's watcher (None in the world)."""
         be = self.backend()
         guard = self.guard if self.target == "host" else None
+        try:
+            self.rate.acquire()  # may sleep: the human check below must come after it
+        except SafetyError as e:
+            self.audit.write({"tool": tool, "target": self.target, "result": "rate-limited"})
+            raise ToolError(str(e))
         if guard is not None:
             try:
                 guard.before_action()
             except SafetyError as e:
                 raise self._refuse(tool, args, e)
-        try:
-            self.rate.acquire()
-        except SafetyError as e:
-            self.audit.write({"tool": tool, "target": self.target, "result": "rate-limited"})
-            raise ToolError(str(e))
         entry = {"tool": tool, "target": self.target, "args": summarize_args(tool, args, self.target)}
         aborted: Optional[str] = None
         try:
@@ -424,6 +441,8 @@ class Session:
             self.sleep(self.cfg.settle_ms / 1000.0)
             try:
                 content += self._capture(be, self._current_view(be), follow_up=True)
+            except SafetyError as e:
+                content.append(text_block("(no follow-up screenshot: %s)" % e))
             except BackendUnavailable as e:
                 if self.target == "world":
                     raise self._world_failed(e)
@@ -449,7 +468,7 @@ class Session:
                 base = full_view(be.monitors(), cur.monitor if cur else 1, self.cfg.max_side)
             view = zoom_view(base, _region(region), self.cfg.max_side) if region is not None else base
             return self._capture(be, view)
-        except GeometryError as e:
+        except (GeometryError, SafetyError) as e:
             raise ToolError(str(e))
         except BackendUnavailable as e:
             if self.target == "world":
@@ -563,7 +582,15 @@ class Session:
             except SafetyError as e:
                 raise self._refuse("press_keys", args, e)
 
+        recheck = self.target == "host" and has_alt_f4(combos)
+
         def do(be: Backend, abort) -> str:
+            if recheck:  # the foreground may have changed while the rate limiter waited
+                try:
+                    fg_now = be.foreground_class()
+                except Exception:
+                    fg_now = None
+                check_host_combos(combos, fg_now)
             be.press_keys(combos, abort=abort)
             return "Pressed %s." % " ".join("+".join(c) for c in combos)
         return self._act("press_keys", args, do, keyboard=True)
@@ -613,6 +640,8 @@ class Session:
             be = self.backend()
             try:
                 content += self._capture(be, self._current_view(be))
+            except SafetyError as e:
+                raise ToolError(str(e))
             except BackendUnavailable as e:
                 if self.target == "world":
                     raise self._world_failed(e)

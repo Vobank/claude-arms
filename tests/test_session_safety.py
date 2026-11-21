@@ -413,6 +413,59 @@ class AbortMidActionTest(Base):
             s.call("press_keys", {"keys": "down down down down", "screenshot": False})
         self.assertIn("1 of 4", str(cm.exception))
 
+    def keys_sent(self):
+        return [c for e in self.host.log if e["op"] == "keys" for c in e["combos"]]
+
+    def test_input_during_the_rate_limit_wait_stops_the_action(self):
+        s = self.host_session(ARMS_RATE_LIMIT="60", ARMS_RATE_BURST="1")
+
+        def human_types_while_we_wait(seconds):
+            self.host.tick += 1
+        s.rate.sleep = human_types_while_we_wait
+        s.call("press_keys", {"keys": "a", "screenshot": False})  # uses the only token: no wait
+        with self.assertRaises(ToolError) as cm:
+            s.call("press_keys", {"keys": "b", "screenshot": False})  # waits ~1 s for a token
+        self.assertIn("human", str(cm.exception))
+        self.assertEqual(self.keys_sent(), [["a"]])  # "b" was never sent: the input was not erased
+
+    def test_failsafe_during_the_settle_delay_withholds_the_follow_up_screenshot(self):
+        s = self.host_session()
+
+        def flick_to_corner(seconds):
+            self.host.cursor = (0, 0)
+        s.sleep = flick_to_corner  # the delay before the automatic follow-up screenshot
+        captures = len([e for e in self.host.log if e["op"] == "capture"])
+        out = s.call("press_keys", {"keys": "a"})
+        self.assertEqual([c for c in out if c["type"] == "image"], [])
+        self.assertIn("FAIL-SAFE", " ".join(c.get("text", "") for c in out))
+        self.assertEqual(len([e for e in self.host.log if e["op"] == "capture"]), captures)
+        self.assertIsNotNone(s.guard.tripped)
+
+    def test_failsafe_during_a_capture_withholds_the_image(self):
+        s = self.host_session()
+        real_capture = self.host.capture
+
+        def capture_then_flick(*a, **kw):
+            cap = real_capture(*a, **kw)
+            self.host.cursor = (2559, 1439)
+            return cap
+        self.host.capture = capture_then_flick
+        with self.assertRaises(ToolError) as cm:
+            s.call("screenshot", {})
+        self.assertIn("FAIL-SAFE", str(cm.exception))
+
+    def test_alt_f4_foreground_is_rechecked_right_before_sending(self):
+        s = self.host_session(ARMS_RATE_LIMIT="60", ARMS_RATE_BURST="1")
+        s.call("press_keys", {"keys": "a", "screenshot": False})
+
+        def desktop_comes_to_front(seconds):
+            self.host.fg_class = "Progman"
+        s.rate.sleep = desktop_comes_to_front
+        with self.assertRaises(ToolError) as cm:
+            s.call("press_keys", {"keys": "alt+f4", "screenshot": False})
+        self.assertIn("shut-down", str(cm.exception))
+        self.assertEqual(self.keys_sent(), [["a"]])
+
     def test_world_actions_are_not_interrupted(self):
         s = self.session()
         s.call("type_text", {"text": self.TEXT, "screenshot": False})

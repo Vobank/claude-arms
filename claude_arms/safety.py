@@ -184,12 +184,17 @@ _SPELL = {"space": " ", "slash": "/", "minus": "-", "period": ".", "comma": ",",
           "backslash": "\\", "semicolon": ";", "equals": "="}
 
 
-def check_host_keys(combos: Sequence[Sequence[str]], foreground_class: Optional[str]) -> None:
+def has_alt_f4(combos: Sequence[Sequence[str]]) -> bool:
+    return any({"alt", "f4"} <= _family(c) for c in combos)
+
+
+def check_host_combos(combos: Sequence[Sequence[str]], foreground_class: Optional[str]) -> None:
     """Refuse key combos that lock, sign out of or shut down the user's real computer.
 
     ``foreground_class`` is the window class of the foreground window, or None if unknown.
     alt+f4 is allowed only as the first (and only) alt+f4 of the call while a known, non-shell
-    window is in front: alt+f4 on the desktop or taskbar opens the shut-down dialog.
+    window is in front: alt+f4 on the desktop or taskbar opens the shut-down dialog. The caller
+    checks again right before sending (the foreground can change while the rate limiter waits).
     """
     alt_f4 = 0
     for i, combo in enumerate(combos):
@@ -208,6 +213,11 @@ def check_host_keys(combos: Sequence[Sequence[str]], foreground_class: Optional[
                 raise SafetyError("refused on the user's real desktop: send alt+f4 on its own, as the first key of "
                                   "a call - after other keys (or a first alt+f4) the desktop may be in front and "
                                   "alt+f4 would open the shut-down dialog.")
+
+
+def check_host_keys(combos: Sequence[Sequence[str]], foreground_class: Optional[str]) -> None:
+    """:func:`check_host_combos` plus the typed-command check on keys spelled out one by one."""
+    check_host_combos(combos, foreground_class)
     spelled = "".join(_SPELL.get(c[0], c[0] if len(c[0]) == 1 else "") for c in combos if len(c) == 1)
     if spelled:
         check_host_text(spelled)
