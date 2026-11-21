@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 
 from .base import AbortCheck, Backend, BackendError, BackendUnavailable, Capture
 from ..geometry import Monitor, Rect
+from ..sanitize import UNTRUSTED, clean
 
 MAX_RESPONSE = 64 * 1024 * 1024
 
@@ -87,7 +88,9 @@ class RemoteBackend(Backend):
             raise AuthFailed("the world agent rejected the token (it may have restarted)")
         if resp.status != 200:
             msg = payload.get("error") if isinstance(payload, dict) else None
-            raise BackendError("world: %s" % (msg or "HTTP %d" % resp.status))
+            if msg:  # written inside the world, which may be compromised
+                raise BackendError("world agent error (HTTP %d) [%s]: <<%s>>" % (resp.status, UNTRUSTED, clean(msg, 300)))
+            raise BackendError("world: HTTP %d" % resp.status)
         if not isinstance(payload, dict):
             raise BackendError("the world agent sent an unexpected response")
         return payload

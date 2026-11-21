@@ -175,11 +175,19 @@ def running_sandbox_processes() -> List[str]:
 
 
 def tail(path: str, max_bytes: int = 1500) -> str:
+    """At most the last ``max_bytes`` bytes of a file (never the whole file: the sandbox writes it)."""
     try:
         with open(path, "rb") as f:
             f.seek(0, 2)
             size = f.tell()
             f.seek(max(0, size - max_bytes))
-            return f.read().decode("utf-8", "replace")
+            return f.read(max_bytes).decode("utf-8", "replace")
     except OSError:
         return ""
+
+
+def file_size(path: str) -> int:
+    try:
+        return os.path.getsize(path)
+    except OSError:
+        return 0
