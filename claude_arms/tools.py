@@ -1,0 +1,551 @@
+"""The MCP tools: schemas plus the session that executes them.
+
+A :class:`Session` owns the active target (``world`` or ``host``), the last
+screenshot geometry per target, and the safety layer. Every input action goes
+through :meth:`Session._act`: target check -> fail-safe / human-yield (host) ->
+rate limit -> coordinate mapping -> backend call -> audit -> follow-up screenshot.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import logging
+import time
+from typing import Any, Callable, Dict, List, Optional
+
+from . import keys as K
+from .backends.base import BUTTONS, Backend, BackendError, BackendUnavailable
+from .config import Config
+from .geometry import GeometryError, Rect, View, full_view, zoom_view
+from .safety import (AuditLog, HostGuard, RateLimiter, SafetyError, check_target_point, secret_guard,
+                     summarize_args)
+
+log = logging.getLogger("claude_arms")
+
+
+class ToolError(Exception):
+    """Reported to the model as a tool result with isError=true."""
+
+
+HOST_DISABLED = (
+    "Host control (the user's real desktop) is disabled - this is the safe default. Use the parallel world "
+    "instead (world_start). Only the user can enable host control, by setting ARMS_ALLOW_HOST=1 in the "
+    "environment that starts Claude Code and restarting it; do not ask them to unless the task truly needs "
+    "their real desktop.")
+
+INSTRUCTIONS = (
+    "claude-arms gives you eyes (screenshot) and hands (click, type_text, press_keys, ...) on a Windows desktop. "
+    "Default target: the parallel world, a separate disposable Windows Sandbox desktop - call world_start first. "
+    "All coordinates are pixels of the MOST RECENT screenshot on the current target. Work in a loop: look, do one "
+    "action, check the screenshot it returns. Prefer CLI tools and APIs over GUI automation. Never confirm "
+    "purchases, payments, sending messages/emails, deletions or other irreversible steps without the user's "
+    "explicit approval. If the screen changes unexpectedly or a human seems to be using the PC, stop and ask.")
+
+_SHOT_PROP = {"type": "boolean", "description": "Return a screenshot after the action (default true)."}
+_XY = {"x": {"type": "number", "description": "X in last-screenshot pixels"},
+       "y": {"type": "number", "description": "Y in last-screenshot pixels"}}
+
+
+def _schema(props: Dict[str, Any], required: Optional[List[str]] = None, shot: bool = True) -> Dict:
+    p = dict(props)
+    if shot:
+        p["screenshot"] = _SHOT_PROP
+    s: Dict[str, Any] = {"type": "object", "properties": p, "additionalProperties": False}
+    if required:
+        s["required"] = required
+    return s
+
+
+_RO = {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False}
+_ACT = {"readOnlyHint": False, "destructiveHint": True, "openWorldHint": True}
+
+TOOLS: List[Dict[str, Any]] = [
+    {"name": "screenshot",
+     "description": "Capture the current target's screen (PNG, long side <= 1280 px by default). Its pixel grid "
+                    "becomes the coordinate space for all later actions. `region` [x,y,w,h] zooms into part of "
+                    "the LAST screenshot (sharper detail). `monitor`: 1 = primary, 2.., 0 = all; resets zoom.",
+     "inputSchema": _schema({
+         "monitor": {"type": "integer", "minimum": 0, "description": "Monitor number (0 = all monitors)"},
+         "region": {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4,
+                    "description": "[x, y, width, height] in last-screenshot pixels (or in a full screenshot "
+                                   "of `monitor` if given)"}}, shot=False),
+     "annotations": dict(_RO, title="Screenshot")},
+    {"name": "click",
+     "description": "Click at (x, y) of the last screenshot.",
+     "inputSchema": _schema(dict(_XY, **{
+         "button": {"type": "string", "enum": list(BUTTONS), "default": "left"},
+         "double": {"type": "boolean", "default": False, "description": "Double-click"},
+         "modifiers": {"type": "string", "description": "Keys held during the click, e.g. 'ctrl' or 'ctrl+shift'"}}),
+         ["x", "y"]),
+     "annotations": dict(_ACT, title="Click")},
+    {"name": "move",
+     "description": "Move the mouse to (x, y) without clicking (hover).",
+     "inputSchema": _schema(dict(_XY), ["x", "y"]),
+     "annotations": dict(_ACT, destructiveHint=False, title="Move mouse")},
+    {"name": "drag",
+     "description": "Press at (x, y), drag to (to_x, to_y), release.",
+     "inputSchema": _schema(dict(_XY, **{
+         "to_x": {"type": "number"}, "to_y": {"type": "number"},
+         "button": {"type": "string", "enum": list(BUTTONS), "default": "left"}}), ["x", "y", "to_x", "to_y"]),
+     "annotations": dict(_ACT, title="Drag")},
+    {"name": "scroll",
+     "description": "Scroll the mouse wheel at (x, y).",
+     "inputSchema": _schema(dict(_XY, **{
+         "direction": {"type": "string", "enum": ["up", "down", "left", "right"]},
+         "amount": {"type": "integer", "minimum": 1, "maximum": 50, "default": 3,
+                    "description": "Wheel notches"}}), ["x", "y", "direction"]),
+     "annotations": dict(_ACT, destructiveHint=False, title="Scroll")},
+    {"name": "type_text",
+     "description": "Type text into the focused control (any language/emoji; layout independent). "
+                    "\\n = Enter, \\t = Tab. Click the field first. Refuses text that looks like a secret.",
+     "inputSchema": _schema({"text": {"type": "string", "maxLength": K.MAX_TEXT}}, ["text"]),
+     "annotations": dict(_ACT, title="Type text")},
+    {"name": "press_keys",
+     "description": "Press a key or combo, e.g. 'enter', 'ctrl+s', 'alt+f4', 'ctrl+shift+esc'. Space-separate "
+                    "a sequence: 'ctrl+a delete'. Names: ctrl alt shift win enter esc tab space backspace "
+                    "delete home end pageup pagedown up down left right f1-f24 a-z 0-9 plus minus.",
+     "inputSchema": _schema({"keys": {"type": "string"}}, ["keys"]),
+     "annotations": dict(_ACT, title="Press keys")},
+    {"name": "list_windows",
+     "description": "List top-level windows (topmost first): title, process, minimized, foreground, and "
+                    "rect in last-screenshot pixels when visible.",
+     "inputSchema": _schema({}, shot=False),
+     "annotations": dict(_RO, title="List windows")},
+    {"name": "focus_window",
+     "description": "Bring a window to the front by title substring and/or process name (e.g. 'notepad'); "
+                    "verifies it really became the foreground window.",
+     "inputSchema": _schema({"title": {"type": "string"}, "process": {"type": "string"}}),
+     "annotations": dict(_ACT, destructiveHint=False, title="Focus window")},
+    {"name": "wait",
+     "description": "Wait for the UI (loading, animations), then screenshot.",
+     "inputSchema": _schema({"ms": {"type": "integer", "minimum": 0, "maximum": 60000, "default": 1000}}),
+     "annotations": dict(_RO, title="Wait")},
+    {"name": "world_status",
+     "description": "State of the parallel world (separate Windows Sandbox/VM desktop) and the active target.",
+     "inputSchema": _schema({}, shot=False),
+     "annotations": dict(_RO, title="World status")},
+    {"name": "world_start",
+     "description": "Start the parallel world (Windows Sandbox: a fresh, disposable desktop; 30-90 s) and make "
+                    "it the target. The user's own mouse/keyboard stay undisturbed.",
+     "inputSchema": _schema({}, shot=False),
+     "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": True,
+                     "title": "Start world"}},
+    {"name": "world_stop",
+     "description": "Close the parallel world. Everything inside a sandbox is discarded.",
+     "inputSchema": _schema({}, shot=False),
+     "annotations": dict(_ACT, title="Stop world")},
+    {"name": "set_target",
+     "description": "Choose where actions go: 'world' (default, separate desktop) or 'host' (the user's real "
+                    "desktop; only if the user enabled it).",
+     "inputSchema": _schema({"target": {"type": "string", "enum": ["world", "host"]}}, ["target"], shot=False),
+     "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False,
+                     "title": "Set target"}},
+]
+
+TOOL_NAMES = {t["name"] for t in TOOLS}
+
+
+def text_block(text: str) -> Dict:
+    return {"type": "text", "text": text}
+
+
+def image_block(png: bytes) -> Dict:
+    return {"type": "image", "data": base64.b64encode(png).decode("ascii"), "mimeType": "image/png"}
+
+
+def _num(args: Dict, key: str) -> float:
+    v = args.get(key)
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        raise ToolError("%s must be a number" % key)
+    return float(v)
+
+
+def _opt_str(args: Dict, key: str) -> Optional[str]:
+    v = args.get(key)
+    if v is None or v == "":
+        return None
+    if not isinstance(v, str):
+        raise ToolError("%s must be a string" % key)
+    return v
+
+
+def _default_host_factory() -> Backend:
+    from .backends.win32 import Win32Backend, is_supported
+    if not is_supported():
+        raise ToolError("host control is only implemented for Windows in this version")
+    return Win32Backend()
+
+
+class Session:
+    def __init__(self, cfg: Config, world=None, host_factory: Optional[Callable[[], Backend]] = None,
+                 sleep: Callable[[float], None] = time.sleep) -> None:
+        self.cfg = cfg
+        if world is None:
+            from .world.manager import WorldManager
+            world = WorldManager(cfg)
+        self.world = world
+        self._host_factory = host_factory or _default_host_factory
+        self._host: Optional[Backend] = None
+        self.guard: Optional[HostGuard] = None
+        self.sleep = sleep
+        self.notes: List[str] = []
+        self.target = cfg.target
+        if self.target == "host" and not cfg.allow_host:
+            self.target = "world"
+            self.notes.append("ARMS_TARGET=host ignored because ARMS_ALLOW_HOST is not set")
+        self.views: Dict[str, View] = {}
+        self.rate = RateLimiter(cfg.rate_per_minute, cfg.rate_burst)
+        import os
+        self.audit = AuditLog(cfg.audit_log, os.path.join(cfg.state_dir, "audit-screenshots")
+                              if cfg.audit_screenshots else None)
+
+    # --- targets ---
+    def host(self) -> Backend:
+        if not self.cfg.allow_host:
+            raise ToolError(HOST_DISABLED)
+        if self._host is None:
+            be = self._host_factory()
+            self.guard = HostGuard(be, corner=self.cfg.failsafe_corner, hotkey=self.cfg.failsafe_hotkey,
+                                   yield_to_human=self.cfg.yield_to_human)
+            self.guard.start()
+            self._host = be
+        return self._host
+
+    def backend(self) -> Backend:
+        if self.target == "host":
+            return self.host()
+        try:
+            return self.world.backend()
+        except BackendError as e:
+            raise ToolError(str(e))
+
+    def _world_failed(self, e: Exception) -> ToolError:
+        self.world.drop()
+        self.views.pop("world", None)
+        return ToolError("%s\nThe parallel world may have been closed or restarted. Call world_status; if it is "
+                         "stopped, world_start creates a fresh one (previous state inside it is lost)." % e)
+
+    # --- screenshots ---
+    def _capture(self, be: Backend, view: View) -> List[Dict]:
+        cap = be.capture(view.src, view.width, view.height, self.cfg.draw_cursor)
+        self.views[self.target] = view
+        if self.target == "host" and self.guard is not None:
+            self.guard.settle()
+        if self.cfg.audit_screenshots:
+            self.audit.save_screenshot(cap.png)
+        desc = "%s screenshot %dx%d: monitor %s, physical area %s, scale %.3f." % (
+            self.target, view.width, view.height, view.monitor if view.monitor else "all",
+            view.src.to_list(), view.scale)
+        if cap.blank:
+            desc += (" WARNING: the frame is completely black - the screen may be locked, asleep, or (for a "
+                     "sandbox/VM) its window minimized; see README 'Limitations'.")
+        return [text_block(desc), image_block(cap.png)]
+
+    def _current_view(self, be: Backend) -> View:
+        v = self.views.get(self.target)
+        if v is None:
+            v = full_view(be.monitors(), 1, self.cfg.max_side)
+        return v
+
+    def _require_view(self) -> View:
+        v = self.views.get(self.target)
+        if v is None:
+            raise ToolError("take a screenshot of the %s first: coordinates are pixels of the last screenshot"
+                            % self.target)
+        return v
+
+    def _point(self, view: View, x: float, y: float):
+        try:
+            px, py = view.to_physical(x, y)
+        except GeometryError as e:
+            raise ToolError(str(e))
+        if self.target == "host":
+            try:
+                check_target_point(px, py)
+            except SafetyError as e:
+                raise ToolError(str(e))
+        return px, py
+
+    # --- the action pipeline ---
+    def _act(self, tool: str, args: Dict, fn: Callable[[Backend], str]) -> List[Dict]:
+        be = self.backend()
+        if self.target == "host" and self.guard is not None:
+            try:
+                self.guard.before_action()
+            except SafetyError as e:
+                self.audit.write({"tool": tool, "target": self.target, "result": "refused", "reason": str(e)[:200]})
+                raise ToolError(str(e))
+        try:
+            self.rate.acquire()
+        except SafetyError as e:
+            self.audit.write({"tool": tool, "target": self.target, "result": "rate-limited"})
+            raise ToolError(str(e))
+        entry = {"tool": tool, "target": self.target, "args": summarize_args(tool, args)}
+        try:
+            summary = fn(be)
+        except ToolError as e:
+            self.audit.write(dict(entry, result="error", error=str(e)[:300]))
+            raise
+        except BackendUnavailable as e:
+            self.audit.write(dict(entry, result="error", error=str(e)[:300]))
+            if self.target == "world":
+                raise self._world_failed(e)
+            raise ToolError(str(e))
+        except (BackendError, K.KeySpecError, GeometryError, SafetyError) as e:
+            self.audit.write(dict(entry, result="error", error=str(e)[:300]))
+            raise ToolError(str(e))
+        finally:
+            if self.target == "host" and self.guard is not None:
+                self.sleep(0.05)
+                self.guard.settle()
+        self.audit.write(dict(entry, result="ok"))
+        content = [text_block(summary)]
+        if args.get("screenshot", self.cfg.auto_screenshot):
+            self.sleep(self.cfg.settle_ms / 1000.0)
+            try:
+                content += self._capture(be, self._current_view(be))
+            except BackendUnavailable as e:
+                if self.target == "world":
+                    raise self._world_failed(e)
+                raise ToolError(str(e))
+            except BackendError as e:
+                content.append(text_block("(follow-up screenshot failed: %s)" % e))
+        return content
+
+    # --- tools ---
+    def t_screenshot(self, args: Dict) -> List[Dict]:
+        be = self.backend()
+        monitor = args.get("monitor")
+        region = args.get("region")
+        if monitor is not None and (isinstance(monitor, bool) or not isinstance(monitor, int) or monitor < 0):
+            raise ToolError("monitor must be an integer >= 0")
+        try:
+            if monitor is not None:
+                base = full_view(be.monitors(), monitor, self.cfg.max_side)
+            elif region is not None:
+                base = self._require_view()
+            else:
+                cur = self.views.get(self.target)
+                base = full_view(be.monitors(), cur.monitor if cur else 1, self.cfg.max_side)
+            view = zoom_view(base, Rect.from_list(region), self.cfg.max_side) if region is not None else base
+            return self._capture(be, view)
+        except GeometryError as e:
+            raise ToolError(str(e))
+        except BackendUnavailable as e:
+            if self.target == "world":
+                raise self._world_failed(e)
+            raise ToolError(str(e))
+        except BackendError as e:
+            raise ToolError(str(e))
+        except (TypeError, ValueError):
+            raise ToolError("region must be [x, y, width, height]")
+
+    def t_click(self, args: Dict) -> List[Dict]:
+        view = self._require_view()
+        x, y = _num(args, "x"), _num(args, "y")
+        px, py = self._point(view, x, y)
+        button = args.get("button", "left")
+        if button not in BUTTONS:
+            raise ToolError("button must be left, right or middle")
+        count = 2 if args.get("double") else 1
+        mods_s = _opt_str(args, "modifiers")
+        try:
+            mods = K.parse_combo(mods_s) if mods_s else []
+        except K.KeySpecError as e:
+            raise ToolError(str(e))
+        if any(m not in ("ctrl", "lctrl", "rctrl", "alt", "lalt", "ralt", "shift", "lshift", "rshift", "win")
+               for m in mods):
+            raise ToolError("modifiers may only contain ctrl, alt, shift, win")
+
+        def do(be: Backend) -> str:
+            be.click(px, py, button, count, mods)
+            return "%s%s-clicked at (%g, %g)%s." % ("double " if count == 2 else "", button, x, y,
+                                                    " with " + "+".join(mods) if mods else "")
+        return self._act("click", args, do)
+
+    def t_move(self, args: Dict) -> List[Dict]:
+        view = self._require_view()
+        x, y = _num(args, "x"), _num(args, "y")
+        px, py = self._point(view, x, y)
+
+        def do(be: Backend) -> str:
+            be.move(px, py)
+            return "Moved the mouse to (%g, %g)." % (x, y)
+        return self._act("move", args, do)
+
+    def t_drag(self, args: Dict) -> List[Dict]:
+        view = self._require_view()
+        x, y, x2, y2 = (_num(args, k) for k in ("x", "y", "to_x", "to_y"))
+        p1 = self._point(view, x, y)
+        p2 = self._point(view, x2, y2)
+        button = args.get("button", "left")
+        if button not in BUTTONS:
+            raise ToolError("button must be left, right or middle")
+
+        def do(be: Backend) -> str:
+            be.drag(p1[0], p1[1], p2[0], p2[1], button)
+            return "Dragged from (%g, %g) to (%g, %g)." % (x, y, x2, y2)
+        return self._act("drag", args, do)
+
+    def t_scroll(self, args: Dict) -> List[Dict]:
+        view = self._require_view()
+        x, y = _num(args, "x"), _num(args, "y")
+        px, py = self._point(view, x, y)
+        direction = args.get("direction")
+        amount = args.get("amount", 3)
+        if direction not in ("up", "down", "left", "right"):
+            raise ToolError("direction must be up, down, left or right")
+        if isinstance(amount, bool) or not isinstance(amount, int) or not 1 <= amount <= 50:
+            raise ToolError("amount must be an integer 1..50")
+        dy = amount if direction == "down" else -amount if direction == "up" else 0
+        dx = amount if direction == "right" else -amount if direction == "left" else 0
+
+        def do(be: Backend) -> str:
+            be.scroll(px, py, dx, dy)
+            return "Scrolled %s %d at (%g, %g)." % (direction, amount, x, y)
+        return self._act("scroll", args, do)
+
+    def t_type_text(self, args: Dict) -> List[Dict]:
+        text = args.get("text")
+        if not isinstance(text, str) or text == "":
+            raise ToolError("text must be a non-empty string")
+        try:
+            K.text_plan(text)
+            secret_guard(text, self.cfg.allow_secrets)
+        except (K.KeySpecError, SafetyError) as e:
+            self.audit.write({"tool": "type_text", "target": self.target, "result": "refused",
+                              "args": summarize_args("type_text", args)})
+            raise ToolError(str(e))
+
+        def do(be: Backend) -> str:
+            be.type_text(text)
+            return "Typed %d characters." % len(text)
+        return self._act("type_text", args, do)
+
+    def t_press_keys(self, args: Dict) -> List[Dict]:
+        keys = args.get("keys")
+        try:
+            combos = K.parse_keys(keys)  # type: ignore[arg-type]
+        except K.KeySpecError as e:
+            raise ToolError(str(e))
+
+        def do(be: Backend) -> str:
+            be.press_keys(combos)
+            return "Pressed %s." % " ".join("+".join(c) for c in combos)
+        return self._act("press_keys", args, do)
+
+    def t_list_windows(self, args: Dict) -> List[Dict]:
+        be = self.backend()
+        try:
+            wins = be.list_windows()
+        except BackendUnavailable as e:
+            if self.target == "world":
+                raise self._world_failed(e)
+            raise ToolError(str(e))
+        except BackendError as e:
+            raise ToolError(str(e))
+        view = self.views.get(self.target)
+        out = []
+        for w in wins[:60]:
+            item = {k: w.get(k) for k in ("title", "process", "pid", "minimized", "maximized", "foreground")}
+            if view is not None and not w.get("minimized") and isinstance(w.get("rect"), list):
+                try:
+                    item["rect_in_screenshot"] = view.rect_to_image(Rect.from_list(w["rect"]))
+                except GeometryError:
+                    pass
+            out.append(item)
+        note = "" if view is not None else " (take a screenshot to also get window rectangles in its pixels)"
+        return [text_block("%d window(s) on %s, topmost first%s:\n%s"
+                           % (len(out), self.target, note, json.dumps(out, ensure_ascii=False, indent=1)))]
+
+    def t_focus_window(self, args: Dict) -> List[Dict]:
+        title, process = _opt_str(args, "title"), _opt_str(args, "process")
+        if not title and not process:
+            raise ToolError("give title and/or process")
+
+        def do(be: Backend) -> str:
+            w = be.focus_window(title, process)
+            return "Focused %r (%s); verified foreground: %s." % (w.get("title"), w.get("process"),
+                                                                  w.get("foreground"))
+        return self._act("focus_window", args, do)
+
+    def t_wait(self, args: Dict) -> List[Dict]:
+        ms = args.get("ms", 1000)
+        if isinstance(ms, bool) or not isinstance(ms, int) or not 0 <= ms <= 60000:
+            raise ToolError("ms must be an integer 0..60000")
+        self.sleep(ms / 1000.0)
+        content = [text_block("Waited %d ms." % ms)]
+        if args.get("screenshot", True):
+            be = self.backend()
+            try:
+                content += self._capture(be, self._current_view(be))
+            except BackendUnavailable as e:
+                if self.target == "world":
+                    raise self._world_failed(e)
+                raise ToolError(str(e))
+            except BackendError as e:
+                raise ToolError(str(e))
+        return content
+
+    def _status_text(self, st: Dict) -> str:
+        st = dict(st)
+        st["active_target"] = self.target
+        st["host_control"] = "enabled by user" if self.cfg.allow_host else "disabled (safe default)"
+        if self.guard is not None and self.guard.tripped:
+            st["host_failsafe"] = "TRIPPED: " + self.guard.tripped
+        if self.notes:
+            st["notes"] = self.notes
+        return json.dumps(st, ensure_ascii=False, indent=1)
+
+    def t_world_status(self, args: Dict) -> List[Dict]:
+        try:
+            st = self.world.status()
+        except BackendError as e:
+            raise ToolError(str(e))
+        return [text_block(self._status_text(st))]
+
+    def t_world_start(self, args: Dict) -> List[Dict]:
+        self.views.pop("world", None)
+        self.audit.write({"tool": "world_start", "target": "world"})
+        try:
+            st = self.world.start()
+        except BackendError as e:
+            self.audit.write({"tool": "world_start", "target": "world", "result": "error", "error": str(e)[:300]})
+            raise ToolError(str(e))
+        self.target = "world"
+        return [text_block(self._status_text(st))]
+
+    def t_world_stop(self, args: Dict) -> List[Dict]:
+        self.views.pop("world", None)
+        self.audit.write({"tool": "world_stop", "target": "world"})
+        try:
+            st = self.world.stop()
+        except BackendError as e:
+            raise ToolError(str(e))
+        return [text_block(self._status_text(st))]
+
+    def t_set_target(self, args: Dict) -> List[Dict]:
+        target = args.get("target")
+        if target not in ("world", "host"):
+            raise ToolError("target must be 'world' or 'host'")
+        if target == "host":
+            self.host()  # raises HOST_DISABLED unless the user opted in
+        self.target = target
+        self.audit.write({"tool": "set_target", "target": target})
+        msg = "Target is now %s." % target
+        if target == "host":
+            msg += (" This is the user's REAL desktop: they may be using it right now. Take a screenshot first; "
+                    "keep actions minimal; the user can stop you by moving the mouse into the top-left corner "
+                    "or pressing %s." % self.cfg.failsafe_hotkey)
+        return [text_block(msg)]
+
+    def call(self, name: str, args: Dict) -> List[Dict]:
+        fn = getattr(self, "t_" + name, None)
+        if name not in TOOL_NAMES or fn is None:
+            raise ToolError("unknown tool: %s" % name)
+        return fn(args or {})
+
+    def close(self) -> None:
+        if self.guard is not None:
+            self.guard.stop()

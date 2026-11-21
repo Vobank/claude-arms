@@ -1,0 +1,185 @@
+"""Windows Sandbox support: .wsb generation, boot script, launch detection.
+
+Layout inside the sandbox (all paths fixed, created by MappedFolders)::
+
+    C:\\arms\\python     host Python installation         (read-only)
+    C:\\arms\\lib        the claude_arms package          (read-only)
+    C:\\arms\\boot       boot.py written by the host      (read-only)
+    C:\\arms\\exchange   guest.json + guest.log           (read-write)
+
+LogonCommand runs ``pythonw.exe -s C:\\arms\\boot\\boot.py``, which opens the guest
+port in the sandbox's own firewall and starts the supervised guest agent. Nothing
+on the host is changed; the sandbox is discarded when it closes.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import xml.etree.ElementTree as ET
+from dataclasses import dataclass
+from typing import List, Optional
+
+SANDBOX_ROOT = "C:\\arms"
+SB_PYTHON = SANDBOX_ROOT + "\\python"
+SB_LIB = SANDBOX_ROOT + "\\lib"
+SB_BOOT = SANDBOX_ROOT + "\\boot"
+SB_EXCHANGE = SANDBOX_ROOT + "\\exchange"
+
+ENABLE_COMMAND = "Enable-WindowsOptionalFeature -Online -FeatureName Containers-DisposableClientVM -All"
+
+NOT_ENABLED_MESSAGE = (
+    "Windows Sandbox is not enabled on this PC, so the parallel world cannot start.\n"
+    "One-time setup (the user must do this; it needs administrator rights and a reboot):\n"
+    "  1. Open PowerShell as Administrator.\n"
+    "  2. Run:  " + ENABLE_COMMAND + "\n"
+    "  3. Reboot.\n"
+    "Requirements: Windows 10/11 Pro, Enterprise or Education (not Home), and CPU virtualization enabled "
+    "in BIOS/UEFI. Alternatively run the guest agent in a Hyper-V VM or another PC and set ARMS_WORLD_URL "
+    "and ARMS_WORLD_TOKEN (see docs/world-vm.md). Do not try to enable it yourself; tell the user."
+)
+
+SANDBOX_PROCESS_PREFIX = "windowssandbox"
+
+
+class SandboxError(RuntimeError):
+    pass
+
+
+def sandbox_exe(system_root: Optional[str] = None) -> Optional[str]:
+    """Path of WindowsSandbox.exe, or None if the feature is not enabled."""
+    root = system_root or os.environ.get("SystemRoot") or "C:\\Windows"
+    for sub in ("System32", "Sysnative"):  # Sysnative: 32-bit Python on 64-bit Windows
+        p = os.path.join(root, sub, "WindowsSandbox.exe")
+        if os.path.isfile(p):
+            return p
+    return None
+
+
+def host_python_dir() -> str:
+    """The base Python installation to map into the sandbox (a venv resolves to its base)."""
+    exe = getattr(sys, "_base_executable", "") or sys.executable
+    d = os.path.dirname(os.path.abspath(exe))
+    if os.path.isfile(os.path.join(d, "python.exe")):
+        return d
+    return os.path.abspath(sys.base_prefix)
+
+
+def check_python_dir(path: str) -> None:
+    if "\\windowsapps\\" in path.lower().replace("/", "\\") + "\\":
+        raise SandboxError("the Microsoft Store build of Python (%s) cannot be shared with Windows Sandbox. "
+                           "Install Python from python.org (3.9+) and run claude-arms with it." % path)
+    for exe in ("python.exe", "pythonw.exe"):
+        if not os.path.isfile(os.path.join(path, exe)):
+            raise SandboxError("no %s in %s; cannot share this Python with the sandbox" % (exe, path))
+
+
+def package_dir() -> str:
+    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+@dataclass
+class SandboxLayout:
+    python_dir: str
+    package_dir: str
+    boot_dir: str
+    exchange_dir: str
+    wsb_path: str
+
+
+def layout(state_dir: str) -> SandboxLayout:
+    w = os.path.join(state_dir, "world")
+    return SandboxLayout(host_python_dir(), package_dir(), os.path.join(w, "boot"),
+                         os.path.join(w, "exchange"), os.path.join(w, "claude-arms.wsb"))
+
+
+def build_wsb(lay: SandboxLayout, memory_mb: int = 4096, vgpu: bool = False) -> str:
+    """The .wsb XML. Only the exchange folder is writable from inside the sandbox."""
+    cfg = ET.Element("Configuration")
+    ET.SubElement(cfg, "VGpu").text = "Enable" if vgpu else "Disable"
+    ET.SubElement(cfg, "Networking").text = "Enable"  # the host reaches the guest agent over the NAT network
+    ET.SubElement(cfg, "ClipboardRedirection").text = "Disable"
+    ET.SubElement(cfg, "PrinterRedirection").text = "Disable"
+    ET.SubElement(cfg, "AudioInput").text = "Disable"
+    ET.SubElement(cfg, "VideoInput").text = "Disable"
+    ET.SubElement(cfg, "MemoryInMB").text = str(int(memory_mb))
+    mapped = ET.SubElement(cfg, "MappedFolders")
+    for host, sandbox, ro in (
+        (lay.python_dir, SB_PYTHON, True),
+        (lay.package_dir, SB_LIB + "\\claude_arms", True),
+        (lay.boot_dir, SB_BOOT, True),
+        (lay.exchange_dir, SB_EXCHANGE, False),
+    ):
+        mf = ET.SubElement(mapped, "MappedFolder")
+        ET.SubElement(mf, "HostFolder").text = host
+        ET.SubElement(mf, "SandboxFolder").text = sandbox
+        ET.SubElement(mf, "ReadOnly").text = "true" if ro else "false"
+    logon = ET.SubElement(cfg, "LogonCommand")
+    ET.SubElement(logon, "Command").text = '%s\\pythonw.exe -s "%s\\boot.py"' % (SB_PYTHON, SB_BOOT)
+    ET.indent(cfg)
+    return ET.tostring(cfg, encoding="unicode") + "\n"
+
+
+BOOT_TEMPLATE = '''# Generated by claude-arms on the host. Runs inside Windows Sandbox at logon.
+import json, os, subprocess, sys
+CFG = json.loads(%(cfg)r)
+NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+log = open(os.path.join(CFG["exchange"], "boot.log"), "a", encoding="utf-8")
+# Open the agent port in the sandbox's own firewall (local subnet only). This changes
+# only the disposable sandbox, never the host.
+try:
+    subprocess.call(["netsh", "advfirewall", "firewall", "add", "rule", "name=claude-arms guest",
+                     "dir=in", "action=allow", "protocol=TCP", "localport=%%d" %% CFG["port"],
+                     "remoteip=localsubnet"], stdout=log, stderr=log, creationflags=NOWIN)
+except OSError as e:
+    log.write("netsh failed: %%s\\n" %% e)
+env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8="1")
+args = [sys.executable, "-s", "-m", "claude_arms.guest", "--supervise", "--bind", CFG["bind"],
+        "--port", str(CFG["port"]), "--exchange", CFG["exchange"], "--allow-os-shutdown"]
+log.write("starting: %%r\\n" %% (args,))
+log.flush()
+subprocess.Popen(args, cwd=CFG["lib"], env=env, stdout=log, stderr=log, creationflags=NOWIN)
+'''
+
+
+def build_boot_script(port: int, bind: str = "auto") -> str:
+    cfg = json.dumps({"port": int(port), "bind": bind, "exchange": SB_EXCHANGE, "lib": SB_LIB})
+    return BOOT_TEMPLATE % {"cfg": cfg}
+
+
+def prepare(lay: SandboxLayout, port: int, bind: str, memory_mb: int, vgpu: bool) -> None:
+    """Write boot.py and the .wsb; clear stale handshake files."""
+    check_python_dir(lay.python_dir)
+    for d in (lay.boot_dir, lay.exchange_dir):
+        os.makedirs(d, exist_ok=True)
+    for name in ("guest.json", "guest.json.tmp"):
+        try:
+            os.remove(os.path.join(lay.exchange_dir, name))
+        except FileNotFoundError:
+            pass
+    with open(os.path.join(lay.boot_dir, "boot.py"), "w", encoding="utf-8") as f:
+        f.write(build_boot_script(port, bind))
+    with open(lay.wsb_path, "w", encoding="utf-8") as f:
+        f.write(build_wsb(lay, memory_mb, vgpu))
+
+
+def running_sandbox_processes() -> List[str]:
+    if sys.platform != "win32":
+        return []
+    try:
+        from ..backends.win32.windows import running_process_names
+    except ImportError:
+        return []
+    return [n for n in running_process_names() if n.lower().startswith(SANDBOX_PROCESS_PREFIX)]
+
+
+def tail(path: str, max_bytes: int = 1500) -> str:
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, 2)
+            size = f.tell()
+            f.seek(max(0, size - max_bytes))
+            return f.read().decode("utf-8", "replace")
+    except OSError:
+        return ""

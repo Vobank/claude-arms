@@ -1,0 +1,162 @@
+"""The ``world`` backend: forwards everything to a guest agent over HTTP (stdlib http.client)."""
+
+from __future__ import annotations
+
+import base64
+import http.client
+import json
+import socket
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
+from urllib.parse import urlsplit
+
+from .base import Backend, BackendError, BackendUnavailable, Capture
+from ..geometry import Monitor, Rect
+
+MAX_RESPONSE = 64 * 1024 * 1024
+
+Resolver = Callable[[], Optional[Tuple[str, str]]]
+
+
+class AuthFailed(BackendUnavailable):
+    pass
+
+
+def parse_url(url: str) -> Tuple[str, int]:
+    parts = urlsplit(url)
+    if parts.scheme != "http" or not parts.hostname or parts.path not in ("", "/") or parts.query \
+            or parts.username or parts.password:
+        raise BackendError("world URL must look like http://<ip>:<port> (got %r)" % url)
+    try:
+        port = parts.port or 80
+    except ValueError:
+        raise BackendError("bad port in world URL %r" % url)
+    return parts.hostname, port
+
+
+class RemoteBackend(Backend):
+    """Talks to ``python -m claude_arms.guest``. Coordinates are physical pixels of the guest."""
+
+    name = "world"
+
+    def __init__(self, url: str, token: str, timeout: float = 30.0, resolver: Optional[Resolver] = None) -> None:
+        self._set(url, token)
+        self.timeout = timeout
+        self.resolver = resolver
+
+    def _set(self, url: str, token: str) -> None:
+        self.host, self.port = parse_url(url)
+        if not token:
+            raise BackendError("no token for the world agent")
+        self.url, self.token = url, token
+
+    # --- transport ---
+    def _raw(self, method: str, path: str, body: Optional[Dict], timeout: float) -> Dict:
+        data = None
+        headers = {"Authorization": "Bearer " + self.token, "Accept": "application/json"}
+        if body is not None:
+            data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        conn = http.client.HTTPConnection(self.host, self.port, timeout=timeout)
+        try:
+            try:
+                conn.request(method, path, body=data, headers=headers)
+            except (ConnectionRefusedError, ConnectionResetError, socket.gaierror) as e:
+                raise BackendUnavailable("the parallel world's agent is not reachable at %s (%s)" % (self.url, e))
+            except socket.timeout:
+                raise BackendUnavailable("the parallel world's agent at %s did not accept the connection in time"
+                                         % self.url)
+            except OSError as e:
+                raise BackendUnavailable("cannot reach the parallel world's agent at %s (%s)" % (self.url, e))
+            try:
+                resp = conn.getresponse()
+                raw = resp.read(MAX_RESPONSE + 1)
+            except (socket.timeout, OSError, http.client.HTTPException) as e:
+                err = BackendError("the parallel world did not answer %s in time (%s). The action may or may "
+                                   "not have happened: take a screenshot before retrying." % (path, e))
+                err.maybe_done = True  # type: ignore[attr-defined]
+                raise err
+        finally:
+            conn.close()
+        if len(raw) > MAX_RESPONSE:
+            raise BackendError("response from the world agent is too large")
+        try:
+            payload = json.loads(raw.decode("utf-8")) if raw else {}
+        except (UnicodeDecodeError, ValueError):
+            raise BackendError("the world agent sent an invalid response (HTTP %d)" % resp.status)
+        if resp.status == 401:
+            raise AuthFailed("the world agent rejected the token (it may have restarted)")
+        if resp.status != 200:
+            msg = payload.get("error") if isinstance(payload, dict) else None
+            raise BackendError("world: %s" % (msg or "HTTP %d" % resp.status))
+        if not isinstance(payload, dict):
+            raise BackendError("the world agent sent an unexpected response")
+        return payload
+
+    def call(self, method: str, path: str, body: Optional[Dict] = None, timeout: Optional[float] = None) -> Dict:
+        t = self.timeout if timeout is None else timeout
+        try:
+            return self._raw(method, path, body, t)
+        except BackendUnavailable:
+            # Never delivered (refused/401): safe to retry once if the agent moved or restarted.
+            fresh = self.resolver() if self.resolver else None
+            if not fresh or fresh == (self.url, self.token):
+                raise
+            self._set(*fresh)
+            return self._raw(method, path, body, t)
+
+    # --- Backend API ---
+    def info(self) -> Dict:
+        return self.call("GET", "/v1/info", timeout=min(self.timeout, 5.0))
+
+    def monitors(self) -> List[Monitor]:
+        mons = self.info().get("monitors") or []
+        try:
+            return [Monitor.from_dict(m) for m in mons]
+        except (KeyError, TypeError, ValueError):
+            raise BackendError("the world agent reported malformed monitor data")
+
+    def capture(self, src: Rect, width: int, height: int, cursor: bool = True) -> Capture:
+        r = self.call("POST", "/v1/capture", {"src": src.to_list(), "width": width, "height": height,
+                                              "cursor": cursor})
+        try:
+            data = base64.b64decode(r["png"], validate=True)
+            w, h = int(r["width"]), int(r["height"])
+        except (KeyError, TypeError, ValueError):
+            raise BackendError("the world agent sent a malformed screenshot")
+        if not data.startswith(b"\x89PNG\r\n\x1a\n") or (w, h) != (width, height):
+            raise BackendError("the world agent sent an unexpected image")
+        return Capture(data, w, h, bool(r.get("blank")))
+
+    def cursor_pos(self) -> Tuple[int, int]:
+        c = self.info().get("cursor") or [0, 0]
+        return int(c[0]), int(c[1])
+
+    def move(self, x: int, y: int) -> None:
+        self.call("POST", "/v1/move", {"x": x, "y": y})
+
+    def click(self, x: int, y: int, button: str = "left", count: int = 1,
+              modifiers: Sequence[str] = ()) -> None:
+        self.call("POST", "/v1/click", {"x": x, "y": y, "button": button, "count": count,
+                                        "modifiers": list(modifiers)})
+
+    def drag(self, x1: int, y1: int, x2: int, y2: int, button: str = "left") -> None:
+        self.call("POST", "/v1/drag", {"x1": x1, "y1": y1, "x2": x2, "y2": y2, "button": button})
+
+    def scroll(self, x: int, y: int, dx: int, dy: int) -> None:
+        self.call("POST", "/v1/scroll", {"x": x, "y": y, "dx": dx, "dy": dy})
+
+    def press_keys(self, combos: List[List[str]]) -> None:
+        self.call("POST", "/v1/keys", {"combos": combos})
+
+    def type_text(self, text: str) -> None:
+        self.call("POST", "/v1/type", {"text": text}, timeout=max(self.timeout, 30.0 + len(text) / 50.0))
+
+    def list_windows(self) -> List[Dict]:
+        return list(self.call("GET", "/v1/windows").get("windows") or [])
+
+    def focus_window(self, title: Optional[str] = None, process: Optional[str] = None) -> Dict:
+        body = {k: v for k, v in (("title", title), ("process", process)) if v}
+        return dict(self.call("POST", "/v1/focus", body).get("window") or {})
+
+    def shutdown(self, os_shutdown: bool) -> Dict:
+        return self.call("POST", "/v1/shutdown", {"os": os_shutdown}, timeout=10.0)

@@ -1,0 +1,86 @@
+"""The Win32 backend: a real Windows desktop driven through GDI and SendInput (ctypes only).
+
+Used directly for the host desktop (opt-in) and by the guest agent inside the
+parallel world.
+"""
+
+from __future__ import annotations
+
+import ctypes
+from typing import Dict, List, Optional, Sequence, Tuple
+
+from ..base import Backend, BackendError, Capture
+from ...geometry import Monitor, Rect
+from ... import keys as K
+
+
+class Win32Backend(Backend):
+    name = "win32"
+
+    def __init__(self) -> None:
+        from . import api  # import lazily: fails cleanly off Windows
+        self._api = api
+        self.dpi_mode = api.ensure_dpi_awareness()
+        from . import inputs, screen, windows
+        self._inputs, self._screen, self._windows = inputs, screen, windows
+
+    # --- screen ---
+    def monitors(self) -> List[Monitor]:
+        return self._screen.monitors()
+
+    def capture(self, src: Rect, width: int, height: int, cursor: bool = True) -> Capture:
+        return self._screen.capture(src, width, height, cursor)
+
+    def cursor_pos(self) -> Tuple[int, int]:
+        return self._screen.cursor_pos()
+
+    # --- input ---
+    def move(self, x: int, y: int) -> None:
+        self._inputs.move_to(x, y)
+
+    def click(self, x: int, y: int, button: str = "left", count: int = 1,
+              modifiers: Sequence[str] = ()) -> None:
+        self._inputs.click(x, y, button, count, [K.canonical(m) for m in modifiers])
+
+    def drag(self, x1: int, y1: int, x2: int, y2: int, button: str = "left") -> None:
+        self._inputs.drag(x1, y1, x2, y2, button)
+
+    def scroll(self, x: int, y: int, dx: int, dy: int) -> None:
+        self._inputs.scroll(x, y, dx, dy)
+
+    def press_keys(self, combos: List[List[str]]) -> None:
+        self._inputs.press_keys([[K.canonical(k) for k in c] for c in combos])
+
+    def type_text(self, text: str) -> None:
+        self._inputs.type_text(text)
+
+    # --- windows ---
+    def list_windows(self) -> List[Dict]:
+        return self._windows.list_windows()
+
+    def focus_window(self, title: Optional[str] = None, process: Optional[str] = None) -> Dict:
+        return self._windows.focus(title, process)
+
+    # --- host-only probes used by the safety guard ---
+    def last_input_tick(self) -> int:
+        info = self._api.LASTINPUTINFO()
+        info.cbSize = ctypes.sizeof(info)
+        if not self._api.GetLastInputInfo(ctypes.byref(info)):
+            return 0
+        return int(info.dwTime)
+
+    def key_down(self, vk: int) -> bool:
+        return bool(self._api.GetAsyncKeyState(vk) & 0x8000)
+
+    def window_at(self, x: int, y: int) -> int:
+        from ctypes import wintypes as W
+        h = self._api.WindowFromPoint(W.POINT(x, y))
+        return int(self._api.GetAncestor(h, self._api.GA_ROOT) or 0) if h else 0
+
+
+def is_supported() -> bool:
+    import sys
+    return sys.platform == "win32"
+
+
+__all__ = ["Win32Backend", "BackendError", "is_supported"]

@@ -1,0 +1,208 @@
+""".wsb generation and the world lifecycle (Windows Sandbox simulated by a local fake guest)."""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import xml.etree.ElementTree as ET
+
+from claude_arms.backends.base import BackendError
+from claude_arms.config import Config
+from claude_arms.world import sandbox as SB
+from claude_arms.world.manager import WorldManager, WorldNotRunning, read_handshake
+from tests.helpers import ROOT, env_for_tests, stop
+
+
+def _layout(tmp):
+    return SB.SandboxLayout(python_dir=r"C:\Program Files\Python313", package_dir=os.path.join(tmp, "claude_arms"),
+                            boot_dir=os.path.join(tmp, "a&b <boot>"), exchange_dir=os.path.join(tmp, "exchange"),
+                            wsb_path=os.path.join(tmp, "x.wsb"))
+
+
+class WsbTest(unittest.TestCase):
+    def test_wsb_xml(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lay = _layout(tmp)
+            xml = SB.build_wsb(lay, memory_mb=2048)
+            root = ET.fromstring(xml)  # valid XML even with & and <> in paths
+            self.assertEqual(root.tag, "Configuration")
+            self.assertEqual(root.findtext("Networking"), "Enable")
+            self.assertEqual(root.findtext("ClipboardRedirection"), "Disable")
+            self.assertEqual(root.findtext("VGpu"), "Disable")
+            self.assertEqual(root.findtext("MemoryInMB"), "2048")
+            maps = {m.findtext("SandboxFolder"): (m.findtext("HostFolder"), m.findtext("ReadOnly"))
+                    for m in root.iter("MappedFolder")}
+            self.assertEqual(maps[SB.SB_PYTHON], (r"C:\Program Files\Python313", "true"))
+            self.assertEqual(maps[SB.SB_LIB + "\\claude_arms"], (lay.package_dir, "true"))
+            self.assertEqual(maps[SB.SB_BOOT], (lay.boot_dir, "true"))
+            self.assertEqual(maps[SB.SB_EXCHANGE], (lay.exchange_dir, "false"))
+            self.assertEqual(len(maps), 4)
+            self.assertEqual([v[1] for v in maps.values()].count("false"), 1)  # only the exchange is writable
+            cmd = root.find("LogonCommand").findtext("Command")
+            self.assertEqual(cmd, r'C:\arms\python\pythonw.exe -s "C:\arms\boot\boot.py"')
+            self.assertEqual(ET.fromstring(SB.build_wsb(lay, vgpu=True)).findtext("VGpu"), "Enable")
+
+    def test_boot_script_is_valid_python_with_right_paths(self):
+        src = SB.build_boot_script(47801, "auto")
+        compile(src, "boot.py", "exec")
+        self.assertIn("claude_arms.guest", src)
+        self.assertIn("--allow-os-shutdown", src)
+        self.assertIn("remoteip=localsubnet", src)
+        ns = {}
+        cfg_line = [l for l in src.splitlines() if l.startswith("CFG = ")][0]
+        exec(cfg_line, {"json": json}, ns)
+        self.assertEqual(ns["CFG"], {"port": 47801, "bind": "auto", "exchange": r"C:\arms\exchange",
+                                     "lib": r"C:\arms\lib"})
+
+    def test_prepare_writes_files_and_clears_stale_handshake(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lay = _layout(tmp)
+            lay.python_dir = SB.host_python_dir()
+            os.makedirs(lay.exchange_dir)
+            with open(os.path.join(lay.exchange_dir, "guest.json"), "w") as f:
+                f.write("{}")
+            SB.prepare(lay, 47801, "auto", 4096, False)
+            self.assertFalse(os.path.exists(os.path.join(lay.exchange_dir, "guest.json")))
+            self.assertTrue(os.path.isfile(os.path.join(lay.boot_dir, "boot.py")))
+            ET.parse(lay.wsb_path)
+
+    def test_python_dir_checks(self):
+        with self.assertRaises(SB.SandboxError):
+            SB.check_python_dir(r"C:\Users\me\AppData\Local\Microsoft\WindowsApps\PythonSoftwareFoundation.Python.3.12")
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(SB.SandboxError):
+                SB.check_python_dir(tmp)
+        if sys.platform == "win32" and "windowsapps" not in SB.host_python_dir().lower():
+            SB.check_python_dir(SB.host_python_dir())
+
+    def test_not_enabled_message_has_exact_command(self):
+        self.assertIn("Enable-WindowsOptionalFeature -Online -FeatureName Containers-DisposableClientVM -All",
+                      SB.NOT_ENABLED_MESSAGE)
+        self.assertIn("Administrator", SB.NOT_ENABLED_MESSAGE)
+        self.assertIn("reboot", SB.NOT_ENABLED_MESSAGE.lower())
+        self.assertIsNone(SB.sandbox_exe(system_root=os.path.join(tempfile.gettempdir(), "no-such-windows")))
+
+
+class HandshakeTest(unittest.TestCase):
+    def write(self, d, obj):
+        with open(os.path.join(d, "guest.json"), "w", encoding="utf-8") as f:
+            f.write(obj if isinstance(obj, str) else json.dumps(obj))
+
+    def test_validation(self):
+        tok = "t" * 43
+        with tempfile.TemporaryDirectory() as d:
+            self.assertIsNone(read_handshake(d))
+            self.write(d, {"url": "http://172.25.1.9:47801", "token": tok})
+            self.assertEqual(read_handshake(d), ("http://172.25.1.9:47801", tok))
+            for bad in ({"url": "http://8.8.8.8:47801", "token": tok},       # public address
+                        {"url": "http://evil.example:47801", "token": tok},  # not an IP
+                        {"url": "https://172.25.1.9:1", "token": tok},
+                        {"url": "http://172.25.1.9:47801", "token": "short"},
+                        {"url": "http://0.0.0.0:47801", "token": tok},
+                        {"token": tok}, "garbage", "x" * 20000):
+                self.write(d, bad)
+                self.assertIsNone(read_handshake(d), bad)
+
+
+class FakeSandbox:
+    """Stands in for WindowsSandbox.exe: launching starts a fake guest writing to the exchange folder."""
+
+    def __init__(self, exchange):
+        self.exchange = exchange
+        self.proc = None
+        self.launches = 0
+
+    def launch(self, wsb_path):
+        assert os.path.isfile(wsb_path)
+        self.launches += 1
+        self.proc = subprocess.Popen([sys.executable, "-m", "claude_arms.guest", "--fake", "--bind", "127.0.0.1",
+                                      "--port", "0", "--exchange", self.exchange, "--allow-os-shutdown"],
+                                     cwd=ROOT, env=env_for_tests(), stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.DEVNULL)
+        return self.proc
+
+    def procs(self):
+        return ["WindowsSandboxRemoteSession.exe"] if self.proc and self.proc.poll() is None else []
+
+
+class WorldLifecycleTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.cfg = Config.from_env({"ARMS_STATE_DIR": self.tmp})
+        self.fake = FakeSandbox(os.path.join(self.tmp, "world", "exchange"))
+        self.wm = WorldManager(self.cfg, launcher=self.fake.launch, sandbox_exe=lambda: r"C:\fake\WindowsSandbox.exe",
+                               sandbox_procs=self.fake.procs)
+
+    def tearDown(self):
+        stop(self.fake.proc)
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_start_status_restart_stop(self):
+        self.assertEqual(self.wm.status()["state"], "stopped")
+        with self.assertRaises(WorldNotRunning):
+            self.wm.backend()
+        st = self.wm.start(timeout=20, poll=0.05)
+        self.assertEqual(st["state"], "running", st)
+        self.assertEqual(self.wm.status()["state"], "running")
+        self.assertEqual(self.wm.start(timeout=5)["note"], "already running")
+        self.assertEqual(self.fake.launches, 1)
+        be = self.wm.backend()
+        self.assertEqual(be.monitors()[0].rect.w, 2560)
+
+        # The guest agent crashes and the supervisor restarts it with a new port + token:
+        old_url = be.url
+        stop(self.fake.proc)
+        self.fake.launch(self.wm.layout.wsb_path)
+        deadline = time.time() + 20
+        while time.time() < deadline and (read_handshake(self.fake.exchange) or ("",))[0] in ("", old_url):
+            time.sleep(0.05)
+        be.move(10, 10)  # connection refused -> re-read guest.json -> retried transparently
+        self.assertNotEqual(be.url, old_url)
+
+        st = self.wm.stop()
+        self.assertIn(st["state"], ("stopped", "stopping"))
+        self.fake.proc.wait(10)  # the fake guest exits after /v1/shutdown
+        self.assertEqual(self.wm.status()["state"], "stopped")
+
+    def test_sandbox_not_enabled(self):
+        wm = WorldManager(self.cfg, sandbox_exe=lambda: None, sandbox_procs=lambda: [])
+        with self.assertRaises(BackendError) as cm:
+            wm.start(timeout=1)
+        self.assertIn("Containers-DisposableClientVM", str(cm.exception))
+        st = wm.status()
+        self.assertEqual(st["state"], "stopped")
+        self.assertIn("Containers-DisposableClientVM", st["note"])
+
+    def test_foreign_sandbox_running(self):
+        wm = WorldManager(self.cfg, launcher=self.fake.launch, sandbox_exe=lambda: "x",
+                          sandbox_procs=lambda: ["WindowsSandboxClient.exe"])
+        with self.assertRaises(BackendError) as cm:
+            wm.start(timeout=1)
+        self.assertIn("already running", str(cm.exception))
+        self.assertEqual(self.fake.launches, 0)
+
+    def test_start_timeout_reports_starting(self):
+        wm = WorldManager(self.cfg, launcher=lambda p: None, sandbox_exe=lambda: "x", sandbox_procs=lambda: [])
+        st = wm.start(timeout=0.3, poll=0.05)
+        self.assertEqual(st["state"], "starting")
+        self.assertEqual(wm.status()["state"], "starting")
+
+
+class RemoteModeTest(unittest.TestCase):
+    def test_remote_needs_token_and_reports_unreachable(self):
+        wm = WorldManager(Config.from_env({"ARMS_WORLD_URL": "http://127.0.0.1:9"}))
+        with self.assertRaises(BackendError):
+            wm.backend()
+        wm = WorldManager(Config.from_env({"ARMS_WORLD_URL": "http://127.0.0.1:9", "ARMS_WORLD_TOKEN": "t" * 40}))
+        self.assertEqual(wm.status()["state"], "unreachable")
+        with self.assertRaises(WorldNotRunning):
+            wm.start()
+        self.assertEqual(wm.stop()["state"], "disconnected")
+
+
+if __name__ == "__main__":
+    unittest.main()

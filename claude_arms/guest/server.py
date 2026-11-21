@@ -1,0 +1,410 @@
+"""The guest agent: a small authenticated HTTP API that executes screenshots and input
+on the desktop it runs on (inside Windows Sandbox, a VM, or for tests a fake backend).
+
+Security model (see SECURITY.md):
+
+* binds to one specific interface address, never a wildcard address;
+* every request needs ``Authorization: Bearer <token>`` (256-bit random token,
+  constant-time comparison, throttled failures);
+* the ``Host`` header must be exactly the bound ``ip:port`` (defeats DNS rebinding);
+* requests carrying ``Origin`` / ``Sec-Fetch-*`` headers are rejected (browsers only);
+* POST bodies must be ``application/json`` with a ``Content-Length`` of at most 1 MiB;
+* one request per connection, 30 s socket timeout, one desktop action at a time.
+"""
+
+from __future__ import annotations
+
+import base64
+import hmac
+import ipaddress
+import json
+import logging
+import os
+import socket
+import socketserver
+import subprocess
+import sys
+import threading
+import time
+import traceback
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any, Callable, Dict, Optional, Tuple
+
+from .. import __version__, keys as K
+from ..backends.base import BUTTONS, Backend, BackendError
+from ..geometry import GeometryError, Rect
+
+log = logging.getLogger("claude_arms.guest")
+
+MAX_BODY = 1024 * 1024
+COORD_LIMIT = 1_000_000
+MAX_CAPTURE_SIDE = 16384
+AUTH_FAIL_DELAY = 0.25
+
+
+class BadRequest(ValueError):
+    pass
+
+
+class NotFound(Exception):
+    pass
+
+
+# --- argument validation (never trust the caller) ------------------------------------
+
+def running_in_windows_sandbox() -> bool:
+    """Windows Sandbox always logs in as WDAGUtilityAccount; a real desktop never does."""
+    return os.environ.get("USERNAME", "").lower() == "wdagutilityaccount"
+
+
+def _int(d: Dict, key: str, default: Any = None, lo: int = -COORD_LIMIT, hi: int = COORD_LIMIT) -> int:
+    v = d.get(key, default)
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        raise BadRequest("%s must be a number" % key)
+    v = int(v)
+    if not lo <= v <= hi:
+        raise BadRequest("%s out of range" % key)
+    return v
+
+
+def _str(d: Dict, key: str, required: bool = True, max_len: int = 1000) -> Optional[str]:
+    v = d.get(key)
+    if v is None and not required:
+        return None
+    if not isinstance(v, str):
+        raise BadRequest("%s must be a string" % key)
+    if len(v) > max_len:
+        raise BadRequest("%s too long" % key)
+    return v
+
+
+def _button(d: Dict) -> str:
+    b = d.get("button", "left")
+    if b not in BUTTONS:
+        raise BadRequest("button must be one of %s" % ", ".join(BUTTONS))
+    return b
+
+
+def _names(seq: Any, what: str):
+    if not isinstance(seq, list) or not all(isinstance(s, str) for s in seq):
+        raise BadRequest("%s must be a list of key names" % what)
+    return [K.canonical(s) for s in seq]
+
+
+# --- routes ---------------------------------------------------------------------------
+
+def r_info(g: "Guest", body: Dict) -> Dict:
+    x, y = g.backend.cursor_pos()
+    return {"agent": "claude-arms-guest", "version": __version__, "backend": g.backend.name,
+            "boot_id": g.boot_id, "monitors": [m.to_dict() for m in g.backend.monitors()],
+            "cursor": [x, y], "dpi_awareness": getattr(g.backend, "dpi_mode", None)}
+
+
+def r_capture(g: "Guest", body: Dict) -> Dict:
+    src = body.get("src")
+    if not isinstance(src, list) or len(src) != 4:
+        raise BadRequest("src must be [x, y, w, h]")
+    rect = Rect(*[_int({"v": v}, "v") for v in src])
+    w = _int(body, "width", lo=1, hi=MAX_CAPTURE_SIDE)
+    h = _int(body, "height", lo=1, hi=MAX_CAPTURE_SIDE)
+    if rect.w <= 0 or rect.h <= 0:
+        raise BadRequest("empty capture rectangle")
+    cap = g.backend.capture(rect, w, h, bool(body.get("cursor", True)))
+    return {"png": base64.b64encode(cap.png).decode("ascii"), "width": cap.width, "height": cap.height,
+            "blank": cap.blank}
+
+
+def r_move(g: "Guest", body: Dict) -> Dict:
+    g.backend.move(_int(body, "x"), _int(body, "y"))
+    return {"ok": True}
+
+
+def r_click(g: "Guest", body: Dict) -> Dict:
+    mods = _names(body.get("modifiers", []), "modifiers")
+    g.backend.click(_int(body, "x"), _int(body, "y"), _button(body), _int(body, "count", 1, 1, 3), mods)
+    return {"ok": True}
+
+
+def r_drag(g: "Guest", body: Dict) -> Dict:
+    g.backend.drag(_int(body, "x1"), _int(body, "y1"), _int(body, "x2"), _int(body, "y2"), _button(body))
+    return {"ok": True}
+
+
+def r_scroll(g: "Guest", body: Dict) -> Dict:
+    g.backend.scroll(_int(body, "x"), _int(body, "y"), _int(body, "dx", 0, -100, 100), _int(body, "dy", 0, -100, 100))
+    return {"ok": True}
+
+
+def r_keys(g: "Guest", body: Dict) -> Dict:
+    combos = body.get("combos")
+    if not isinstance(combos, list) or not combos or len(combos) > K.MAX_COMBOS:
+        raise BadRequest("combos must be a non-empty list of key-name lists")
+    g.backend.press_keys([_names(c, "combo") for c in combos])
+    return {"ok": True}
+
+
+def r_type(g: "Guest", body: Dict) -> Dict:
+    text = _str(body, "text", max_len=K.MAX_TEXT)
+    g.backend.type_text(text)
+    return {"ok": True, "chars": len(text)}
+
+
+def r_windows(g: "Guest", body: Dict) -> Dict:
+    return {"windows": g.backend.list_windows()}
+
+
+def r_focus(g: "Guest", body: Dict) -> Dict:
+    title = _str(body, "title", required=False)
+    process = _str(body, "process", required=False, max_len=260)
+    if not title and not process:
+        raise BadRequest("title or process required")
+    return {"window": g.backend.focus_window(title, process)}
+
+
+def r_shutdown(g: "Guest", body: Dict) -> Dict:
+    want_os = bool(body.get("os"))
+    if want_os and not g.allow_os_shutdown:
+        raise BadRequest("this guest was not started with --allow-os-shutdown; only the agent will stop")
+    threading.Thread(target=g.shutdown_soon, args=(want_os,), daemon=True).start()
+    return {"ok": True, "os": want_os}
+
+
+def r_fake_log(g: "Guest", body: Dict) -> Dict:
+    log_ = getattr(g.backend, "log", None)
+    if g.backend.name != "fake" or log_ is None:
+        raise NotFound()
+    return {"log": list(log_), "typed": getattr(g.backend, "typed", "")}
+
+
+ROUTES: Dict[Tuple[str, str], Callable[["Guest", Dict], Dict]] = {
+    ("GET", "/v1/info"): r_info,
+    ("POST", "/v1/capture"): r_capture,
+    ("POST", "/v1/move"): r_move,
+    ("POST", "/v1/click"): r_click,
+    ("POST", "/v1/drag"): r_drag,
+    ("POST", "/v1/scroll"): r_scroll,
+    ("POST", "/v1/keys"): r_keys,
+    ("POST", "/v1/type"): r_type,
+    ("GET", "/v1/windows"): r_windows,
+    ("POST", "/v1/focus"): r_focus,
+    ("POST", "/v1/shutdown"): r_shutdown,
+    ("GET", "/v1/_fake/log"): r_fake_log,
+}
+
+
+class Guest:
+    """State shared by all request handlers."""
+
+    def __init__(self, backend: Backend, token: str, allow_os_shutdown: bool = False) -> None:
+        if not token or len(token) < 32:
+            raise ValueError("token must be at least 32 characters")
+        self.backend = backend
+        self._token = token.encode("utf-8")
+        self.allow_os_shutdown = allow_os_shutdown
+        self.lock = threading.Lock()
+        self.boot_id = uuid.uuid4().hex
+        self.allowed_hosts = set()  # filled in by the server once bound
+        self.auth_failures = 0
+        self.server: Optional["GuestHTTPServer"] = None
+        self.exit_code = 0
+
+    def check_auth(self, header: Optional[str]) -> bool:
+        if not header or not header.startswith("Bearer "):
+            return False
+        supplied = header[len("Bearer "):].strip().encode("utf-8", "replace")
+        return hmac.compare_digest(supplied, self._token)
+
+    def shutdown_soon(self, os_shutdown: bool) -> None:
+        time.sleep(0.3)  # let the response reach the host first
+        if os_shutdown and not running_in_windows_sandbox():
+            # Safety: the tests start this agent on the real host with --allow-os-shutdown, and the host
+            # was being powered off by them. Only ever shut down the OS inside Windows Sandbox.
+            log.error("refusing to shut down the OS: not running inside Windows Sandbox")
+        elif os_shutdown:
+            log.info("shutting down the guest OS on request")
+            try:
+                subprocess.Popen(["shutdown", "/s", "/t", "0"], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            except OSError as e:
+                log.error("shutdown failed: %s", e)
+        else:
+            log.info("stopping the agent on request")
+        if self.server is not None:
+            self.server.shutdown()
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "claude-arms-guest"
+    sys_version = ""
+    timeout = 30
+    protocol_version = "HTTP/1.0"
+
+    def version_string(self) -> str:
+        return "claude-arms-guest"
+
+    def log_message(self, fmt: str, *args: Any) -> None:
+        log.info("%s %s", self.client_address[0], fmt % args)
+
+    def do_GET(self) -> None:
+        self._handle("GET")
+
+    def do_POST(self) -> None:
+        self._handle("POST")
+
+    def _send(self, status: int, payload: Dict, extra: Optional[Dict[str, str]] = None) -> None:
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _handle(self, method: str) -> None:
+        g: Guest = self.server.guest  # type: ignore[attr-defined]
+        self.close_connection = True
+        hosts = self.headers.get_all("Host") or []
+        if len(hosts) != 1 or hosts[0].strip().lower() not in g.allowed_hosts:
+            return self._send(403, {"error": "bad Host header"})
+        if any(self.headers.get(h) is not None for h in ("Origin", "Sec-Fetch-Site", "Sec-Fetch-Mode", "Referer")):
+            return self._send(403, {"error": "browser / cross-origin requests are not allowed"})
+        if len(self.headers.get_all("Authorization") or []) > 1 or not g.check_auth(self.headers.get("Authorization")):
+            g.auth_failures += 1
+            log.warning("rejected request with bad or missing token from %s", self.client_address[0])
+            time.sleep(AUTH_FAIL_DELAY)
+            return self._send(401, {"error": "missing or invalid bearer token"}, {"WWW-Authenticate": "Bearer"})
+        path = self.path.split("?", 1)[0]
+        route = ROUTES.get((method, path))
+        if route is None:
+            known = any(p == path for (_, p) in ROUTES)
+            return self._send(405 if known else 404, {"error": "method not allowed" if known else "not found"})
+        body: Dict = {}
+        if method == "POST":
+            ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+            if ctype != "application/json":
+                return self._send(415, {"error": "Content-Type must be application/json"})
+            if self.headers.get("Transfer-Encoding") is not None:
+                return self._send(400, {"error": "chunked bodies are not supported"})
+            length_s = self.headers.get("Content-Length")
+            if length_s is None:
+                return self._send(411, {"error": "Content-Length required"})
+            try:
+                length = int(length_s)
+            except ValueError:
+                return self._send(400, {"error": "bad Content-Length"})
+            if length < 0:
+                return self._send(400, {"error": "bad Content-Length"})
+            if length > MAX_BODY:
+                return self._send(413, {"error": "request body too large (max %d bytes)" % MAX_BODY})
+            raw = self.rfile.read(length)
+            try:
+                body = json.loads(raw.decode("utf-8")) if raw else {}
+            except (UnicodeDecodeError, ValueError):
+                return self._send(400, {"error": "body is not valid JSON"})
+            if not isinstance(body, dict):
+                return self._send(400, {"error": "body must be a JSON object"})
+        try:
+            with g.lock:
+                result = route(g, body)
+        except NotFound:
+            return self._send(404, {"error": "not found"})
+        except (BadRequest, K.KeySpecError, GeometryError) as e:
+            return self._send(400, {"error": str(e)})
+        except BackendError as e:
+            return self._send(409, {"error": str(e)})
+        except Exception:
+            log.error("internal error in %s %s:\n%s", method, path, traceback.format_exc())
+            return self._send(500, {"error": "internal error in the guest agent (see guest.log)"})
+        self._send(200, result)
+
+
+class GuestHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = False  # on Windows SO_REUSEADDR would let another process steal the port
+    request_queue_size = 16
+
+    def __init__(self, addr: Tuple[str, int], guest: Guest) -> None:
+        self.guest = guest
+        guest.server = self
+        host = addr[0]
+        self.address_family = socket.AF_INET6 if ":" in host else socket.AF_INET
+        super().__init__(addr, Handler)
+        ip, port = self.server_address[0], self.server_address[1]
+        hp = "[%s]" % ip if ":" in ip else ip
+        guest.allowed_hosts = {("%s:%d" % (hp, port)).lower()}
+        if port == 80:
+            guest.allowed_hosts.add(hp.lower())
+
+    def server_bind(self) -> None:
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        # Not HTTPServer.server_bind: it calls getfqdn(), which can stall for seconds on Windows.
+        socketserver.TCPServer.server_bind(self)
+        host, port = self.server_address[:2]
+        self.server_name = host
+        self.server_port = port
+
+    @property
+    def url(self) -> str:
+        ip, port = self.server_address[0], self.server_address[1]
+        return "http://%s:%d" % ("[%s]" % ip if ":" in ip else ip, port)
+
+
+def validate_bind(addr: str) -> str:
+    try:
+        ip = ipaddress.ip_address(addr)
+    except ValueError:
+        raise ValueError("--bind must be an IP address (or 'auto'), got %r" % addr)
+    if ip.is_unspecified:
+        raise ValueError("refusing to bind to %s (all interfaces). Bind to the one interface the host "
+                         "uses to reach this machine, e.g. --bind auto or --bind 172.20.1.5" % addr)
+    if ip.is_multicast:
+        raise ValueError("cannot bind to a multicast address")
+    return str(ip)
+
+
+def detect_interface_ip() -> str:
+    """The address of the interface that holds the default route (no packets are sent)."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("192.0.2.1", 9))  # TEST-NET-1; UDP connect only selects a route
+        ip = s.getsockname()[0]
+    except OSError as e:
+        raise RuntimeError("cannot determine this machine's network address (%s). Is networking enabled? "
+                           "Pass --bind <ip>." % e)
+    finally:
+        s.close()
+    if ip.startswith("0.") or ip == "127.0.0.1":
+        raise RuntimeError("no usable network interface found; pass --bind <ip>")
+    return ip
+
+
+def write_handshake(exchange: str, url: str, token: str, boot_id: str) -> str:
+    os.makedirs(exchange, exist_ok=True)
+    path = os.path.join(exchange, "guest.json")
+    tmp = path + ".tmp"
+    data = {"url": url, "token": token, "pid": os.getpid(), "version": __version__, "boot_id": boot_id,
+            "started": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f)
+    os.replace(tmp, path)
+    return path
+
+
+def make_server(backend: Backend, token: str, bind: str, port: int,
+                allow_os_shutdown: bool = False) -> GuestHTTPServer:
+    guest = Guest(backend, token, allow_os_shutdown)
+    return GuestHTTPServer((validate_bind(bind), port), guest)
+
+
+def serve_in_thread(server: GuestHTTPServer) -> threading.Thread:
+    t = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.2}, daemon=True)
+    t.start()
+    return t
+
+
+def _stderr_ok() -> bool:
+    return sys.stderr is not None
