@@ -1,9 +1,15 @@
 """The guest agent's HTTP API: auth, DNS-rebinding/CSRF defences, limits, validation."""
 
+import argparse
 import base64
 import logging
+import os
 import secrets
+import socket
+import tempfile
+import time
 import unittest
+from unittest import mock
 
 from claude_arms.backends.fake import FakeBackend
 from claude_arms.guest import server as G
@@ -100,6 +106,13 @@ class GuestHTTPTest(unittest.TestCase):
                                                        "Transfer-Encoding": "chunked", "Content-Length": "2"})
         self.assertEqual(st, 400)
 
+    def test_non_finite_numbers_are_400(self):
+        for raw in (b'{"x": NaN, "y": 1}', b'{"x": 1e400, "y": 1}', b'{"x": -Infinity, "y": 1}'):
+            st, body = self.req("POST", "/v1/move", body=raw)
+            self.assertEqual(st, 400, raw)
+        st, _ = self.req("POST", "/v1/capture", body=b'{"src": [0, 0, 1e999, 10], "width": 10, "height": 10}')
+        self.assertEqual(st, 400)
+
     def test_bad_json(self):
         st, _ = self.req("POST", "/v1/move", body=b"{not json")
         self.assertEqual(st, 400)
@@ -150,6 +163,91 @@ class GuestHTTPTest(unittest.TestCase):
     def test_shutdown_os_needs_flag(self):
         st, body = self.req("POST", "/v1/shutdown", body={"os": True})
         self.assertEqual(st, 400)
+
+
+class GuestLimitsTest(unittest.TestCase):
+    """Slow or piled-up connections cannot tie the agent up."""
+
+    def setUp(self):
+        logging.getLogger("claude_arms.guest").setLevel(logging.CRITICAL)
+        patches = [mock.patch.object(G, "MAX_CONNECTIONS", 2), mock.patch.object(G, "READ_DEADLINE", 0.5),
+                   mock.patch.object(G, "AUTH_FAIL_DELAY", 0.0)]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        self.token = secrets.token_urlsafe(32)
+        self.server = G.make_server(FakeBackend(), self.token, "127.0.0.1", 0)
+        G.serve_in_thread(self.server)
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.host, self.port = self.server.server_address[:2]
+
+    def info(self):
+        try:
+            return http_req(self.host, self.port, "GET", "/v1/info", token=self.token)[0]
+        except OSError:  # dropped connection: Windows reports an abort/reset instead of EOF
+            return 0
+
+    def test_slow_request_is_cut_off(self):
+        s = socket.create_connection((self.host, self.port), timeout=5)
+        try:
+            s.sendall(b"GET /v1/info HTTP/1.1\r\nHost: x")  # never finishes the headers
+            t0 = time.time()
+            self.assertEqual(s.recv(100), b"")  # closed by the deadline, not by the 30 s idle timeout
+            self.assertLess(time.time() - t0, 4)
+        finally:
+            s.close()
+
+    def test_connection_limit(self):
+        idle = [socket.create_connection((self.host, self.port), timeout=5) for _ in range(2)]
+        try:
+            time.sleep(0.1)
+            self.assertEqual(self.info(), 0)  # over the limit: dropped without an answer
+        finally:
+            for s in idle:
+                s.close()
+        deadline = time.time() + 5
+        while self.info() != 200:
+            self.assertLess(time.time(), deadline)
+            time.sleep(0.05)
+
+    def test_auth_failures_slow_down_globally(self):
+        g = G.Guest(FakeBackend(), "t" * 32)
+        with mock.patch.object(G, "AUTH_FAIL_DELAY", 0.25):
+            delays = [g.auth_failed() for _ in range(40)]
+        self.assertEqual(delays[0], 0.25)
+        self.assertGreater(delays[-1], delays[0])
+        self.assertLessEqual(max(delays), G.AUTH_FAIL_MAX_DELAY)
+        self.assertEqual(g.auth_failures, 40)
+
+
+class GuestTokenTest(unittest.TestCase):
+    def test_existing_token_file_is_reused(self):
+        from claude_arms.guest import __main__ as M
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"ARMS_GUEST_TOKEN": ""}):
+            p = os.path.join(d, "token.txt")
+            first = M._token(argparse.Namespace(token_file=p))
+            M.write_token_file(p, first)
+            self.assertEqual(M._token(argparse.Namespace(token_file=p)), first)
+            with open(p, "w") as f:
+                f.write("short")
+            self.assertNotEqual(M._token(argparse.Namespace(token_file=p)), "short")
+
+    def test_supervisor_keeps_one_token_across_restarts(self):
+        from claude_arms.guest import __main__ as M
+        envs = []
+
+        def fake_call(cmd, **kw):
+            envs.append(kw["env"]["ARMS_GUEST_TOKEN"])
+            return 1 if len(envs) < 3 else 0  # crash twice, then exit cleanly
+        with mock.patch.object(M.subprocess, "call", side_effect=fake_call), mock.patch.object(M.time, "sleep"):
+            self.assertEqual(M.supervise(["--supervise", "--fake"], "k" * 43), 0)
+        self.assertEqual(envs, ["k" * 43] * 3)
+
+    def test_public_bind_warning(self):
+        self.assertIsNone(G.public_bind_warning("172.20.1.5"))
+        self.assertIsNone(G.public_bind_warning("192.168.1.50"))
+        self.assertIn("WARNING", G.public_bind_warning("8.8.8.8"))
 
 
 class GuestConfigTest(unittest.TestCase):

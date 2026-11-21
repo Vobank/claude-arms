@@ -9,7 +9,10 @@ Security model (see SECURITY.md):
 * the ``Host`` header must be exactly the bound ``ip:port`` (defeats DNS rebinding);
 * requests carrying ``Origin`` / ``Sec-Fetch-*`` headers are rejected (browsers only);
 * POST bodies must be ``application/json`` with a ``Content-Length`` of at most 1 MiB;
-* one request per connection, 30 s socket timeout, one desktop action at a time.
+* one request per connection, 30 s socket timeout, the whole request (headers + body) must
+  arrive within ``READ_DEADLINE`` s, at most ``MAX_CONNECTIONS`` connections at once;
+* one desktop action at a time; failed authentications are delayed globally (exponential
+  back-off, serialized across connections), so parallel guessing does not go faster.
 """
 
 from __future__ import annotations
@@ -19,6 +22,7 @@ import hmac
 import ipaddress
 import json
 import logging
+import math
 import os
 import socket
 import socketserver
@@ -40,7 +44,11 @@ log = logging.getLogger("claude_arms.guest")
 MAX_BODY = 1024 * 1024
 COORD_LIMIT = 1_000_000
 MAX_CAPTURE_SIDE = 16384
-AUTH_FAIL_DELAY = 0.25
+AUTH_FAIL_DELAY = 0.25      # s, first failed authentication
+AUTH_FAIL_MAX_DELAY = 5.0   # s, cap of the back-off
+AUTH_FAIL_WINDOW = 60.0     # s over which failures count towards the back-off
+MAX_CONNECTIONS = 8
+READ_DEADLINE = 20.0        # s to send the complete request
 
 
 class BadRequest(ValueError):
@@ -87,6 +95,8 @@ def _int(d: Dict, key: str, default: Any = None, lo: int = -COORD_LIMIT, hi: int
     v = d.get(key, default)
     if isinstance(v, bool) or not isinstance(v, (int, float)):
         raise BadRequest("%s must be a number" % key)
+    if isinstance(v, float) and not math.isfinite(v):
+        raise BadRequest("%s must be a finite number" % key)
     v = int(v)
     if not lo <= v <= hi:
         raise BadRequest("%s out of range" % key)
@@ -231,6 +241,9 @@ class Guest:
         self.boot_id = uuid.uuid4().hex
         self.allowed_hosts = set()  # filled in by the server once bound
         self.auth_failures = 0
+        self._recent_failures: list = []
+        self._fail_lock = threading.Lock()
+        self.auth_delay_lock = threading.Lock()  # held while a failed request waits: serializes guessing
         self.server: Optional["GuestHTTPServer"] = None
         self.exit_code = 0
 
@@ -239,6 +252,16 @@ class Guest:
             return False
         supplied = header[len("Bearer "):].strip().encode("utf-8", "replace")
         return hmac.compare_digest(supplied, self._token)
+
+    def auth_failed(self) -> float:
+        """Count a failed authentication; return how long the request must wait before its 401."""
+        with self._fail_lock:
+            self.auth_failures += 1
+            now = time.monotonic()
+            self._recent_failures = [t for t in self._recent_failures if now - t < AUTH_FAIL_WINDOW][-100:]
+            self._recent_failures.append(now)
+            doublings = min((len(self._recent_failures) - 1) // 5, 10)
+            return min(AUTH_FAIL_MAX_DELAY, AUTH_FAIL_DELAY * (2 ** doublings))
 
     def shutdown_soon(self, os_shutdown: bool) -> None:
         time.sleep(0.3)  # let the response reach the host first
@@ -250,8 +273,10 @@ class Guest:
             log.error("refusing to shut down the OS: not running inside Windows Sandbox")
         elif os_shutdown:
             log.info("shutting down the guest OS on request")
+            # Full path: never pick up a shutdown.exe from the working directory or PATH.
+            exe = os.path.join(os.environ.get("SystemRoot") or "C:\\Windows", "System32", "shutdown.exe")
             try:
-                subprocess.Popen(["shutdown", "/s", "/t", "0"], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                subprocess.Popen([exe, "/s", "/t", "0"], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             except OSError as e:
                 log.error("shutdown failed: %s", e)
         else:
@@ -268,6 +293,28 @@ class Handler(BaseHTTPRequestHandler):
 
     def version_string(self) -> str:
         return "claude-arms-guest"
+
+    def setup(self) -> None:
+        super().setup()
+        # The 30 s socket timeout applies per read; this caps the whole request (slowloris).
+        self._deadline = threading.Timer(READ_DEADLINE, self._cut_off)
+        self._deadline.daemon = True
+        self._deadline.start()
+
+    def _cut_off(self) -> None:
+        log.warning("request from %s took longer than %.0f s to arrive; closing", self.client_address[0],
+                    READ_DEADLINE)
+        try:
+            self.connection.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+
+    def finish(self) -> None:
+        self._deadline.cancel()
+        try:
+            super().finish()
+        except OSError:
+            pass
 
     def log_message(self, fmt: str, *args: Any) -> None:
         log.info("%s %s", self.client_address[0], fmt % args)
@@ -299,9 +346,12 @@ class Handler(BaseHTTPRequestHandler):
         if any(self.headers.get(h) is not None for h in ("Origin", "Sec-Fetch-Site", "Sec-Fetch-Mode", "Referer")):
             return self._send(403, {"error": "browser / cross-origin requests are not allowed"})
         if len(self.headers.get_all("Authorization") or []) > 1 or not g.check_auth(self.headers.get("Authorization")):
-            g.auth_failures += 1
-            log.warning("rejected request with bad or missing token from %s", self.client_address[0])
-            time.sleep(AUTH_FAIL_DELAY)
+            delay = g.auth_failed()
+            if g.auth_failures == 1 or g.auth_failures % 20 == 0:
+                log.warning("rejected request with bad or missing token from %s (%d failures so far)",
+                            self.client_address[0], g.auth_failures)
+            with g.auth_delay_lock:
+                time.sleep(delay)
             return self._send(401, {"error": "missing or invalid bearer token"}, {"WWW-Authenticate": "Bearer"})
         path = self.path.split("?", 1)[0]
         route = ROUTES.get((method, path))
@@ -333,6 +383,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(400, {"error": "body is not valid JSON"})
             if not isinstance(body, dict):
                 return self._send(400, {"error": "body must be a JSON object"})
+        self._deadline.cancel()  # the request is complete; actions themselves may take longer
         try:
             with g.lock:
                 result = route(g, body)
@@ -356,6 +407,7 @@ class GuestHTTPServer(ThreadingHTTPServer):
     def __init__(self, addr: Tuple[str, int], guest: Guest) -> None:
         self.guest = guest
         guest.server = self
+        self._slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
         host = addr[0]
         self.address_family = socket.AF_INET6 if ":" in host else socket.AF_INET
         super().__init__(addr, Handler)
@@ -364,6 +416,23 @@ class GuestHTTPServer(ThreadingHTTPServer):
         guest.allowed_hosts = {("%s:%d" % (hp, port)).lower()}
         if port == 80:
             guest.allowed_hosts.add(hp.lower())
+
+    def process_request(self, request, client_address) -> None:
+        if not self._slots.acquire(blocking=False):
+            log.warning("more than %d connections at once; dropping one from %s", MAX_CONNECTIONS, client_address[0])
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self._slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._slots.release()
 
     def server_bind(self) -> None:
         if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
@@ -391,6 +460,19 @@ def validate_bind(addr: str) -> str:
     if ip.is_multicast:
         raise ValueError("cannot bind to a multicast address")
     return str(ip)
+
+
+def public_bind_warning(addr: str) -> Optional[str]:
+    """A loud warning if the agent is about to listen on an address that is not private."""
+    try:
+        ip = ipaddress.ip_address(addr)
+    except ValueError:
+        return None
+    if ip.is_private or ip.is_loopback:
+        return None
+    return ("WARNING: %s is NOT a private address. Anyone who can reach it on the network can try to drive this "
+            "desktop (the token is the only protection). Bind to the private address the host uses to reach this "
+            "machine instead (--bind <ip>), or put the VM on a private/host-only network." % addr)
 
 
 def detect_interface_ip() -> str:

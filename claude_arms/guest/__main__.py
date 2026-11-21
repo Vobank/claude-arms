@@ -6,7 +6,7 @@ Examples::
     pythonw -s -m claude_arms.guest --supervise --bind auto --exchange C:\\arms\\exchange --allow-os-shutdown
 
     # Inside a Hyper-V VM / another PC you control (see "A VM or another PC instead" in the README):
-    python -m claude_arms.guest --bind 192.168.1.50 --port 47801 --token-file C:\\arms\\token.txt
+    python -m claude_arms.guest --bind 192.168.1.50 --port 47801 --token-file %LOCALAPPDATA%\\claude-arms\\guest-token.txt
 
     # Tests: a fake desktop on loopback
     python -m claude_arms.guest --fake --bind 127.0.0.1 --port 0 --exchange <dir>
@@ -24,7 +24,7 @@ import sys
 import time
 
 from .. import __version__
-from .server import detect_interface_ip, make_server, write_handshake
+from .server import detect_interface_ip, make_server, public_bind_warning, write_handshake
 
 DEFAULT_PORT = 47801
 
@@ -59,24 +59,56 @@ def _say(msg: str) -> None:
             pass
 
 
+def _read_token_file(path: str) -> str:
+    try:
+        with open(path, encoding="utf-8") as f:
+            tok = f.read(4096).strip()
+    except (OSError, UnicodeDecodeError):
+        return ""
+    return tok if 32 <= len(tok) <= 512 and tok.isprintable() and " " not in tok else ""
+
+
 def _token(args: argparse.Namespace) -> str:
+    """ARMS_GUEST_TOKEN, else the token already in --token-file (so restarts keep it), else a new one."""
     env = os.environ.get("ARMS_GUEST_TOKEN", "").strip()
     if env:
         if len(env) < 32:
             raise SystemExit("ARMS_GUEST_TOKEN must be at least 32 characters")
         return env
+    if getattr(args, "token_file", ""):
+        existing = _read_token_file(args.token_file)
+        if existing:
+            return existing
     return secrets.token_urlsafe(32)
 
 
-def supervise(argv) -> int:
-    """Run the agent as a child process and restart it if it crashes (max 10 restarts)."""
+def write_token_file(path: str, token: str) -> None:
+    """Write the token readable by the owner only (POSIX mode 0600; on Windows keep it under %LOCALAPPDATA%,
+    whose ACL already limits it to the user)."""
+    if _read_token_file(path) == token:
+        return
+    d = os.path.dirname(os.path.abspath(path))
+    os.makedirs(d, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(token)
+
+
+def supervise(argv, token: str) -> int:
+    """Run the agent as a child process and restart it if it crashes (max 10 restarts).
+
+    Every child gets the same token (through ARMS_GUEST_TOKEN), so a restart does not invalidate
+    the copy the host holds.
+    """
     child_args = [a for a in argv if a != "--supervise"]
     cmd = [sys.executable, "-s", "-m", "claude_arms.guest"] + child_args
     pkg_parent = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    env = dict(os.environ, ARMS_GUEST_TOKEN=token)
     restarts = 0
     while True:
         started = time.monotonic()
-        code = subprocess.call(cmd, cwd=pkg_parent, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        code = subprocess.call(cmd, cwd=pkg_parent, env=env,
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         if code == 0:
             return 0
         if time.monotonic() - started > 300:
@@ -93,7 +125,8 @@ def main(argv=None) -> int:
     p.add_argument("--bind", default="auto", help="IP address to listen on, or 'auto' (default route interface)")
     p.add_argument("--port", type=int, default=DEFAULT_PORT, help="TCP port (0 = any free port)")
     p.add_argument("--exchange", default="", help="folder shared with the host: guest.json + guest.log go here")
-    p.add_argument("--token-file", default="", help="write the bearer token to this file (VM setups)")
+    p.add_argument("--token-file", default="",
+                   help="bearer token file (VM setups): reused if it already holds a token, else written")
     p.add_argument("--allow-os-shutdown", action="store_true", help="let world_stop shut this OS down (sandbox)")
     p.add_argument("--supervise", action="store_true", help="restart the agent if it crashes")
     p.add_argument("--fake", action="store_true", help="fake desktop (tests): no real input or capture")
@@ -102,12 +135,22 @@ def main(argv=None) -> int:
     args = p.parse_args(argv)
 
     if args.supervise:
-        return supervise(argv)
+        try:
+            token = _token(args)
+        except SystemExit as e:
+            sys.stderr.write("claude-arms guest: %s\n" % e) if sys.stderr is not None else None
+            return 2
+        return supervise(argv, token)
 
     _setup_logging(args.log or (os.path.join(args.exchange, "guest.log") if args.exchange else ""))
     log = logging.getLogger("claude_arms.guest")
     try:
         bind = detect_interface_ip() if args.bind == "auto" else args.bind
+        warning = public_bind_warning(bind)
+        if warning:
+            log.warning(warning)
+            if sys.stderr is not None:
+                sys.stderr.write("\n%s\n\n" % warning)
         if args.fake:
             from ..backends.fake import FakeBackend
             backend = FakeBackend()
@@ -125,8 +168,7 @@ def main(argv=None) -> int:
     if args.exchange:
         write_handshake(args.exchange, server.url, token, server.guest.boot_id)
     if args.token_file:
-        with open(args.token_file, "w", encoding="utf-8") as f:
-            f.write(token)
+        write_token_file(args.token_file, token)
     _say("claude-arms guest %s listening on %s (backend: %s)" % (__version__, server.url, backend.name))
     if not args.exchange and not args.token_file and sys.stderr is not None:
         sys.stderr.write("token: %s\n" % token)

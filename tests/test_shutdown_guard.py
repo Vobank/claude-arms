@@ -7,6 +7,7 @@ process token's account both equal to WDAGUtilityAccount.
 """
 
 import logging
+import os
 import types
 import unittest
 from unittest import mock
@@ -52,7 +53,10 @@ class ShutdownGuardTest(unittest.TestCase):
     def test_sandbox_still_shuts_down(self):
         popen = self.run_shutdown(SANDBOX, SANDBOX)
         popen.assert_called_once()
-        self.assertEqual(popen.call_args[0][0][:2], ["shutdown", "/s"])
+        args = popen.call_args[0][0]
+        self.assertTrue(args[0].lower().endswith(os.path.join("system32", "shutdown.exe")), args[0])
+        self.assertTrue(os.path.isabs(args[0]))
+        self.assertEqual(args[1:3], ["/s", "/t"])
 
     def test_agent_only_stop_never_touches_os(self):
         self.assertFalse(self.run_shutdown(SANDBOX, SANDBOX, os_shutdown=False).called)
