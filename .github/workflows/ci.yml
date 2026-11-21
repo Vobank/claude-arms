@@ -14,13 +14,15 @@ concurrency:
 
 jobs:
   test:
-    # Windows only: tests/test_world.py builds a Windows Sandbox layout from the host Python install
-    # (python.exe) and 3 of its tests fail on Linux (checked in python:3.9 Docker). The product targets Windows.
-    runs-on: windows-latest
+    # Windows is the product's platform; Linux runs the platform-independent part (the Windows Sandbox
+    # tests skip themselves there), which keeps the guest protocol, safety and geometry honest everywhere.
+    name: Tests (${{ matrix.os }}, Python ${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
+        os: [windows-latest, ubuntu-latest]
         python-version: ["3.9", "3.13"]
     steps:
       - uses: actions/checkout@v4

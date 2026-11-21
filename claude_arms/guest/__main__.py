@@ -5,7 +5,7 @@ Examples::
     # Inside Windows Sandbox (claude-arms generates this command for you):
     pythonw -s -m claude_arms.guest --supervise --bind auto --exchange C:\\arms\\exchange --allow-os-shutdown
 
-    # Inside a Hyper-V VM / another PC you control (see docs/world-vm.md):
+    # Inside a Hyper-V VM / another PC you control (see "A VM or another PC instead" in the README):
     python -m claude_arms.guest --bind 192.168.1.50 --port 47801 --token-file C:\\arms\\token.txt
 
     # Tests: a fake desktop on loopback

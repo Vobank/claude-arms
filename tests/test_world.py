@@ -58,6 +58,7 @@ class WsbTest(unittest.TestCase):
         self.assertEqual(ns["CFG"], {"port": 47801, "bind": "auto", "exchange": r"C:\arms\exchange",
                                      "lib": r"C:\arms\lib"})
 
+    @unittest.skipUnless(sys.platform == "win32", "Windows Sandbox exists only on Windows (prepare needs python.exe)")
     def test_prepare_writes_files_and_clears_stale_handshake(self):
         with tempfile.TemporaryDirectory() as tmp:
             lay = _layout(tmp)
@@ -143,6 +144,7 @@ class WorldLifecycleTest(unittest.TestCase):
         stop(self.fake.proc)
         shutil.rmtree(self.tmp, ignore_errors=True)
 
+    @unittest.skipUnless(sys.platform == "win32", "Windows Sandbox exists only on Windows (prepare needs python.exe)")
     def test_start_status_restart_stop(self):
         self.assertEqual(self.wm.status()["state"], "stopped")
         with self.assertRaises(WorldNotRunning):
@@ -187,6 +189,7 @@ class WorldLifecycleTest(unittest.TestCase):
         self.assertIn("already running", str(cm.exception))
         self.assertEqual(self.fake.launches, 0)
 
+    @unittest.skipUnless(sys.platform == "win32", "Windows Sandbox exists only on Windows (prepare needs python.exe)")
     def test_start_timeout_reports_starting(self):
         wm = WorldManager(self.cfg, launcher=lambda p: None, sandbox_exe=lambda: "x", sandbox_procs=lambda: [])
         st = wm.start(timeout=0.3, poll=0.05)
