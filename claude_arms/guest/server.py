@@ -53,9 +53,34 @@ class NotFound(Exception):
 
 # --- argument validation (never trust the caller) ------------------------------------
 
+SANDBOX_ACCOUNT = "wdagutilityaccount"
+
+
+def _process_account() -> str:
+    """The account this process really runs as (from its token, not from spoofable environment variables)."""
+    if sys.platform != "win32":
+        return ""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        buf = ctypes.create_unicode_buffer(257)
+        size = wintypes.DWORD(len(buf))
+        if ctypes.windll.advapi32.GetUserNameW(buf, ctypes.byref(size)):
+            return buf.value
+    except (OSError, AttributeError, ValueError):
+        pass
+    return ""
+
+
 def running_in_windows_sandbox() -> bool:
-    """Windows Sandbox always logs in as WDAGUtilityAccount; a real desktop never does."""
-    return os.environ.get("USERNAME", "").lower() == "wdagutilityaccount"
+    """Windows Sandbox always logs in as WDAGUtilityAccount; a real desktop never does.
+
+    Both the environment and the process token must say so: an inherited or hand-set USERNAME alone is not
+    enough to let the guest power a machine off.
+    """
+    return (os.environ.get("USERNAME", "").lower() == SANDBOX_ACCOUNT
+            and _process_account().lower() == SANDBOX_ACCOUNT)
 
 
 def _int(d: Dict, key: str, default: Any = None, lo: int = -COORD_LIMIT, hi: int = COORD_LIMIT) -> int:
@@ -217,7 +242,9 @@ class Guest:
 
     def shutdown_soon(self, os_shutdown: bool) -> None:
         time.sleep(0.3)  # let the response reach the host first
-        if os_shutdown and not running_in_windows_sandbox():
+        if os_shutdown and getattr(self.backend, "name", "") == "fake":
+            log.error("refusing to shut down the OS: the fake backend (tests) never touches the real machine")
+        elif os_shutdown and not running_in_windows_sandbox():
             # Safety: the tests start this agent on the real host with --allow-os-shutdown, and the host
             # was being powered off by them. Only ever shut down the OS inside Windows Sandbox.
             log.error("refusing to shut down the OS: not running inside Windows Sandbox")

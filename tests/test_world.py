@@ -62,6 +62,8 @@ class WsbTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             lay = _layout(tmp)
             lay.python_dir = SB.host_python_dir()
+            # '<' and '>' cannot appear in Windows file names; '&' and "'" can and still need XML escaping.
+            lay.boot_dir = os.path.join(tmp, "a&b 'boot'")
             os.makedirs(lay.exchange_dir)
             with open(os.path.join(lay.exchange_dir, "guest.json"), "w") as f:
                 f.write("{}")
