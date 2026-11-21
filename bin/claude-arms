@@ -4,6 +4,9 @@
 # It changes into the plugin folder first: "python -m" puts the working directory first on sys.path,
 # and Claude Code starts servers inside the user's (possibly untrusted) project, which could plant a
 # claude_arms/ package or a json.py there.
+# The folder Claude Code started us in is shown in the host-consent dialog (always overwritten here).
+ARMS_LAUNCH_CWD="$(pwd)"
+export ARMS_LAUNCH_CWD
 here="$(cd "$(dirname "$0")/.." && pwd)" || exit 1
 cd "$here" || exit 1
 for py in python3 python; do

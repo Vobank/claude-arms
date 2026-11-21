@@ -318,6 +318,9 @@ class HostGuard:
         self.tripped: Optional[str] = None
         self.baseline: Optional[int] = None
         self.human_pending: Optional[str] = None
+        # Set when the model must look before it acts (e.g. right after the consent dialog); every action is
+        # refused with this message until the model takes a screenshot.
+        self.look_required: Optional[str] = None
         # quiet-window sampling during an action
         self.quiet_every = 0.15   # s between samples
         self.quiet_settle = 0.02  # s for our own last batch to be processed by Windows
@@ -383,6 +386,8 @@ class HostGuard:
 
     def before_action(self) -> None:
         self.check_tripped()
+        if self.look_required:
+            raise SafetyError(self.look_required)
         if not self.yield_to_human:
             return
         now = self.probe.last_input_tick()
@@ -410,6 +415,7 @@ class HostGuard:
         self.baseline = self.probe.last_input_tick()
         if clear:
             self.human_pending = None
+            self.look_required = None
 
     def observe(self) -> None:
         """Like :meth:`settle` for an automatic follow-up screenshot: input since the baseline is kept

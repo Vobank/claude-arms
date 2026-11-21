@@ -141,6 +141,14 @@ class MCPServer:
                 wfile.flush()
 
 
+def startup_line(session: Session) -> str:
+    if session.host_enabled:
+        host = "ENABLED at startup - the user is asked to confirm in a dialog on first use"
+    else:
+        host = "disabled"
+    return "claude-arms %s ready (target=%s, host control %s)" % (__version__, session.target, host)
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     logging.basicConfig(level=logging.INFO, stream=sys.stderr,
                         format="claude-arms %(levelname)s: %(message)s")
@@ -151,8 +159,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     sys.stdout = sys.stderr  # stray prints must never corrupt the protocol stream
     cfg = Config.from_env()
     session = Session(cfg)
-    log.info("claude-arms %s ready (target=%s, host control %s)", __version__, session.target,
-             "ENABLED" if cfg.allow_host else "disabled")
+    log.info("%s", startup_line(session))
     try:
         MCPServer(session).serve(rfile, wfile)
     except (KeyboardInterrupt, BrokenPipeError):

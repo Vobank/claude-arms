@@ -6,9 +6,16 @@ human in the environment that starts Claude Code - the model has no tool to chan
 
 from __future__ import annotations
 
+import logging
 import os
 from dataclasses import dataclass, field
-from typing import Mapping, Optional
+from typing import List, Mapping, Optional, Tuple
+
+from . import keys as K
+
+log = logging.getLogger("claude_arms")
+
+DEFAULT_HOTKEY = "ctrl+alt+f12"
 
 TRUE = {"1", "true", "yes", "on"}
 FALSE = {"0", "false", "no", "off"}
@@ -32,6 +39,19 @@ def _int(env: Mapping[str, str], key: str, default: int, lo: int, hi: int) -> in
     return max(lo, min(hi, n))
 
 
+def valid_hotkey(value: str) -> Tuple[str, Optional[str]]:
+    """(hotkey, warning): an empty or invalid fail-safe hotkey falls back to the default, never to "off"."""
+    v = (value or "").strip()
+    if not v:
+        return DEFAULT_HOTKEY, ("ARMS_FAILSAFE_HOTKEY is empty; the fail-safe hotkey cannot be turned off, "
+                                "using %s" % DEFAULT_HOTKEY)
+    try:
+        K.parse_combo(v)
+    except K.KeySpecError as e:
+        return DEFAULT_HOTKEY, "ARMS_FAILSAFE_HOTKEY=%r is invalid (%s); using %s" % (v[:40], e, DEFAULT_HOTKEY)
+    return v, None
+
+
 def default_state_dir(env: Mapping[str, str]) -> str:
     base = env.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), ".local", "state")
     return os.path.join(base, "claude-arms")
@@ -51,7 +71,7 @@ class Config:
     audit_log: str = ""
     audit_screenshots: bool = False
     failsafe_corner: bool = True
-    failsafe_hotkey: str = "ctrl+alt+f12"
+    failsafe_hotkey: str = DEFAULT_HOTKEY
     yield_to_human: bool = True
     allow_secrets: bool = False
     world_url: str = ""
@@ -62,6 +82,7 @@ class Config:
     guest_port: int = 47801
     guest_bind: str = "auto"
     extra: dict = field(default_factory=dict)
+    warnings: List[str] = field(default_factory=list)  # shown in world_status and logged at startup
 
     @classmethod
     def from_env(cls, env: Optional[Mapping[str, str]] = None) -> "Config":
@@ -76,6 +97,13 @@ class Config:
             except OSError:
                 token = ""
         target = env.get("ARMS_TARGET", "world").strip().lower() or "world"
+        warnings: List[str] = []
+        hotkey = DEFAULT_HOTKEY
+        if "ARMS_FAILSAFE_HOTKEY" in env:
+            hotkey, warning = valid_hotkey(env["ARMS_FAILSAFE_HOTKEY"])
+            if warning:
+                log.warning(warning)
+                warnings.append(warning)
         return cls(
             allow_host=_bool(env, "ARMS_ALLOW_HOST", False),
             target=target if target in ("world", "host") else "world",
@@ -89,7 +117,7 @@ class Config:
             audit_log=env.get("ARMS_AUDIT_LOG") or os.path.join(state_dir, "audit.jsonl"),
             audit_screenshots=_bool(env, "ARMS_AUDIT_SCREENSHOTS", False),
             failsafe_corner=_bool(env, "ARMS_FAILSAFE_CORNER", True),
-            failsafe_hotkey=env.get("ARMS_FAILSAFE_HOTKEY", "ctrl+alt+f12").strip(),
+            failsafe_hotkey=hotkey,
             yield_to_human=_bool(env, "ARMS_YIELD_TO_HUMAN", True),
             allow_secrets=_bool(env, "ARMS_ALLOW_SECRETS", False),
             world_url=env.get("ARMS_WORLD_URL", "").strip(),
@@ -99,4 +127,5 @@ class Config:
             sandbox_vgpu=_bool(env, "ARMS_SANDBOX_VGPU", False),
             guest_port=_int(env, "ARMS_GUEST_PORT", 47801, 1024, 65535),
             guest_bind=env.get("ARMS_GUEST_BIND", "auto").strip() or "auto",
+            warnings=warnings,
         )

@@ -16,9 +16,10 @@ import os
 import time
 from typing import Any, Callable, Dict, List, Optional
 
+from . import consent
 from . import keys as K
 from .backends.base import BUTTONS, Backend, BackendError, BackendUnavailable, InputAborted
-from .config import Config
+from .config import Config, valid_hotkey
 from .geometry import GeometryError, Rect, View, full_view, zoom_view
 from .safety import (AuditLog, HostGuard, RateLimiter, SafetyError, check_host_keys, check_host_text,
                      check_target_point, secret_guard, summarize_args)
@@ -41,6 +42,16 @@ HOST_NEEDS_RESTART = (
     "the user's real desktop needs the user's own decision, not yours. If the task truly needs their real "
     "desktop, ask the user to restart Claude Code with ARMS_ALLOW_HOST=1 and ARMS_TARGET=host set in its "
     "environment. Until then use the parallel world (world_start).")
+
+HOST_REFUSED = (
+    "The user declined host control in the confirmation dialog on their screen (or closed it), so claude-arms "
+    "will not touch their real desktop in this session. The target is the parallel world (world_start). Do not "
+    "ask again and do not try to get around this; if the task really needs their desktop, tell the user. The "
+    "dialog is shown again only after the user restarts the claude-arms MCP server.")
+
+HOST_LOOK_FIRST = (
+    "The user has just allowed host control in the confirmation dialog. Action NOT performed: take a "
+    "screenshot first - the dialog may have changed which window is in front.")
 
 AUDIT_BROKEN = ("WARNING: AUDIT LOG NOT WRITABLE (%s) - this action was not recorded. Tell the user so they can "
                 "fix the path (ARMS_AUDIT_LOG / ARMS_STATE_DIR).")
@@ -149,7 +160,7 @@ TOOLS: List[Dict[str, Any]] = [
     {"name": "set_target",
      "description": "Choose where actions go: 'world' (default, separate desktop) or 'host' (the user's real "
                     "desktop; only possible when the user started the server with ARMS_ALLOW_HOST=1 and "
-                    "ARMS_TARGET=host - you cannot enable it).",
+                    "ARMS_TARGET=host and then clicks Yes in a dialog on their screen - you cannot enable it).",
      "inputSchema": _schema({"target": {"type": "string", "enum": ["world", "host"]}}, ["target"], shot=False),
      "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False,
                      "title": "Set target"}},
@@ -220,20 +231,25 @@ def _default_host_factory() -> Backend:
 
 class Session:
     def __init__(self, cfg: Config, world=None, host_factory: Optional[Callable[[], Backend]] = None,
-                 sleep: Callable[[float], None] = time.sleep) -> None:
+                 sleep: Callable[[float], None] = time.sleep,
+                 confirm_host: Optional[Callable[[], bool]] = None) -> None:
         self.cfg = cfg
         if world is None:
             from .world.manager import WorldManager
             world = WorldManager(cfg)
         self.world = world
         self._host_factory = host_factory or _default_host_factory
+        # Asks the human (native topmost dialog) on the first host activation; tests inject a fake.
+        self._confirm_host = confirm_host or self._ask_human
+        self.host_consent: Optional[bool] = None  # None: not asked yet; True: "Yes"; False: refused
         self._host: Optional[Backend] = None
         self.guard: Optional[HostGuard] = None
         self.sleep = sleep
-        self.notes: List[str] = []
+        self.notes: List[str] = list(cfg.warnings)
         # The real desktop is reachable only if the human chose it in the environment that started the
-        # server: ARMS_ALLOW_HOST=1 *and* ARMS_TARGET=host. set_target cannot enable it at runtime, so a
-        # tricked model cannot move itself onto the user's desktop.
+        # server (ARMS_ALLOW_HOST=1 *and* ARMS_TARGET=host) AND answers "Yes" in the dialog on first use.
+        # set_target cannot enable it at runtime, so a tricked model cannot move itself onto the desktop,
+        # and repo-supplied settings alone are not enough either.
         self.host_enabled = cfg.allow_host and cfg.target == "host"
         self.target = "host" if self.host_enabled else "world"
         if cfg.target == "host" and not cfg.allow_host:
@@ -242,26 +258,55 @@ class Session:
         self.rate = RateLimiter(cfg.rate_per_minute, cfg.rate_burst)
         self.audit = AuditLog(cfg.audit_log, os.path.join(cfg.state_dir, "audit-screenshots")
                               if cfg.audit_screenshots else None)
-        if self.host_enabled:
-            try:
-                self.host()  # start the fail-safe and record the human-activity baseline right away
-            except ToolError as e:
-                self.notes.append("host backend not available: %s" % e)
+
+    def _ask_human(self) -> bool:
+        return consent.ask_host_consent(consent.project_folder(), self.cfg.failsafe_hotkey)
 
     # --- targets ---
+    def _activate_host(self) -> None:
+        """First host use in this process: the human's "Yes", then the backend, fail-safe and baseline."""
+        if self.host_consent is None:
+            self.audit.write({"target": "host", "event": "host consent dialog shown"})
+            try:
+                ok = self._confirm_host() is True
+            except Exception as e:
+                log.warning("host consent dialog failed: %s", e)
+                ok = False
+            self.host_consent = ok
+            self.audit.write({"target": "host", "event": "host consent", "consent": "yes" if ok else "no"})
+        if not self.host_consent:
+            self.target = "world"
+            raise ToolError(HOST_REFUSED)
+        try:
+            be = self._host_factory()
+        except ToolError:
+            raise
+        except Exception as e:
+            raise ToolError("the host backend could not start (%s: %s). Host control is unavailable; use the "
+                            "parallel world (world_start) and tell the user." % (type(e).__name__, e))
+        hotkey, warning = valid_hotkey(self.cfg.failsafe_hotkey)
+        if warning:
+            log.warning(warning)
+            self.notes.append(warning)
+        guard = HostGuard(be, corner=self.cfg.failsafe_corner, hotkey=hotkey,
+                          yield_to_human=self.cfg.yield_to_human, sleep=self.sleep)
+        guard.settle()  # after the dialog: the click on "Yes" is not mistaken for later human activity
+        guard.look_required = HOST_LOOK_FIRST
+        guard.start()
+        self.guard, self._host = guard, be
+
     def host(self) -> Backend:
-        """The host backend; refuses unless enabled at startup, and while the fail-safe is tripped."""
+        """The host backend; refuses unless enabled at startup and confirmed by the human, and while the
+        fail-safe is tripped."""
         if not self.cfg.allow_host:
             raise ToolError(HOST_DISABLED)
         if not self.host_enabled:
             raise ToolError(HOST_NEEDS_RESTART)
+        if self.host_consent is False:
+            self.target = "world"
+            raise ToolError(HOST_REFUSED)
         if self._host is None:
-            be = self._host_factory()
-            self.guard = HostGuard(be, corner=self.cfg.failsafe_corner, hotkey=self.cfg.failsafe_hotkey,
-                                   yield_to_human=self.cfg.yield_to_human, sleep=self.sleep)
-            self.guard.settle()
-            self.guard.start()
-            self._host = be
+            self._activate_host()
         if self.guard is not None:
             try:
                 self.guard.check_tripped()
@@ -579,9 +624,15 @@ class Session:
     def _status_text(self, st: Dict) -> str:
         st = dict(st)
         st["active_target"] = self.target
-        st["host_control"] = ("enabled by the user at startup" if self.host_enabled else
-                              "allowed but not chosen at startup (needs ARMS_TARGET=host and a restart)"
-                              if self.cfg.allow_host else "disabled (safe default)")
+        if self.host_enabled:
+            st["host_control"] = {
+                None: "enabled at startup; the user must still confirm it in a dialog on first use",
+                True: "enabled at startup and confirmed by the user in the dialog",
+                False: "declined by the user in the confirmation dialog (shown again only after a server restart)",
+            }[self.host_consent]
+        else:
+            st["host_control"] = ("allowed but not chosen at startup (needs ARMS_TARGET=host and a restart)"
+                                  if self.cfg.allow_host else "disabled (safe default)")
         if self.guard is not None and self.guard.tripped:
             st["host_failsafe"] = "TRIPPED: " + self.guard.tripped
         if self.notes:

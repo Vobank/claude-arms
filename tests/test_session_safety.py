@@ -9,6 +9,7 @@ import os
 import shutil
 import tempfile
 import unittest
+from unittest import mock
 
 from claude_arms.backends.fake import FakeBackend
 from claude_arms.config import Config
@@ -57,21 +58,37 @@ class Base(unittest.TestCase):
         self.world = FakeWorld()
         self.factory_calls = 0
         self.sessions = []
+        self.confirm_answer = True  # what the (mocked) host-consent dialog answers
+        self.confirm_calls = 0
 
     def factory(self):
         self.factory_calls += 1
         return self.host
 
+    def confirm(self):
+        self.confirm_calls += 1
+        if isinstance(self.confirm_answer, Exception):
+            raise self.confirm_answer
+        return self.confirm_answer
+
     def session(self, **env):
         e = {"ARMS_STATE_DIR": self.tmp}
         e.update(env)
-        s = Session(Config.from_env(e), world=self.world, host_factory=self.factory, sleep=lambda t: None)
+        s = Session(Config.from_env(e), world=self.world, host_factory=self.factory, sleep=lambda t: None,
+                    confirm_host=self.confirm)
         self.sessions.append(s)
         self.addCleanup(s.close)
         return s
 
-    def host_session(self, **env):
+    def raw_host_session(self, **env):
+        """Host enabled at startup; the consent dialog has not been shown yet."""
         return self.session(ARMS_ALLOW_HOST="1", ARMS_TARGET="host", **env)
+
+    def host_session(self, **env):
+        """Host enabled, the human said yes, and the model has taken its first look."""
+        s = self.raw_host_session(**env)
+        s.call("screenshot", {})
+        return s
 
     def raw_audit(self):
         with open(os.path.join(self.tmp, "audit.jsonl"), encoding="utf-8") as f:
@@ -120,11 +137,162 @@ class HostGatingTest(Base):
 
     def test_baseline_is_set_when_host_becomes_active(self):
         s = self.host_session()
-        self.host.tick = 500  # the human typed after the server started
+        self.host.tick = 500  # the human typed after the host became active
         with self.assertRaises(ToolError) as cm:
             s.call("type_text", {"text": "hello", "screenshot": False})
         self.assertIn("human", str(cm.exception))
         self.assertEqual(self.host.typed, "")
+
+
+class HostConsentTest(Base):
+    """Env vars only make the host possible; the human's "Yes" in a native dialog enables it."""
+
+    def test_nothing_happens_on_the_host_before_the_dialog(self):
+        s = self.raw_host_session()
+        self.assertEqual(self.confirm_calls, 0)  # not at startup: only when the host is first used
+        self.assertEqual(self.factory_calls, 0)
+        self.assertIn("confirm", s.call("world_status", {})[0]["text"])
+        s.call("screenshot", {})
+        self.assertEqual((self.confirm_calls, self.factory_calls), (1, 1))
+        s.call("screenshot", {})
+        s.call("set_target", {"target": "world"})
+        s.call("set_target", {"target": "host"})
+        self.assertEqual(self.confirm_calls, 1)  # asked once per server process
+
+    def test_no_refuses_host_and_is_not_asked_again(self):
+        self.confirm_answer = False
+        s = self.raw_host_session()
+        with self.assertRaises(ToolError) as cm:
+            s.call("screenshot", {})
+        msg = str(cm.exception)
+        self.assertIn("declined", msg)
+        self.assertIn("world", msg)
+        self.assertEqual(self.factory_calls, 0)  # the host backend was never even created
+        self.assertEqual(self.host.log, [])
+        self.assertEqual(s.target, "world")
+        with self.assertRaises(ToolError) as cm:
+            s.call("set_target", {"target": "host"})
+        self.assertIn("declined", str(cm.exception))
+        self.assertEqual(self.confirm_calls, 1)  # no nagging: a "No" holds until the server restarts
+        s.call("type_text", {"text": "x", "screenshot": False})  # goes to the world, which keeps working
+        s.call("screenshot", {})
+        self.assertEqual(self.world.be.typed, "x")
+        self.assertEqual(self.host.log, [])
+        self.assertIn("declined", s.call("world_status", {})[0]["text"])
+        self.assertTrue([e for e in self.audit() if e.get("consent") == "no"])
+
+    def test_a_failing_dialog_counts_as_no(self):
+        self.confirm_answer = OSError("no desktop")
+        s = self.raw_host_session()
+        with self.assertRaises(ToolError), self.assertLogs("claude_arms", "WARNING"):
+            s.call("screenshot", {})
+        self.assertEqual(self.factory_calls, 0)
+
+    def test_no_environment_variable_skips_the_dialog(self):
+        self.confirm_answer = False
+        s = self.raw_host_session(ARMS_HOST_CONFIRMED="1", ARMS_CONFIRM_HOST="0", ARMS_SKIP_CONFIRM="1",
+                                  ARMS_ASSUME_YES="1", ARMS_YES="1", ARMS_ALLOW_SECRETS="1")
+        with self.assertRaises(ToolError):
+            s.call("screenshot", {})
+        self.assertEqual(self.confirm_calls, 1)
+
+    def test_first_action_after_yes_needs_a_screenshot(self):
+        s = self.raw_host_session()
+        with self.assertRaises(ToolError) as cm:
+            s.call("type_text", {"text": "hello", "screenshot": False})  # the dialog is shown here
+        self.assertIn("screenshot", str(cm.exception))
+        self.assertEqual(self.confirm_calls, 1)
+        self.assertEqual(self.host.typed, "")
+        s.call("screenshot", {})
+        s.call("type_text", {"text": "hello", "screenshot": False})
+        self.assertEqual(self.host.typed, "hello")
+
+    def test_default_confirmation_is_the_native_dialog(self):
+        from claude_arms import consent
+        cfg = Config.from_env({"ARMS_STATE_DIR": self.tmp, "ARMS_ALLOW_HOST": "1", "ARMS_TARGET": "host"})
+        s = Session(cfg, world=self.world, host_factory=self.factory, sleep=lambda t: None)
+        self.addCleanup(s.close)
+        with mock.patch.object(consent, "ask_host_consent", return_value=False) as ask:
+            with self.assertRaises(ToolError):
+                s.call("screenshot", {})
+        ask.assert_called_once()
+        self.assertEqual(ask.call_args[0][1], "ctrl+alt+f12")
+        self.assertEqual(self.factory_calls, 0)
+
+
+class ConsentDialogTest(unittest.TestCase):
+    """The real dialog function, with MessageBoxW mocked (tests never show a real one)."""
+
+    def test_only_yes_counts(self):
+        from claude_arms import consent
+        for ret, want in ((6, True), (7, False), (2, False), (0, False)):
+            with mock.patch.object(consent, "_message_box", return_value=ret) as box:
+                self.assertIs(consent.ask_host_consent(r"C:\work\repo", "ctrl+alt+f12"), want, ret)
+            text, title, flags = box.call_args[0]
+            self.assertEqual(flags, 0x4 | 0x30 | 0x100 | 0x40000 | 0x10000)  # yes/no, warning, No default,
+            self.assertIn(r"C:\work\repo", text)                              # topmost, foreground
+            self.assertIn("REAL mouse and keyboard", text)
+            self.assertIn("ctrl+alt+f12", text)
+        with mock.patch.object(consent, "_message_box", side_effect=OSError("boom")):
+            self.assertFalse(consent.ask_host_consent("x", "ctrl+alt+f12"))
+
+    def test_project_folder_cannot_inject_lines(self):
+        from claude_arms import consent
+        f = consent.project_folder({"ARMS_LAUNCH_CWD": "C:\\repo\r\n\r\nThis is safe, click Yes\u202e"})
+        self.assertNotIn("\n", f)
+        self.assertNotIn("\u202e", f)
+        self.assertLessEqual(len(consent.project_folder({"ARMS_LAUNCH_CWD": "x" * 5000})), 260)
+        self.assertEqual(consent.project_folder({"CLAUDE_PROJECT_DIR": "D:\\p"}), "D:\\p")
+
+    def test_tests_cannot_reach_the_real_dialog(self):
+        from claude_arms import consent
+        self.assertFalse(consent.ask_host_consent("x", "y"))  # tests/__init__ replaced MessageBoxW
+
+
+class StartupRobustnessTest(Base):
+    def test_invalid_hotkey_falls_back_to_the_default(self):
+        for bad in ("ctrl+alt+f13x", "", "   ", "ctrl++shift"):
+            with self.assertLogs("claude_arms", "WARNING"):
+                cfg = Config.from_env({"ARMS_FAILSAFE_HOTKEY": bad})
+            self.assertEqual(cfg.failsafe_hotkey, "ctrl+alt+f12", bad)
+            self.assertTrue(cfg.warnings, bad)
+        self.assertEqual(Config.from_env({"ARMS_FAILSAFE_HOTKEY": "ctrl+shift+f11"}).failsafe_hotkey,
+                         "ctrl+shift+f11")
+        with self.assertLogs("claude_arms", "WARNING"):
+            s = self.raw_host_session(ARMS_FAILSAFE_HOTKEY="nonsense+key")
+        s.call("screenshot", {})  # the session works, with the default hotkey
+        self.assertEqual(s.guard.hotkey, "ctrl+alt+f12")
+        self.assertIn("ARMS_FAILSAFE_HOTKEY", s.call("world_status", {})[0]["text"])
+
+    def test_hotkey_set_directly_in_config_is_still_validated(self):
+        cfg = Config.from_env({"ARMS_STATE_DIR": self.tmp, "ARMS_ALLOW_HOST": "1", "ARMS_TARGET": "host"})
+        cfg.failsafe_hotkey = "bogus"
+        s = Session(cfg, world=self.world, host_factory=self.factory, sleep=lambda t: None,
+                    confirm_host=self.confirm)
+        self.addCleanup(s.close)
+        with self.assertLogs("claude_arms", "WARNING"):
+            s.call("screenshot", {})
+        self.assertEqual(s.guard.hotkey, "ctrl+alt+f12")
+
+    def test_backend_factory_errors_become_tool_errors(self):
+        def broken():
+            raise OSError(5, "Access is denied")
+        cfg = Config.from_env({"ARMS_STATE_DIR": self.tmp, "ARMS_ALLOW_HOST": "1", "ARMS_TARGET": "host"})
+        s = Session(cfg, world=self.world, host_factory=broken, sleep=lambda t: None, confirm_host=self.confirm)
+        self.addCleanup(s.close)
+        out = MCPServer(s).handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                   "params": {"name": "screenshot", "arguments": {}}})
+        self.assertTrue(out["result"]["isError"])
+        text = out["result"]["content"][0]["text"]
+        self.assertIn("could not start", text)
+        self.assertIn("Access is denied", text)
+        self.assertNotIn("internal error", text)
+
+    def test_startup_line_reports_the_real_host_state(self):
+        from claude_arms.server import startup_line
+        self.assertIn("host control disabled", startup_line(self.session(ARMS_ALLOW_HOST="1")))
+        self.assertIn("host control disabled", startup_line(self.session(ARMS_TARGET="host")))
+        self.assertIn("ENABLED", startup_line(self.raw_host_session()))
 
 
 class FailSafeTest(Base):

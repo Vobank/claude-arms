@@ -3,6 +3,8 @@ rem Launcher for the claude-arms MCP server on Windows: prefers the py launcher,
 rem It changes into the plugin folder first: "python -m" puts the working directory first on sys.path,
 rem and Claude Code starts servers inside the user's (possibly untrusted) project.
 setlocal
+rem The folder Claude Code started us in is shown in the host-consent dialog (always overwritten here).
+set "ARMS_LAUNCH_CWD=%CD%"
 cd /d "%~dp0.." || exit /b 1
 set "PYTHONPATH=%CD%;%PYTHONPATH%"
 where py >nul 2>nul || goto python
