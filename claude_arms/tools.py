@@ -285,11 +285,15 @@ class Session:
                          "stopped, world_start creates a fresh one (previous state inside it is lost)." % e)
 
     # --- screenshots ---
-    def _capture(self, be: Backend, view: View) -> List[Dict]:
+    def _capture(self, be: Backend, view: View, follow_up: bool = False) -> List[Dict]:
+        """``follow_up``: the automatic screenshot after an action (the model has not looked yet)."""
         cap = be.capture(view.src, view.width, view.height, self.cfg.draw_cursor)
         self.views[self.target] = view
         if self.target == "host" and self.guard is not None:
-            self.guard.settle()
+            if follow_up:
+                self.guard.observe()
+            else:
+                self.guard.settle(clear=True)
         if self.cfg.audit_screenshots:
             self.audit.save_screenshot(cap.png)
         desc = "%s screenshot %dx%d: monitor %s, physical area %s, scale %.3f." % (
@@ -374,7 +378,7 @@ class Session:
         if args.get("screenshot", self.cfg.auto_screenshot):
             self.sleep(self.cfg.settle_ms / 1000.0)
             try:
-                content += self._capture(be, self._current_view(be))
+                content += self._capture(be, self._current_view(be), follow_up=True)
             except BackendUnavailable as e:
                 if self.target == "world":
                     raise self._world_failed(e)

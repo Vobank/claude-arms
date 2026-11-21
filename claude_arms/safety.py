@@ -402,9 +402,22 @@ class HostGuard:
                 "since your last step. Action NOT performed. Take a screenshot to see the current state; if "
                 "the user is working, stop and ask them (or use the parallel world instead).")
 
-    def settle(self) -> None:
-        """Record the input baseline (host became active, after a screenshot)."""
+    def settle(self, clear: bool = False) -> None:
+        """Record the input baseline (host became active, the model took a screenshot to look).
+
+        ``clear`` also forgets pending human activity: the model has just re-checked the screen.
+        """
         self.baseline = self.probe.last_input_tick()
+        if clear:
+            self.human_pending = None
+
+    def observe(self) -> None:
+        """Like :meth:`settle` for an automatic follow-up screenshot: input since the baseline is kept
+        as pending human activity instead of being absorbed into the new baseline."""
+        now = self.probe.last_input_tick()
+        if self.yield_to_human and self.baseline is not None and now != self.baseline:
+            self.human_pending = self.human_pending or "input after the last action"
+        self.baseline = now
 
     def _quiet_sample(self) -> bool:
         """True if foreign input arrived during a short window in which we inject nothing."""

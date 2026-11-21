@@ -210,6 +210,21 @@ class AbortMidActionTest(Base):
         self.assertIn("human", str(cm.exception))
         self.assertEqual(len(self.host.typed), typed)
 
+    def test_input_during_the_follow_up_delay_is_not_erased(self):
+        s = self.host_session(ARMS_SETTLE_MS="400")
+        s.call("screenshot", {})
+
+        def sleep(d):
+            if d == 0.4:  # the human clicks while we wait for the UI to settle
+                self.host.tick += 1
+        s.sleep = sleep
+        s.call("press_keys", {"keys": "a"})  # returns a follow-up screenshot
+        with self.assertRaises(ToolError) as cm:
+            s.call("press_keys", {"keys": "b", "screenshot": False})
+        self.assertIn("human", str(cm.exception))
+        s.call("screenshot", {})  # the model looks again: it may go on
+        s.call("press_keys", {"keys": "c", "screenshot": False})
+
     def test_mouse_moved_while_typing_stops(self):
         s = self.host_session()
 
