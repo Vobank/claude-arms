@@ -10,7 +10,7 @@ from __future__ import annotations
 import threading
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from .base import Backend, BackendError, Capture
+from .base import AbortCheck, Backend, BackendError, Capture, check_abort
 from ..geometry import Monitor, Rect, order_monitors
 from .. import keys as K, png
 
@@ -32,6 +32,8 @@ class FakeBackend(Backend):
             {"handle": 102, "title": "Calculator", "process": "CalculatorApp.exe", "pid": 4343,
              "rect": [1500, 300, 400, 600], "minimized": True, "maximized": False, "foreground": False},
         ]
+        self.fg_class: Optional[str] = "Notepad"
+        self.after_chunk = None  # tests: called after each typed chunk / key combo / wheel notch
         self._lock = threading.Lock()
 
     def _record(self, op: str, **kw) -> None:
@@ -65,27 +67,56 @@ class FakeBackend(Backend):
         self.cursor = (x, y)
         self._record("click", x=x, y=y, button=button, count=count, modifiers=list(modifiers))
 
-    def drag(self, x1: int, y1: int, x2: int, y2: int, button: str = "left") -> None:
+    def _step(self) -> None:
+        if self.after_chunk is not None:
+            self.after_chunk()
+
+    def drag(self, x1: int, y1: int, x2: int, y2: int, button: str = "left",
+             abort: Optional[AbortCheck] = None) -> None:
         self._inside(x1, y1)
         self._inside(x2, y2)
+        check_abort(abort, 0, 1, "drags")
         self.cursor = (x2, y2)
         self._record("drag", x1=x1, y1=y1, x2=x2, y2=y2, button=button)
 
-    def scroll(self, x: int, y: int, dx: int, dy: int) -> None:
+    def scroll(self, x: int, y: int, dx: int, dy: int, abort: Optional[AbortCheck] = None) -> None:
         self._inside(x, y)
         self.cursor = (x, y)
+        total = abs(dx) + abs(dy)
+        for i in range(total):
+            check_abort(abort, i, total, "wheel notches")
+            self._step()
         self._record("scroll", x=x, y=y, dx=dx, dy=dy)
 
-    def press_keys(self, combos: List[List[str]]) -> None:
+    def press_keys(self, combos: List[List[str]], abort: Optional[AbortCheck] = None) -> None:
         for c in combos:
             for k in c:
                 K.canonical(k)
-        self._record("keys", combos=combos)
+        done: List[List[str]] = []
+        try:
+            for i, c in enumerate(combos):
+                check_abort(abort, i, len(combos), "key combos")
+                done.append(c)
+                self._step()
+        finally:
+            if done:
+                self._record("keys", combos=done)
 
-    def type_text(self, text: str) -> None:
+    def type_text(self, text: str, abort: Optional[AbortCheck] = None) -> None:
         K.text_plan(text)  # same validation as the real backend
-        self.typed += text
-        self._record("type", text=text)
+        typed = ""
+        try:
+            for piece in K.text_chunks(text):
+                check_abort(abort, len(typed), len(text), "characters")
+                typed += piece
+                self.typed += piece
+                self._step()
+        finally:
+            if typed:
+                self._record("type", text=typed)
+
+    def foreground_class(self) -> Optional[str]:
+        return self.fg_class
 
     def list_windows(self) -> List[Dict]:
         return [dict(w) for w in self.windows]

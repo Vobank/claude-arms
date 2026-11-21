@@ -11,15 +11,17 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import math
+import os
 import time
 from typing import Any, Callable, Dict, List, Optional
 
 from . import keys as K
-from .backends.base import BUTTONS, Backend, BackendError, BackendUnavailable
+from .backends.base import BUTTONS, Backend, BackendError, BackendUnavailable, InputAborted
 from .config import Config
 from .geometry import GeometryError, Rect, View, full_view, zoom_view
-from .safety import (AuditLog, HostGuard, RateLimiter, SafetyError, check_target_point, secret_guard,
-                     summarize_args)
+from .safety import (AuditLog, HostGuard, RateLimiter, SafetyError, check_host_keys, check_host_text,
+                     check_target_point, secret_guard, summarize_args)
 
 log = logging.getLogger("claude_arms")
 
@@ -30,9 +32,18 @@ class ToolError(Exception):
 
 HOST_DISABLED = (
     "Host control (the user's real desktop) is disabled - this is the safe default. Use the parallel world "
-    "instead (world_start). Only the user can enable host control, by setting ARMS_ALLOW_HOST=1 in the "
-    "environment that starts Claude Code and restarting it; do not ask them to unless the task truly needs "
-    "their real desktop.")
+    "instead (world_start). Only the user can enable host control, by setting ARMS_ALLOW_HOST=1 and "
+    "ARMS_TARGET=host in the environment that starts Claude Code and restarting it; do not ask them to unless "
+    "the task truly needs their real desktop.")
+
+HOST_NEEDS_RESTART = (
+    "Host control is allowed (ARMS_ALLOW_HOST=1) but was not chosen when the server started, and switching to "
+    "the user's real desktop needs the user's own decision, not yours. If the task truly needs their real "
+    "desktop, ask the user to restart Claude Code with ARMS_ALLOW_HOST=1 and ARMS_TARGET=host set in its "
+    "environment. Until then use the parallel world (world_start).")
+
+AUDIT_BROKEN = ("WARNING: AUDIT LOG NOT WRITABLE (%s) - this action was not recorded. Tell the user so they can "
+                "fix the path (ARMS_AUDIT_LOG / ARMS_STATE_DIR).")
 
 INSTRUCTIONS = (
     "claude-arms gives you eyes (screenshot) and hands (click, type_text, press_keys, ...) on a Windows desktop. "
@@ -62,7 +73,7 @@ _ACT = {"readOnlyHint": False, "destructiveHint": True, "openWorldHint": True}
 
 TOOLS: List[Dict[str, Any]] = [
     {"name": "screenshot",
-     "description": "Capture the current target's screen (PNG, long side <= 1280 px by default). Its pixel grid "
+     "description": "Capture the current target's screen (PNG, long side <= %(max_side)d px). Its pixel grid "
                     "becomes the coordinate space for all later actions. `region` [x,y,w,h] zooms into part of "
                     "the LAST screenshot (sharper detail). `monitor`: 1 = primary, 2.., 0 = all; resets zoom.",
      "inputSchema": _schema({
@@ -137,13 +148,25 @@ TOOLS: List[Dict[str, Any]] = [
      "annotations": dict(_ACT, title="Stop world")},
     {"name": "set_target",
      "description": "Choose where actions go: 'world' (default, separate desktop) or 'host' (the user's real "
-                    "desktop; only if the user enabled it).",
+                    "desktop; only possible when the user started the server with ARMS_ALLOW_HOST=1 and "
+                    "ARMS_TARGET=host - you cannot enable it).",
      "inputSchema": _schema({"target": {"type": "string", "enum": ["world", "host"]}}, ["target"], shot=False),
      "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False,
                      "title": "Set target"}},
 ]
 
 TOOL_NAMES = {t["name"] for t in TOOLS}
+
+
+def tool_list(cfg: Config) -> List[Dict[str, Any]]:
+    """The tool definitions with configured values filled into the descriptions."""
+    out = []
+    for t in TOOLS:
+        t = dict(t)
+        if "%(" in t["description"]:
+            t["description"] = t["description"] % {"max_side": cfg.max_side}
+        out.append(t)
+    return out
 
 
 def text_block(text: str) -> Dict:
@@ -158,7 +181,25 @@ def _num(args: Dict, key: str) -> float:
     v = args.get(key)
     if isinstance(v, bool) or not isinstance(v, (int, float)):
         raise ToolError("%s must be a number" % key)
-    return float(v)
+    try:
+        f = float(v)
+    except OverflowError:
+        f = math.inf
+    if not math.isfinite(f):
+        raise ToolError("%s must be a finite number" % key)
+    return f
+
+
+def _region(v: Any) -> Rect:
+    if not isinstance(v, list) or len(v) != 4 or any(isinstance(n, bool) or not isinstance(n, (int, float))
+                                                     for n in v):
+        raise ToolError("region must be [x, y, width, height] (four numbers)")
+    try:
+        if not all(math.isfinite(float(n)) and abs(float(n)) < 1e9 for n in v):
+            raise OverflowError
+    except OverflowError:
+        raise ToolError("region numbers must be finite and reasonable (pixels of the last screenshot)")
+    return Rect.from_list(v)
 
 
 def _opt_str(args: Dict, key: str) -> Optional[str]:
@@ -190,26 +231,43 @@ class Session:
         self.guard: Optional[HostGuard] = None
         self.sleep = sleep
         self.notes: List[str] = []
-        self.target = cfg.target
-        if self.target == "host" and not cfg.allow_host:
-            self.target = "world"
+        # The real desktop is reachable only if the human chose it in the environment that started the
+        # server: ARMS_ALLOW_HOST=1 *and* ARMS_TARGET=host. set_target cannot enable it at runtime, so a
+        # tricked model cannot move itself onto the user's desktop.
+        self.host_enabled = cfg.allow_host and cfg.target == "host"
+        self.target = "host" if self.host_enabled else "world"
+        if cfg.target == "host" and not cfg.allow_host:
             self.notes.append("ARMS_TARGET=host ignored because ARMS_ALLOW_HOST is not set")
         self.views: Dict[str, View] = {}
         self.rate = RateLimiter(cfg.rate_per_minute, cfg.rate_burst)
-        import os
         self.audit = AuditLog(cfg.audit_log, os.path.join(cfg.state_dir, "audit-screenshots")
                               if cfg.audit_screenshots else None)
+        if self.host_enabled:
+            try:
+                self.host()  # start the fail-safe and record the human-activity baseline right away
+            except ToolError as e:
+                self.notes.append("host backend not available: %s" % e)
 
     # --- targets ---
     def host(self) -> Backend:
+        """The host backend; refuses unless enabled at startup, and while the fail-safe is tripped."""
         if not self.cfg.allow_host:
             raise ToolError(HOST_DISABLED)
+        if not self.host_enabled:
+            raise ToolError(HOST_NEEDS_RESTART)
         if self._host is None:
             be = self._host_factory()
             self.guard = HostGuard(be, corner=self.cfg.failsafe_corner, hotkey=self.cfg.failsafe_hotkey,
-                                   yield_to_human=self.cfg.yield_to_human)
+                                   yield_to_human=self.cfg.yield_to_human, sleep=self.sleep)
+            self.guard.settle()
             self.guard.start()
             self._host = be
+        if self.guard is not None:
+            try:
+                self.guard.check_tripped()
+            except SafetyError as e:
+                self.audit.write({"target": "host", "result": "refused", "reason": "fail-safe tripped"})
+                raise ToolError(str(e))
         return self._host
 
     def backend(self) -> Backend:
@@ -262,28 +320,41 @@ class Session:
             raise ToolError(str(e))
         if self.target == "host":
             try:
-                check_target_point(px, py)
+                check_target_point(px, py, self.guard.screens() if self.guard is not None else None)
             except SafetyError as e:
                 raise ToolError(str(e))
         return px, py
 
+    def _refuse(self, tool: str, args: Dict, e: Exception) -> ToolError:
+        self.audit.write({"tool": tool, "target": self.target, "result": "refused", "reason": str(e)[:200],
+                          "args": summarize_args(tool, args, self.target)})
+        return ToolError(str(e))
+
     # --- the action pipeline ---
-    def _act(self, tool: str, args: Dict, fn: Callable[[Backend], str]) -> List[Dict]:
+    def _act(self, tool: str, args: Dict, fn: Callable[..., str], keyboard: bool = False) -> List[Dict]:
+        """Run ``fn(backend, abort)``; ``abort`` is the host guard's watcher (None in the world)."""
         be = self.backend()
-        if self.target == "host" and self.guard is not None:
+        guard = self.guard if self.target == "host" else None
+        if guard is not None:
             try:
-                self.guard.before_action()
+                guard.before_action()
             except SafetyError as e:
-                self.audit.write({"tool": tool, "target": self.target, "result": "refused", "reason": str(e)[:200]})
-                raise ToolError(str(e))
+                raise self._refuse(tool, args, e)
         try:
             self.rate.acquire()
         except SafetyError as e:
             self.audit.write({"tool": tool, "target": self.target, "result": "rate-limited"})
             raise ToolError(str(e))
-        entry = {"tool": tool, "target": self.target, "args": summarize_args(tool, args)}
+        entry = {"tool": tool, "target": self.target, "args": summarize_args(tool, args, self.target)}
+        aborted: Optional[str] = None
         try:
-            summary = fn(be)
+            summary = fn(be, guard.watcher(keyboard) if guard is not None else None)
+        except InputAborted as e:
+            aborted = e.reason
+            self.audit.write(dict(entry, result="aborted", done=e.done, total=e.total, reason=e.reason[:200]))
+            hint = (" Stop and tell the user." if guard is not None and guard.tripped else
+                    " Take a screenshot to see the current state; if the user is working, stop and ask them.")
+            raise ToolError(str(e) + hint)
         except ToolError as e:
             self.audit.write(dict(entry, result="error", error=str(e)[:300]))
             raise
@@ -296,9 +367,8 @@ class Session:
             self.audit.write(dict(entry, result="error", error=str(e)[:300]))
             raise ToolError(str(e))
         finally:
-            if self.target == "host" and self.guard is not None:
-                self.sleep(0.05)
-                self.guard.settle()
+            if guard is not None:
+                guard.after_action(aborted)
         self.audit.write(dict(entry, result="ok"))
         content = [text_block(summary)]
         if args.get("screenshot", self.cfg.auto_screenshot):
@@ -328,7 +398,7 @@ class Session:
             else:
                 cur = self.views.get(self.target)
                 base = full_view(be.monitors(), cur.monitor if cur else 1, self.cfg.max_side)
-            view = zoom_view(base, Rect.from_list(region), self.cfg.max_side) if region is not None else base
+            view = zoom_view(base, _region(region), self.cfg.max_side) if region is not None else base
             return self._capture(be, view)
         except GeometryError as e:
             raise ToolError(str(e))
@@ -358,7 +428,7 @@ class Session:
                for m in mods):
             raise ToolError("modifiers may only contain ctrl, alt, shift, win")
 
-        def do(be: Backend) -> str:
+        def do(be: Backend, abort) -> str:
             be.click(px, py, button, count, mods)
             return "%s%s-clicked at (%g, %g)%s." % ("double " if count == 2 else "", button, x, y,
                                                     " with " + "+".join(mods) if mods else "")
@@ -369,7 +439,7 @@ class Session:
         x, y = _num(args, "x"), _num(args, "y")
         px, py = self._point(view, x, y)
 
-        def do(be: Backend) -> str:
+        def do(be: Backend, abort) -> str:
             be.move(px, py)
             return "Moved the mouse to (%g, %g)." % (x, y)
         return self._act("move", args, do)
@@ -383,8 +453,8 @@ class Session:
         if button not in BUTTONS:
             raise ToolError("button must be left, right or middle")
 
-        def do(be: Backend) -> str:
-            be.drag(p1[0], p1[1], p2[0], p2[1], button)
+        def do(be: Backend, abort) -> str:
+            be.drag(p1[0], p1[1], p2[0], p2[1], button, abort=abort)
             return "Dragged from (%g, %g) to (%g, %g)." % (x, y, x2, y2)
         return self._act("drag", args, do)
 
@@ -401,8 +471,8 @@ class Session:
         dy = amount if direction == "down" else -amount if direction == "up" else 0
         dx = amount if direction == "right" else -amount if direction == "left" else 0
 
-        def do(be: Backend) -> str:
-            be.scroll(px, py, dx, dy)
+        def do(be: Backend, abort) -> str:
+            be.scroll(px, py, dx, dy, abort=abort)
             return "Scrolled %s %d at (%g, %g)." % (direction, amount, x, y)
         return self._act("scroll", args, do)
 
@@ -414,14 +484,18 @@ class Session:
             K.text_plan(text)
             secret_guard(text, self.cfg.allow_secrets)
         except (K.KeySpecError, SafetyError) as e:
-            self.audit.write({"tool": "type_text", "target": self.target, "result": "refused",
-                              "args": summarize_args("type_text", args)})
-            raise ToolError(str(e))
+            raise self._refuse("type_text", args, e)
+        if self.target == "host":
+            self.backend()  # fail-safe first
+            try:
+                check_host_text(text)
+            except SafetyError as e:
+                raise self._refuse("type_text", args, e)
 
-        def do(be: Backend) -> str:
-            be.type_text(text)
+        def do(be: Backend, abort) -> str:
+            be.type_text(text, abort=abort)
             return "Typed %d characters." % len(text)
-        return self._act("type_text", args, do)
+        return self._act("type_text", args, do, keyboard=True)
 
     def t_press_keys(self, args: Dict) -> List[Dict]:
         keys = args.get("keys")
@@ -429,11 +503,21 @@ class Session:
             combos = K.parse_keys(keys)  # type: ignore[arg-type]
         except K.KeySpecError as e:
             raise ToolError(str(e))
+        if self.target == "host":
+            be = self.backend()  # fail-safe first
+            try:
+                fg = be.foreground_class()
+            except Exception:
+                fg = None  # unknown counts as the desktop for alt+f4
+            try:
+                check_host_keys(combos, fg)
+            except SafetyError as e:
+                raise self._refuse("press_keys", args, e)
 
-        def do(be: Backend) -> str:
-            be.press_keys(combos)
+        def do(be: Backend, abort) -> str:
+            be.press_keys(combos, abort=abort)
             return "Pressed %s." % " ".join("+".join(c) for c in combos)
-        return self._act("press_keys", args, do)
+        return self._act("press_keys", args, do, keyboard=True)
 
     def t_list_windows(self, args: Dict) -> List[Dict]:
         be = self.backend()
@@ -464,7 +548,7 @@ class Session:
         if not title and not process:
             raise ToolError("give title and/or process")
 
-        def do(be: Backend) -> str:
+        def do(be: Backend, abort) -> str:
             w = be.focus_window(title, process)
             return "Focused %r (%s); verified foreground: %s." % (w.get("title"), w.get("process"),
                                                                   w.get("foreground"))
@@ -491,7 +575,9 @@ class Session:
     def _status_text(self, st: Dict) -> str:
         st = dict(st)
         st["active_target"] = self.target
-        st["host_control"] = "enabled by user" if self.cfg.allow_host else "disabled (safe default)"
+        st["host_control"] = ("enabled by the user at startup" if self.host_enabled else
+                              "allowed but not chosen at startup (needs ARMS_TARGET=host and a restart)"
+                              if self.cfg.allow_host else "disabled (safe default)")
         if self.guard is not None and self.guard.tripped:
             st["host_failsafe"] = "TRIPPED: " + self.guard.tripped
         if self.notes:
@@ -530,7 +616,9 @@ class Session:
         if target not in ("world", "host"):
             raise ToolError("target must be 'world' or 'host'")
         if target == "host":
-            self.host()  # raises HOST_DISABLED unless the user opted in
+            self.host()  # refuses unless the user chose host at startup, or while the fail-safe is tripped
+            if self.guard is not None and self.target != "host":
+                self.guard.settle()  # the human-activity baseline starts now
         self.target = target
         self.audit.write({"tool": "set_target", "target": target})
         msg = "Target is now %s." % target
@@ -544,7 +632,15 @@ class Session:
         fn = getattr(self, "t_" + name, None)
         if name not in TOOL_NAMES or fn is None:
             raise ToolError("unknown tool: %s" % name)
-        return fn(args or {})
+        try:
+            content = fn(args or {})
+        except ToolError as e:
+            if self.audit.broken:
+                raise ToolError("%s\n%s" % (e, AUDIT_BROKEN % self.audit.broken))
+            raise
+        if self.audit.broken:
+            content = list(content) + [text_block(AUDIT_BROKEN % self.audit.broken)]
+        return content
 
     def close(self) -> None:
         if self.guard is not None:

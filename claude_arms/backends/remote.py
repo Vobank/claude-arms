@@ -9,7 +9,7 @@ import socket
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import urlsplit
 
-from .base import Backend, BackendError, BackendUnavailable, Capture
+from .base import AbortCheck, Backend, BackendError, BackendUnavailable, Capture
 from ..geometry import Monitor, Rect
 
 MAX_RESPONSE = 64 * 1024 * 1024
@@ -139,16 +139,18 @@ class RemoteBackend(Backend):
         self.call("POST", "/v1/click", {"x": x, "y": y, "button": button, "count": count,
                                         "modifiers": list(modifiers)})
 
-    def drag(self, x1: int, y1: int, x2: int, y2: int, button: str = "left") -> None:
+    # The world is disposable: its input loops are not interrupted (``abort`` is accepted and ignored).
+    def drag(self, x1: int, y1: int, x2: int, y2: int, button: str = "left",
+             abort: Optional[AbortCheck] = None) -> None:
         self.call("POST", "/v1/drag", {"x1": x1, "y1": y1, "x2": x2, "y2": y2, "button": button})
 
-    def scroll(self, x: int, y: int, dx: int, dy: int) -> None:
+    def scroll(self, x: int, y: int, dx: int, dy: int, abort: Optional[AbortCheck] = None) -> None:
         self.call("POST", "/v1/scroll", {"x": x, "y": y, "dx": dx, "dy": dy})
 
-    def press_keys(self, combos: List[List[str]]) -> None:
+    def press_keys(self, combos: List[List[str]], abort: Optional[AbortCheck] = None) -> None:
         self.call("POST", "/v1/keys", {"combos": combos})
 
-    def type_text(self, text: str) -> None:
+    def type_text(self, text: str, abort: Optional[AbortCheck] = None) -> None:
         self.call("POST", "/v1/type", {"text": text}, timeout=max(self.timeout, 30.0 + len(text) / 50.0))
 
     def list_windows(self) -> List[Dict]:

@@ -3,8 +3,10 @@ import os
 import tempfile
 import unittest
 
+from claude_arms import keys as K
 from claude_arms import safety as S
 from claude_arms.config import Config
+from claude_arms.geometry import Rect
 
 
 class FakeClock:
@@ -48,12 +50,16 @@ class SecretsTest(unittest.TestCase):
         "password: hunter2hunter2",
         "API_KEY=abcdef123456",
         "token q8Zr4Lm2Xc9Vb7Nn1Kd5Pw3Ty6Hs0Ja8Ue4Rf2Gi",
+        "pass: Tr0ub4dor&3xyz", "my password is Hunter2!x", "pwd=abc123", "PIN: 4821", "pin code 482193",
+        "OTP 123456", "2FA code: 123 456", "verification code is 884213", "пароль: Секрет123",
     ]
     BENIGN = [
         "Hello, world!", "Привет, как дела?", "git commit -m 'fix the build'",
         "https://github.com/Vobank/claude-arms/blob/main/README.md",
         "da39a3ee5e6b4b0d3255bfef95601890afd80709",  # SHA-1 (hex, low entropy class mix)
         "C:\\Users\\me\\Documents\\report-2026-final-version.docx", "The password field is empty",
+        "the password is required", "Forgot password? Click here", "pin the tab", "passport photo 2024",
+        "compass: north", "Room 1234, floor 2",
     ]
 
     def test_detects(self):
@@ -78,12 +84,29 @@ class SecretsTest(unittest.TestCase):
         self.assertTrue(r["preview"].endswith("..."))
         self.assertEqual(r["chars"], 120)
 
+    def test_host_audit_has_no_preview_and_fingerprint_is_keyed(self):
+        import hashlib
+        r = S.summarize_args("type_text", {"text": "hunter2"}, target="host")["text"]
+        self.assertEqual(set(r), {"chars", "hmac_12"})
+        self.assertNotEqual(r["hmac_12"], hashlib.sha256(b"hunter2").hexdigest()[:12])  # no dictionary lookups
+        self.assertEqual(r["hmac_12"], S.text_fingerprint("hunter2"))  # stable within the session
+        self.assertIn("preview", S.summarize_args("type_text", {"text": "hello"}, target="world")["text"])
+
+
+class Mon:
+    def __init__(self, rect):
+        self.rect = rect
+
 
 class Probe(S.HostProbe):
-    def __init__(self):
+    def __init__(self, monitors=None):
         self.pos = (500, 500)
         self.tick = 1
         self.down = set()
+        self.mons = [Mon(r) for r in (monitors or [])]
+
+    def monitors(self):
+        return self.mons
 
     def cursor_pos(self):
         return self.pos
@@ -108,12 +131,35 @@ class HostGuardTest(unittest.TestCase):
         with self.assertRaises(S.SafetyError):
             g.before_action()  # still tripped: only a restart re-arms
 
-    def test_negative_coordinates_are_not_the_corner(self):
+    def test_every_corner_of_every_monitor_trips(self):
+        mons = [Rect(0, 0, 2560, 1440), Rect(-1920, 200, 1920, 1080)]
+        for pos in ((0, 0), (2559, 0), (0, 1439), (2557, 1437), (-1920, 200), (-1, 200), (-1920, 1279),
+                    (-1, 1279)):
+            p = Probe(mons)
+            g = S.HostGuard(p)
+            p.pos = pos
+            with self.assertRaises(S.SafetyError, msg=pos):
+                g.before_action()
+        for pos in ((-1, -1), (-500, 500), (3, 0), (2556, 0), (1280, 720), (-1, 196)):
+            p = Probe(mons)
+            g = S.HostGuard(p)
+            p.pos = pos  # inside a monitor but not in a corner, or outside every corner square
+            g.before_action()
+            self.assertIsNone(g.tripped, pos)
+
+    def test_unknown_layout_falls_back_to_primary_origin(self):
         p = Probe()
         g = S.HostGuard(p)
-        p.pos = (-1, -1)  # a monitor left/above the primary one
+        p.pos = (2559, 0)
         g.before_action()
-        self.assertIsNone(g.tripped)
+        p.pos = (1, 2)
+        with self.assertRaises(S.SafetyError):
+            g.before_action()
+
+    def test_virtual_screen_corners(self):
+        sq = S.corner_squares([Rect(0, 0, 100, 100), Rect(100, 50, 100, 100)])
+        self.assertIn(Rect(197, 147, 3, 3), sq)  # bottom-right of the union = of the right monitor
+        self.assertIn(Rect(0, 147, 3, 3), sq)    # bottom-left of the union (not on any monitor)
 
     def test_hotkey(self):
         p = Probe()
@@ -148,6 +194,44 @@ class HostGuardTest(unittest.TestCase):
         self.assertIn("human", str(cm.exception))
         g.before_action()  # refused once; the model has been told to re-check
 
+    def test_watcher_detects_input_in_a_quiet_window_and_failsafe(self):
+        p = Probe()
+        t = [0.0]
+
+        def clock():
+            t[0] += 0.1
+            return t[0]
+        g = S.HostGuard(p, clock=clock, sleep=lambda d: None)
+        g.settle()
+        w = g.watcher(keyboard_only=True)
+        self.assertIsNone(w())
+        p.pos = (600, 600)
+        self.assertIn("mouse moved", w())
+        w = g.watcher(keyboard_only=False)
+        self.assertIsNone(w())  # mouse actions move the cursor themselves
+
+        ticks = iter(range(100, 200))
+        p.last_input_tick = lambda: next(ticks)  # input keeps arriving while we inject nothing
+        self.assertIn("human", w())
+        p.last_input_tick = lambda: 7
+        g.trip("test")
+        self.assertIn("fail-safe", w())
+
+    def test_after_action_keeps_human_activity(self):
+        p = Probe()
+        g = S.HostGuard(p, sleep=lambda d: None)
+        g.settle()
+        g.after_action(aborted="a human is using this PC")
+        with self.assertRaises(S.SafetyError):
+            g.before_action()
+        g.before_action()  # refused once
+        ticks = iter(range(100, 200))
+        p.last_input_tick = lambda: next(ticks)
+        g.after_action()  # input during the final quiet window
+        p.last_input_tick = lambda: 5
+        with self.assertRaises(S.SafetyError):
+            g.before_action()
+
     def test_yield_disabled(self):
         p = Probe()
         g = S.HostGuard(p, yield_to_human=False)
@@ -160,6 +244,52 @@ class HostGuardTest(unittest.TestCase):
             S.check_target_point(2, 0)
         S.check_target_point(3, 0)
         S.check_target_point(-1, 0)
+        screens = [Rect(0, 0, 1920, 1080)]
+        with self.assertRaises(S.SafetyError):
+            S.check_target_point(1919, 1079, screens)
+        S.check_target_point(1916, 1079, screens)
+
+
+class HostDenylistTest(unittest.TestCase):
+    def keys(self, spec, fg="Notepad"):
+        S.check_host_keys(K.parse_keys(spec), fg)
+
+    def test_refused_combos(self):
+        for spec in ("win+l", "lwin+l", "rwin+l", "win+x", "ctrl+alt+delete", "ctrl+alt+del", "rctrl+lalt+delete",
+                     "ctrl+alt+decimal", "shift+win+l", "a win+l"):
+            with self.assertRaises(S.SafetyError, msg=spec) as cm:
+                self.keys(spec)
+            self.assertIn("Ask the user", str(cm.exception))
+
+    def test_allowed_combos(self):
+        for spec in ("win+r", "win+e", "ctrl+alt+t", "alt+tab", "ctrl+shift+esc", "alt+f4", "alt+f4 enter",
+                     "ctrl+s", "l", "win"):
+            self.keys(spec)
+
+    def test_alt_f4_needs_a_known_app_window(self):
+        for fg in ("Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", None):
+            with self.assertRaises(S.SafetyError, msg=fg):
+                self.keys("alt+f4", fg)
+        for spec in ("ctrl+w alt+f4", "alt+f4 alt+f4", "esc lalt+f4"):
+            with self.assertRaises(S.SafetyError, msg=spec):
+                self.keys(spec)
+
+    def test_spelled_out_command(self):
+        with self.assertRaises(S.SafetyError):
+            self.keys("s h u t d o w n space minus s")
+        self.keys("h e l l o space w o r l d")
+
+    def test_power_commands(self):
+        for text in ("shutdown /s /t 0", "SHUTDOWN -r -t 5", "C:\\Windows\\System32\\shutdown.exe",
+                     "Stop-Computer -Force", "Restart-Computer", "logoff", "logoff.exe 2",
+                     "rundll32.exe user32.dll,LockWorkStation", "tsdiscon", "s^hutdown /s", "Stop-Comp`uter",
+                     "rundll32 powrprof.dll,SetSuspendState 0,1,0", "sudo reboot", "logout",
+                     "(Get-WmiObject Win32_OperatingSystem).Win32Shutdown(1)", "systemctl poweroff"):
+            with self.assertRaises(S.SafetyError, msg=text):
+                S.check_host_text(text)
+        for text in ("The shutdown was clean.", "Please log in", "Lock the door", "reboot the router tomorrow",
+                     "hello world", "git commit -m 'restart worker'"):
+            S.check_host_text(text)
 
 
 class AuditTest(unittest.TestCase):
@@ -181,8 +311,25 @@ class AuditTest(unittest.TestCase):
             blocker = os.path.join(d, "file")
             open(blocker, "w").close()
             a = S.AuditLog(os.path.join(blocker, "audit.jsonl"))
-            a.write({"tool": "x"})
+            self.assertFalse(a.write({"tool": "x"}))
             self.assertIsNotNone(a.broken)
+
+    def test_rotation_keeps_numbered_history(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "audit.jsonl")
+            a = S.AuditLog(path)
+            a.MAX_BYTES = 200
+            a.KEEP = 3
+            for i in range(60):
+                a.write({"tool": "t", "i": i, "pad": "x" * 40})
+            names = sorted(os.listdir(d))
+            self.assertEqual(names, ["audit.jsonl", "audit.jsonl.1", "audit.jsonl.2", "audit.jsonl.3"])
+            seen = []
+            for n in ("audit.jsonl.3", "audit.jsonl.2", "audit.jsonl.1", "audit.jsonl"):
+                with open(os.path.join(d, n), encoding="utf-8") as f:
+                    seen += [json.loads(x)["i"] for x in f]
+            self.assertEqual(seen, sorted(seen))  # in order, nothing lost between the kept files
+            self.assertEqual(seen[-1], 59)
 
 
 class ConfigTest(unittest.TestCase):

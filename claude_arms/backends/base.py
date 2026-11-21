@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import abc
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from ..geometry import Monitor, Rect
 
@@ -21,6 +21,26 @@ class BackendError(RuntimeError):
 
 class BackendUnavailable(BackendError):
     """The backend cannot be reached or is not running."""
+
+
+# Called between input batches; returns None to go on or the reason to stop.
+AbortCheck = Callable[[], Optional[str]]
+
+
+class InputAborted(BackendError):
+    """An input loop stopped part-way because its abort check fired (fail-safe or human activity)."""
+
+    def __init__(self, reason: str, done: int, total: int, unit: str) -> None:
+        super().__init__("STOPPED after %d of %d %s: %s. The rest was NOT performed."
+                         % (done, total, unit, reason))
+        self.reason, self.done, self.total, self.unit = reason, done, total, unit
+
+
+def check_abort(abort: Optional[AbortCheck], done: int, total: int, unit: str) -> None:
+    if abort is not None:
+        reason = abort()
+        if reason:
+            raise InputAborted(reason, done, total, unit)
 
 
 @dataclass
@@ -61,20 +81,25 @@ class Backend(abc.ABC):
         """Click ``count`` times at (x, y) while holding ``modifiers`` (key names)."""
 
     @abc.abstractmethod
-    def drag(self, x1: int, y1: int, x2: int, y2: int, button: str = "left") -> None:
-        """Press at (x1, y1), move to (x2, y2), release."""
+    def drag(self, x1: int, y1: int, x2: int, y2: int, button: str = "left",
+             abort: Optional[AbortCheck] = None) -> None:
+        """Press at (x1, y1), move to (x2, y2), release (always released, also when aborted)."""
 
     @abc.abstractmethod
-    def scroll(self, x: int, y: int, dx: int, dy: int) -> None:
+    def scroll(self, x: int, y: int, dx: int, dy: int, abort: Optional[AbortCheck] = None) -> None:
         """Scroll at (x, y): ``dy`` notches (positive = down), ``dx`` (positive = right)."""
 
     @abc.abstractmethod
-    def press_keys(self, combos: List[List[str]]) -> None:
+    def press_keys(self, combos: List[List[str]], abort: Optional[AbortCheck] = None) -> None:
         """Press each combo (canonical key names from :mod:`claude_arms.keys`) in turn."""
 
     @abc.abstractmethod
-    def type_text(self, text: str) -> None:
-        """Type Unicode text, independent of the keyboard layout."""
+    def type_text(self, text: str, abort: Optional[AbortCheck] = None) -> None:
+        """Type Unicode text, independent of the keyboard layout.
+
+        Input-producing loops call ``abort`` between batches and raise :class:`InputAborted`
+        (with how much was done) as soon as it returns a reason.
+        """
 
     @abc.abstractmethod
     def list_windows(self) -> List[Dict]:
@@ -83,6 +108,10 @@ class Backend(abc.ABC):
     @abc.abstractmethod
     def focus_window(self, title: Optional[str] = None, process: Optional[str] = None) -> Dict:
         """Bring a window to the foreground and verify it actually is; return its info."""
+
+    def foreground_class(self) -> Optional[str]:
+        """Window class of the foreground window, or None if unknown."""
+        return None
 
     def close(self) -> None:  # pragma: no cover - optional hook
         """Release resources."""

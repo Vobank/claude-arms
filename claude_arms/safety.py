@@ -1,4 +1,4 @@
-"""Safety layer: rate limiting, fail-safe, human-activity yield, secret heuristics, audit log.
+"""Safety layer: rate limiting, fail-safe, human-activity yield, host denylist, secret heuristics, audit log.
 
 See SECURITY.md for the threat model. Everything here is independent of Win32 so it
 can be unit-tested with fake probes.
@@ -7,19 +7,25 @@ can be unit-tested with fake probes.
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import math
 import os
 import re
 import threading
 import time
-from typing import Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from . import keys as K
+from .geometry import Rect
 
 
 class SafetyError(RuntimeError):
     """An action was refused for safety reasons; the message tells the model what to do."""
+
+
+# A callback the backends call between input batches: None = go on, a string = stop now (the reason).
+AbortCheck = Callable[[], Optional[str]]
 
 
 # --- rate limiting --------------------------------------------------------------------
@@ -59,6 +65,14 @@ class RateLimiter:
 
 
 # --- secrets heuristics ---------------------------------------------------------------
+#
+# A heuristic, not a guarantee: it recognises well-known token formats, "label: value" credentials and
+# long random-looking strings. An ordinary password typed on its own ("correcthorsebattery") cannot be
+# told apart from normal text.
+
+_PW_LABEL = r"(?:password|passwd|passphrase|passcode|pass|pwd|пароль)"
+_CODE_LABEL = (r"(?:pin(?:\s*code)?|otp|totp|2fa|mfa|one[- ]time\s+(?:code|password)|verification\s+code|"
+               r"security\s+code|auth(?:entication)?\s+code|cvv|cvc)")
 
 _SECRET_PATTERNS: List[Tuple[str, "re.Pattern[str]"]] = [
     ("private key", re.compile(r"-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----")),
@@ -71,7 +85,11 @@ _SECRET_PATTERNS: List[Tuple[str, "re.Pattern[str]"]] = [
     ("JWT", re.compile(r"\beyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}")),
     ("credential assignment", re.compile(
         r"(?i)\b(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token)\s*[:=]\s*\S{6,}")),
+    ("one-time code / PIN", re.compile(r"(?i)\b" + _CODE_LABEL + r"\b\s*(?:code\s*)?(?:is|:|=|-)?\s*\d[\d -]{2,8}\d\b")),
 ]
+# "pass: Tr0ub4dor&3", "my password is Hunter2!" - the value must look like a password (a digit, a symbol
+# or mixed case), so "the password is required" stays allowed.
+_PW_VALUE = re.compile(r"(?i)(?<![\w-])" + _PW_LABEL + r"\b\s*(?:is\s*:?|:|=|-)\s*(\S{4,})")
 _TOKENISH = re.compile(r"[A-Za-z0-9+/=_\-]{32,}")
 
 
@@ -83,15 +101,24 @@ def _entropy(s: str) -> float:
     return -sum(c / n * math.log2(c / n) for c in counts.values())
 
 
+def _passwordish(v: str) -> bool:
+    return bool(re.search(r"\d", v) or re.search(r"[^\w\s]", v)
+                or (re.search(r"[a-z]", v) and re.search(r"[A-Z]", v)))
+
+
 def looks_secret(text: str) -> Optional[str]:
     """Return a reason if ``text`` probably contains a credential, else None.
 
-    Heuristic only: it catches well-known token formats and long random-looking
-    strings. It cannot recognise an ordinary password; see SECURITY.md.
+    Heuristic only: it catches well-known token formats, labelled credentials ("password: ...",
+    "pin 1234", "2fa code 123456") and long random-looking strings. It cannot recognise an
+    ordinary password on its own; see SECURITY.md.
     """
     for name, pat in _SECRET_PATTERNS:
         if pat.search(text):
             return name
+    for m in _PW_VALUE.finditer(text):
+        if _passwordish(m.group(1)):
+            return "labelled password"
     for m in _TOKENISH.finditer(text):
         s = m.group(0)
         classes = sum(bool(re.search(p, s)) for p in ("[a-z]", "[A-Z]", "[0-9]"))
@@ -100,15 +127,116 @@ def looks_secret(text: str) -> Optional[str]:
     return None
 
 
-def redact_text(text: str) -> Dict:
-    """What the audit log keeps of typed text."""
+# Keyed per process and never written anywhere: the audit log can show that the same text was typed
+# twice in one session, but a short password cannot be recovered from it by trying a dictionary.
+_HASH_KEY = os.urandom(32)
+
+
+def text_fingerprint(text: str) -> str:
+    return hmac.new(_HASH_KEY, text.encode("utf-8", "surrogatepass"), hashlib.sha256).hexdigest()[:12]
+
+
+def redact_text(text: str, preview: bool = True) -> Dict:
+    """What the audit log keeps of typed text: length, a keyed fingerprint, and (world only) a preview."""
     reason = looks_secret(text)
-    out: Dict = {"chars": len(text), "sha256_12": hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]}
+    out: Dict = {"chars": len(text), "hmac_12": text_fingerprint(text)}
     if reason:
         out["redacted"] = reason
-    else:
+    elif preview:
         out["preview"] = text[:48] + ("..." if len(text) > 48 else "")
     return out
+
+
+def secret_guard(text: str, allow: bool) -> None:
+    if allow:
+        return
+    reason = looks_secret(text)
+    if reason:
+        raise SafetyError(
+            "refused to type text that looks like a secret (%s). Never paste credentials into GUIs on your own; "
+            "ask the user to type it themselves. (The user can disable this check with ARMS_ALLOW_SECRETS=1.)"
+            % reason)
+
+
+# --- host denylist (the user's real desktop only; the sandbox may do what it wants) ---------
+
+SHELL_CLASSES = frozenset({"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"})
+
+_FAMILY = {"lctrl": "ctrl", "rctrl": "ctrl", "lalt": "alt", "ralt": "alt", "altgr": "alt",
+           "lshift": "shift", "rshift": "shift", "rwin": "win", "decimal": "delete"}
+
+_ASK_USER = " Ask the user to do it themselves if it is really needed."
+
+
+def _family(names: Iterable[str]) -> frozenset:
+    return frozenset(_FAMILY.get(n, n) for n in names)
+
+
+_DENIED_COMBOS = [
+    (frozenset({"win", "l"}), "win+l locks the computer"),
+    (frozenset({"win", "x"}), "win+x opens the power-user menu (shut down / sign out)"),
+    (frozenset({"ctrl", "alt", "delete"}), "ctrl+alt+delete opens the security screen (lock / sign out / "
+                                           "shut down)"),
+]
+
+# Single keys that spell text when pressed one by one (to catch "s h u t d o w n space slash s enter").
+_SPELL = {"space": " ", "slash": "/", "minus": "-", "period": ".", "comma": ",", "enter": "\n", "tab": "\t",
+          "backslash": "\\", "semicolon": ";", "equals": "="}
+
+
+def check_host_keys(combos: Sequence[Sequence[str]], foreground_class: Optional[str]) -> None:
+    """Refuse key combos that lock, sign out of or shut down the user's real computer.
+
+    ``foreground_class`` is the window class of the foreground window, or None if unknown.
+    alt+f4 is allowed only as the first (and only) alt+f4 of the call while a known, non-shell
+    window is in front: alt+f4 on the desktop or taskbar opens the shut-down dialog.
+    """
+    alt_f4 = 0
+    for i, combo in enumerate(combos):
+        fam = _family(combo)
+        for keys, why in _DENIED_COMBOS:
+            if keys <= fam:
+                raise SafetyError("refused on the user's real desktop: %s." % why + _ASK_USER)
+        if {"alt", "f4"} <= fam:
+            alt_f4 += 1
+            if foreground_class is None or foreground_class in SHELL_CLASSES:
+                raise SafetyError("refused on the user's real desktop: alt+f4 with %s in front opens the shut-down "
+                                  "dialog. Close a specific app by focusing it first (focus_window), then send "
+                                  "alt+f4 on its own." % ("the desktop/taskbar" if foreground_class else
+                                                          "an unknown window"))
+            if i > 0 or alt_f4 > 1:
+                raise SafetyError("refused on the user's real desktop: send alt+f4 on its own, as the first key of "
+                                  "a call - after other keys (or a first alt+f4) the desktop may be in front and "
+                                  "alt+f4 would open the shut-down dialog.")
+    spelled = "".join(_SPELL.get(c[0], c[0] if len(c[0]) == 1 else "") for c in combos if len(c) == 1)
+    if spelled:
+        check_host_text(spelled)
+
+
+# Commands that shut down, restart, sign out, lock or disconnect Windows (and a few Unix ones for WSL).
+_POWER_COMMANDS = [
+    re.compile(r"(?i)\bshutdown(?:\.exe)?\s+[/-]"),
+    re.compile(r"(?i)\bshutdown\.exe\b"),
+    re.compile(r"(?i)\b(?:stop|restart)-computer\b"),
+    re.compile(r"(?i)\blogoff(?:\.exe)?\b"),
+    re.compile(r"(?im)^\s*(?:sudo\s+)?(?:logout|poweroff|reboot|halt)(?:\s+-\S+)*\s*$"),
+    re.compile(r"(?i)\bsystemctl\s+(?:poweroff|reboot|halt|suspend|hibernate)\b"),
+    re.compile(r"(?i)\blockworkstation\b"),
+    re.compile(r"(?i)\btsdiscon(?:\.exe)?\b"),
+    re.compile(r"(?i)\bsetsuspendstate\b"),
+    re.compile(r"(?i)\bwin32shutdown\b"),
+    re.compile(r"(?i)\bexitwindowsex\b"),
+]
+
+
+def check_host_text(text: str) -> None:
+    """Refuse typing commands that would shut down / restart / sign out of / lock the real computer."""
+    # cmd escapes (^), PowerShell escapes (`) and quotes do not change what such a command does.
+    norm = re.sub(r"[\^`\"']", "", text)
+    for pat in _POWER_COMMANDS:
+        if pat.search(norm):
+            raise SafetyError("refused on the user's real desktop: the text looks like a command that shuts down, "
+                              "restarts, signs out or locks the computer." + _ASK_USER)
 
 
 # --- host guard: fail-safe + yield to the human ----------------------------------------
@@ -125,36 +253,77 @@ class HostProbe:
     def key_down(self, vk: int) -> bool:  # pragma: no cover
         raise NotImplementedError
 
+    def monitors(self):  # pragma: no cover - optional; list of objects with a ``rect``
+        return []
 
-CORNER = 3  # px: (0..2, 0..2) of the primary monitor
+
+CORNER = 3  # px: a 3x3 square in every corner of every monitor and of the virtual screen
+PRIMARY_ONLY = (Rect(0, 0, CORNER, CORNER),)  # fallback when the monitor layout is unknown: the primary's top-left
 
 
-def in_failsafe_corner(x: int, y: int) -> bool:
-    return 0 <= x < CORNER and 0 <= y < CORNER
+def corner_squares(screens: Sequence[Rect]) -> List[Rect]:
+    """The fail-safe squares: CORNER x CORNER at the four corners of each screen and of their union."""
+    rects = [r for r in screens if r.w > 0 and r.h > 0]
+    if not rects:
+        rects = [Rect(0, 0, CORNER, CORNER)]
+    if len(rects) > 1:
+        rects.append(Rect.union(rects))
+    out = []
+    for r in rects:
+        c = min(CORNER, r.w, r.h)
+        for x in (r.x, r.right - c):
+            for y in (r.y, r.bottom - c):
+                out.append(Rect(x, y, c, c))
+    return out
+
+
+def in_failsafe_corner(x: int, y: int, screens: Optional[Sequence[Rect]] = None) -> bool:
+    if screens is None:
+        return 0 <= x < CORNER and 0 <= y < CORNER
+    return any(sq.contains(x, y) for sq in corner_squares(screens))
+
+
+def check_target_point(x: int, y: int, screens: Optional[Sequence[Rect]] = None) -> None:
+    if in_failsafe_corner(x, y, screens):
+        raise SafetyError("the %dx%d pixels in each screen corner are the fail-safe corners and cannot be "
+                          "targeted on the host; aim a few pixels further in" % (CORNER, CORNER))
 
 
 class HostGuard:
     """Refuses host actions after the fail-safe trips, and yields when a human is active.
 
-    * Fail-safe: mouse in the top-left corner of the primary monitor, or the hotkey
-      held down. A background thread polls every 50 ms, so a quick flick counts. Once
-      tripped it stays tripped for the life of the server process: only the human
-      can re-arm it (restart the MCP server, e.g. ``/mcp`` -> reconnect).
-    * Yield: if any keyboard/mouse input that did not come from claude-arms happened
-      since our last action or screenshot (``GetLastInputInfo`` moved), the next action
-      is refused once so the model re-checks the screen.
+    * Fail-safe: the mouse in any corner of any monitor (or of the whole virtual screen),
+      or the hotkey held down. A background thread polls every 50 ms, so a quick flick
+      counts, and backends check it between input batches, so a long action stops
+      mid-way. Once tripped it stays tripped for the life of the server process: only
+      the human can re-arm it (restart the MCP server, e.g. ``/mcp`` -> reconnect).
+    * Yield: input that did not come from claude-arms since our last action or screenshot
+      (``GetLastInputInfo`` moved) makes the next action fail once. During an action,
+      :meth:`watcher` samples for foreign input in short quiet windows between our own
+      batches (and, for keyboard-only actions, watches the cursor). This is sampling: a
+      single key press that lands exactly while our own input is being injected can be
+      missed; continuous human input is caught within a few batches.
     """
 
     def __init__(self, probe: HostProbe, corner: bool = True, hotkey: str = "ctrl+alt+f12",
-                 yield_to_human: bool = True, poll: float = 0.05) -> None:
+                 yield_to_human: bool = True, poll: float = 0.05,
+                 clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep) -> None:
         self.probe = probe
         self.corner = corner
         self.hotkey_vks = [K.VK[n][0] for n in K.parse_combo(hotkey)] if hotkey else []
         self.hotkey = hotkey
         self.yield_to_human = yield_to_human
         self.poll = poll
+        self.clock, self.sleep = clock, sleep
         self.tripped: Optional[str] = None
         self.baseline: Optional[int] = None
+        self.human_pending: Optional[str] = None
+        # quiet-window sampling during an action
+        self.quiet_every = 0.15   # s between samples
+        self.quiet_settle = 0.02  # s for our own last batch to be processed by Windows
+        self.quiet_window = 0.02  # s of listening with nothing injected (> one 15.6 ms tick)
+        self._screens: Optional[List[Rect]] = None
+        self._screens_at = -1e9
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._lock = threading.Lock()
@@ -179,50 +348,125 @@ class HostGuard:
             if self.tripped is None:
                 self.tripped = reason
 
+    def screens(self) -> List[Rect]:
+        """Monitor rectangles (physical), refreshed at most every 2 s; the primary origin if unknown."""
+        now = self.clock()
+        if self._screens is None or now - self._screens_at > 2.0:
+            try:
+                rects = [m.rect for m in self.probe.monitors()]
+            except Exception:
+                rects = []
+            self._screens = rects or list(PRIMARY_ONLY)
+            self._screens_at = now
+        return self._screens
+
     def check_failsafe(self) -> None:
         if self.tripped:
             return
         if self.corner:
             x, y = self.probe.cursor_pos()
-            if in_failsafe_corner(x, y):
-                self.trip("mouse moved to the top-left corner")
+            if in_failsafe_corner(x, y, self.screens()):
+                self.trip("mouse moved into a screen corner")
                 return
         if self.hotkey_vks and all(self.probe.key_down(vk) for vk in self.hotkey_vks):
             self.trip("fail-safe hotkey %s pressed" % self.hotkey)
 
-    def before_action(self) -> None:
+    def failsafe_message(self) -> str:
+        return ("FAIL-SAFE TRIPPED (%s): the human stopped host control. Every host call (actions, screenshots, "
+                "window lists) is refused until the human re-arms it by restarting the claude-arms MCP server. "
+                "Do not try to work around this; stop and tell the user." % self.tripped)
+
+    def check_tripped(self) -> None:
         self.check_failsafe()
         if self.tripped:
-            raise SafetyError(
-                "FAIL-SAFE TRIPPED (%s): the human stopped host control. All host actions are refused "
-                "until the human re-arms it by restarting the claude-arms MCP server. Do not try to work "
-                "around this; stop and tell the user." % self.tripped)
-        if self.yield_to_human and self.baseline is not None:
-            now = self.probe.last_input_tick()
-            if now != self.baseline:
-                self.baseline = now
-                raise SafetyError(
-                    "a human is using this PC: mouse/keyboard input that did not come from claude-arms happened "
-                    "since your last step. Action NOT performed. Take a screenshot to see the current state; if "
-                    "the user is working, stop and ask them (or use the parallel world instead).")
+            raise SafetyError(self.failsafe_message())
+
+    def before_action(self) -> None:
+        self.check_tripped()
+        if not self.yield_to_human:
+            return
+        now = self.probe.last_input_tick()
+        if self.human_pending is not None:
+            self.human_pending = None
+            self.baseline = now
+            raise SafetyError(self._human_message())
+        if self.baseline is None:
+            self.baseline = now
+        elif now != self.baseline:
+            self.baseline = now
+            raise SafetyError(self._human_message())
+
+    @staticmethod
+    def _human_message() -> str:
+        return ("a human is using this PC: mouse/keyboard input that did not come from claude-arms happened "
+                "since your last step. Action NOT performed. Take a screenshot to see the current state; if "
+                "the user is working, stop and ask them (or use the parallel world instead).")
 
     def settle(self) -> None:
-        """Record the input baseline after our own action or a screenshot."""
+        """Record the input baseline (host became active, after a screenshot)."""
         self.baseline = self.probe.last_input_tick()
 
+    def _quiet_sample(self) -> bool:
+        """True if foreign input arrived during a short window in which we inject nothing."""
+        self.sleep(self.quiet_settle)
+        t0 = self.probe.last_input_tick()
+        self.sleep(self.quiet_window)
+        return self.probe.last_input_tick() != t0
 
-def check_target_point(x: int, y: int) -> None:
-    if in_failsafe_corner(x, y):
-        raise SafetyError("the top-left %dx%d pixels of the primary monitor are the fail-safe corner and "
-                          "cannot be targeted on the host" % (CORNER, CORNER))
+    def watcher(self, keyboard_only: bool = False) -> AbortCheck:
+        """The abort callback for one action; backends call it between input batches."""
+        try:
+            start_cursor: Optional[Tuple[int, int]] = tuple(self.probe.cursor_pos())  # type: ignore[assignment]
+        except Exception:
+            start_cursor = None
+        last = [self.clock()]
+
+        def check() -> Optional[str]:
+            self.check_failsafe()
+            if self.tripped:
+                return "the fail-safe tripped (%s)" % self.tripped
+            if not self.yield_to_human:
+                return None
+            if keyboard_only and start_cursor is not None:
+                try:
+                    if tuple(self.probe.cursor_pos()) != start_cursor:
+                        return "the mouse moved while claude-arms was using the keyboard (a human is using this PC)"
+                except Exception:
+                    pass
+            if self.clock() - last[0] >= self.quiet_every:
+                found = self._quiet_sample()
+                last[0] = self.clock()
+                if found:
+                    return "keyboard/mouse input that did not come from claude-arms (a human is using this PC)"
+            return None
+        return check
+
+    def after_action(self, aborted: Optional[str] = None) -> None:
+        """Re-baseline after our own input - unless the action was aborted or a human showed up at the end.
+
+        In both cases the next action is refused once, so human input is never erased by our cleanup.
+        """
+        if aborted is not None:
+            if not self.tripped:
+                self.human_pending = aborted
+            return
+        if self.yield_to_human and self._quiet_sample():
+            self.human_pending = "input during the last action"
+        self.settle()
 
 
 # --- audit log -------------------------------------------------------------------------
 
 class AuditLog:
-    """Append-only JSON-lines log of every action (no screenshots unless enabled)."""
+    """Append-only JSON-lines log of every action (no screenshots unless enabled).
+
+    When the file grows past ``MAX_BYTES`` it is renamed to ``audit.jsonl.1`` (older ones shift to
+    ``.2`` ... ``.KEEP``), so the newest ``KEEP + 1`` files (~100 MB) of history are kept. A write
+    failure is remembered in :attr:`broken` and reported in every tool result until it works again.
+    """
 
     MAX_BYTES = 10 * 1024 * 1024
+    KEEP = 9
 
     def __init__(self, path: str, screenshots_dir: Optional[str] = None) -> None:
         self.path = path
@@ -231,7 +475,13 @@ class AuditLog:
         self.session = hashlib.sha256(os.urandom(16)).hexdigest()[:8]
         self.broken: Optional[str] = None
 
-    def write(self, entry: Dict) -> None:
+    def _rotate(self) -> None:
+        for i in range(self.KEEP, 0, -1):
+            src = self.path if i == 1 else "%s.%d" % (self.path, i - 1)
+            if os.path.exists(src):
+                os.replace(src, "%s.%d" % (self.path, i))
+
+    def write(self, entry: Dict) -> bool:
         rec = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S") + ".%03d" % (int(time.time() * 1000) % 1000),
                "session": self.session}
         rec.update(entry)
@@ -240,15 +490,18 @@ class AuditLog:
             try:
                 os.makedirs(os.path.dirname(os.path.abspath(self.path)), exist_ok=True)
                 try:
-                    if os.path.getsize(self.path) > self.MAX_BYTES:
-                        os.replace(self.path, self.path + ".1")
+                    big = os.path.getsize(self.path) > self.MAX_BYTES
                 except OSError:
-                    pass
+                    big = False
+                if big:
+                    self._rotate()
                 with open(self.path, "a", encoding="utf-8") as f:
                     f.write(line)
                 self.broken = None
+                return True
             except OSError as e:
-                self.broken = str(e)
+                self.broken = "%s: %s" % (self.path, e.strerror or e)
+                return False
 
     def save_screenshot(self, png: bytes) -> Optional[str]:
         if not self.screenshots_dir:
@@ -264,28 +517,21 @@ class AuditLog:
             return None
 
 
-def summarize_args(tool: str, args: Dict) -> Dict:
-    """Arguments as they go to the audit log (typed text is redacted/previewed)."""
+def summarize_args(tool: str, args: Dict, target: str = "world") -> Dict:
+    """Arguments as they go to the audit log.
+
+    Typed text: on the host only its length and a keyed fingerprint; in the world also a short
+    preview unless it looks like a secret.
+    """
     out = {}
     for k, v in args.items():
         if tool == "type_text" and k == "text" and isinstance(v, str):
-            out["text"] = redact_text(v)
+            out["text"] = redact_text(v, preview=(target != "host"))
         elif isinstance(v, str) and len(v) > 200:
             out[k] = v[:200] + "..."
         else:
             out[k] = v
     return out
-
-
-def secret_guard(text: str, allow: bool) -> None:
-    if allow:
-        return
-    reason = looks_secret(text)
-    if reason:
-        raise SafetyError(
-            "refused to type text that looks like a secret (%s). Never paste credentials into GUIs on your own; "
-            "ask the user to type it themselves. (The user can disable this check with ARMS_ALLOW_SECRETS=1.)"
-            % reason)
 
 
 def check_hotkey(hotkey: str) -> Sequence[str]:

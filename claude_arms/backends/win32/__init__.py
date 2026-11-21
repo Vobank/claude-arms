@@ -9,7 +9,7 @@ from __future__ import annotations
 import ctypes
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from ..base import Backend, BackendError, Capture
+from ..base import AbortCheck, Backend, BackendError, Capture
 from ...geometry import Monitor, Rect
 from ... import keys as K
 
@@ -42,17 +42,18 @@ class Win32Backend(Backend):
               modifiers: Sequence[str] = ()) -> None:
         self._inputs.click(x, y, button, count, [K.canonical(m) for m in modifiers])
 
-    def drag(self, x1: int, y1: int, x2: int, y2: int, button: str = "left") -> None:
-        self._inputs.drag(x1, y1, x2, y2, button)
+    def drag(self, x1: int, y1: int, x2: int, y2: int, button: str = "left",
+             abort: Optional[AbortCheck] = None) -> None:
+        self._inputs.drag(x1, y1, x2, y2, button, abort=abort)
 
-    def scroll(self, x: int, y: int, dx: int, dy: int) -> None:
-        self._inputs.scroll(x, y, dx, dy)
+    def scroll(self, x: int, y: int, dx: int, dy: int, abort: Optional[AbortCheck] = None) -> None:
+        self._inputs.scroll(x, y, dx, dy, abort=abort)
 
-    def press_keys(self, combos: List[List[str]]) -> None:
-        self._inputs.press_keys([[K.canonical(k) for k in c] for c in combos])
+    def press_keys(self, combos: List[List[str]], abort: Optional[AbortCheck] = None) -> None:
+        self._inputs.press_keys([[K.canonical(k) for k in c] for c in combos], abort=abort)
 
-    def type_text(self, text: str) -> None:
-        self._inputs.type_text(text)
+    def type_text(self, text: str, abort: Optional[AbortCheck] = None) -> None:
+        self._inputs.type_text(text, abort=abort)
 
     # --- windows ---
     def list_windows(self) -> List[Dict]:
@@ -60,6 +61,9 @@ class Win32Backend(Backend):
 
     def focus_window(self, title: Optional[str] = None, process: Optional[str] = None) -> Dict:
         return self._windows.focus(title, process)
+
+    def foreground_class(self) -> Optional[str]:
+        return self._windows.foreground_class()
 
     # --- host-only probes used by the safety guard ---
     def last_input_tick(self) -> int:

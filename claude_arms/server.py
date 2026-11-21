@@ -15,7 +15,7 @@ from typing import Any, BinaryIO, Dict, List, Optional
 
 from . import __version__
 from .config import Config
-from .tools import INSTRUCTIONS, TOOL_NAMES, TOOLS, Session, ToolError, text_block
+from .tools import INSTRUCTIONS, TOOL_NAMES, Session, ToolError, text_block, tool_list
 
 log = logging.getLogger("claude_arms")
 
@@ -37,6 +37,7 @@ class MCPServer:
     def __init__(self, session: Session) -> None:
         self.session = session
         self.initialized = False
+        self.tools = tool_list(session.cfg)
 
     def handle(self, msg: Any) -> Optional[Dict]:
         """Handle one decoded JSON-RPC message; return the response or None for notifications."""
@@ -62,7 +63,7 @@ class MCPServer:
             if method == "ping":
                 return _result(id_, {})
             if method == "tools/list":
-                return _result(id_, {"tools": TOOLS})
+                return _result(id_, {"tools": self.tools})
             if method == "tools/call":
                 return self._call(id_, params)
             return _error(id_, METHOD_NOT_FOUND, "method not found: %s" % method)
@@ -105,9 +106,11 @@ class MCPServer:
             return None
         try:
             msg = json.loads(line.decode("utf-8"))
-        except (UnicodeDecodeError, ValueError):
+        except (UnicodeDecodeError, ValueError, RecursionError):
             return self._encode(_error(None, PARSE_ERROR, "parse error"))
         if isinstance(msg, list):  # JSON-RPC batch (older protocol revisions)
+            if not msg:
+                return self._encode(_error(None, INVALID_REQUEST, "empty batch"))
             out = [r for r in (self.handle(m) for m in msg) if r is not None]
             return self._encode(out) if out else None
         resp = self.handle(msg)
@@ -128,7 +131,11 @@ class MCPServer:
                     line = rfile.readline(MAX_LINE)
                 out = self._encode(_error(None, INVALID_REQUEST, "message too large"))
             else:
-                out = self.handle_line(line)
+                try:
+                    out = self.handle_line(line)
+                except Exception:  # never let one bad message take the server down
+                    log.error("unhandled error:\n%s", traceback.format_exc())
+                    out = self._encode(_error(None, INTERNAL_ERROR, "internal error"))
             if out:
                 wfile.write(out)
                 wfile.flush()

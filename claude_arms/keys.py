@@ -154,3 +154,22 @@ def text_plan(text: str) -> List[Tuple[str, int]]:
                 plan.append(("unicode", cp))
         i += 1
     return plan
+
+
+TEXT_CHUNK = 20
+
+
+def text_chunks(text: str, size: int = TEXT_CHUNK) -> List[str]:
+    """Split ``text`` into pieces of about ``size`` characters for interruptible typing.
+
+    A ``\\r\\n`` pair is never split (it is a single Enter). Joining the pieces gives ``text`` back.
+    """
+    out: List[str] = []
+    i = 0
+    while i < len(text):
+        j = min(len(text), i + max(1, size))
+        if j < len(text) and text[j - 1] == "\r" and text[j] == "\n":
+            j += 1
+        out.append(text[i:j])
+        i = j
+    return out

@@ -67,6 +67,14 @@ def _class(hwnd) -> str:
     return buf.value
 
 
+def foreground_class() -> Optional[str]:
+    """Class name of the foreground window; None when there is none (secure desktop, switching)."""
+    fg = api.GetForegroundWindow()
+    if not fg:
+        return None
+    return _class(fg) or None
+
+
 def _cloaked(hwnd) -> bool:
     if api.DwmGetWindowAttribute is None:
         return False

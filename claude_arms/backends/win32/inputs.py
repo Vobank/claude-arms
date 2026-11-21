@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import ctypes
 import time
-from typing import List, Sequence
+from typing import List, Optional, Sequence
 
 from . import api, structs as S
 from .screen import cursor_pos, virtual_screen
-from ..base import BackendError
+from ..base import AbortCheck, BackendError, check_abort
 from ... import keys as K
 
 
@@ -65,13 +65,16 @@ def click(x: int, y: int, button: str = "left", count: int = 1, modifiers: Seque
             _hold(modifiers, False)
 
 
-def drag(x1: int, y1: int, x2: int, y2: int, button: str = "left", steps: int = 12) -> None:
+def drag(x1: int, y1: int, x2: int, y2: int, button: str = "left", steps: int = 12,
+         abort: Optional[AbortCheck] = None) -> None:
     move_to(x1, y1)
     time.sleep(0.05)
+    check_abort(abort, 0, steps, "drag steps")
     send([S.mouse_button(button, True)])
-    try:
+    try:  # the button is always released, also when the drag is aborted
         time.sleep(0.08)
         for i in range(1, steps + 1):
+            check_abort(abort, i - 1, steps, "drag steps")
             xi = x1 + (x2 - x1) * i // steps
             yi = y1 + (y2 - y1) * i // steps
             send([S.mouse_move_abs(xi, yi, virtual_screen())])
@@ -82,29 +85,36 @@ def drag(x1: int, y1: int, x2: int, y2: int, button: str = "left", steps: int = 
         send([S.mouse_button(button, False)])
 
 
-def scroll(x: int, y: int, dx: int, dy: int) -> None:
+def scroll(x: int, y: int, dx: int, dy: int, abort: Optional[AbortCheck] = None) -> None:
     move_to(x, y)
     time.sleep(0.03)
     # Win32: positive wheel = up / right. Our API: positive dy = down, positive dx = right.
-    for _ in range(abs(dy)):
-        send([S.mouse_wheel(-1 if dy > 0 else 1)])
-        time.sleep(0.02)
-    for _ in range(abs(dx)):
-        send([S.mouse_wheel(1 if dx > 0 else -1, horizontal=True)])
+    notches = ([S.mouse_wheel(-1 if dy > 0 else 1) for _ in range(abs(dy))]
+               + [S.mouse_wheel(1 if dx > 0 else -1, horizontal=True) for _ in range(abs(dx))])
+    for i, wheel in enumerate(notches):
+        check_abort(abort, i, len(notches), "wheel notches")
+        send([wheel])
         time.sleep(0.02)
 
 
-def press_keys(combos: List[List[str]]) -> None:
+def press_keys(combos: List[List[str]], abort: Optional[AbortCheck] = None) -> None:
+    # Each combo is one SendInput batch (all keys down, then up), so stopping between combos
+    # never leaves a key held down.
     for i, combo in enumerate(combos):
+        check_abort(abort, i, len(combos), "key combos")
         send(S.combo_inputs(combo, scan_code))
         if i + 1 < len(combos):
             time.sleep(0.05)
 
 
-def type_text(text: str) -> None:
-    for batch in S.text_inputs(text, scan_code):
-        send(batch)
-        time.sleep(0.01)
+def type_text(text: str, abort: Optional[AbortCheck] = None) -> None:
+    done = 0
+    for piece in K.text_chunks(text):
+        check_abort(abort, done, len(text), "characters")
+        for batch in S.text_inputs(piece, scan_code):
+            send(batch)
+            time.sleep(0.01)
+        done += len(piece)
 
 
 def nudge_foreground_lock() -> None:

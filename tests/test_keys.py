@@ -61,5 +61,16 @@ class KeysTest(unittest.TestCase):
             self.assertTrue(0 < vk < 256, name)
 
 
+
+class TextChunksTest(unittest.TestCase):
+    def test_round_trip_and_crlf_kept_together(self):
+        from claude_arms import keys as KK
+        for text in ("", "a", "x" * 45, "a" * 19 + "\r\n" + "b" * 30, "Привет 👋 " * 9):
+            chunks = KK.text_chunks(text)
+            self.assertEqual("".join(chunks), text)
+            self.assertTrue(all(c and not c.startswith("\n") or not c for c in chunks))
+            self.assertTrue(all(len(c) <= KK.TEXT_CHUNK + 1 for c in chunks))
+
+
 if __name__ == "__main__":
     unittest.main()
