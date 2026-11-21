@@ -1,7 +1,7 @@
 """The guest must never power off the real host: OS shutdown happens only inside Windows Sandbox.
 
-Regression: test_world starts a fake guest on the host with --allow-os-shutdown, and world_stop
-asks it to shut the OS down. Before the guard this ran `shutdown /s /t 0` and powered the PC off
+Regression: test_world used to start a fake guest on the host with --allow-os-shutdown, and world_stop
+asked it to shut the OS down (now it starts without the flag and asks for an agent-only stop). Before the guard this ran `shutdown /s /t 0` and powered the PC off
 (three times on 2026-11-21). The guard needs all of: a real (non-fake) backend, USERNAME and the
 process token's account both equal to WDAGUtilityAccount.
 """
@@ -60,6 +60,15 @@ class ShutdownGuardTest(unittest.TestCase):
 
     def test_agent_only_stop_never_touches_os(self):
         self.assertFalse(self.run_shutdown(SANDBOX, SANDBOX, os_shutdown=False).called)
+
+    def test_fake_agent_refuses_the_os_shutdown_flag(self):
+        from claude_arms.guest import __main__ as GM
+        never = AssertionError("must not start")
+        with mock.patch.object(GM, "make_server", side_effect=never), \
+             mock.patch.object(GM, "supervise", side_effect=never), \
+             mock.patch.object(GM.sys, "stderr", None):
+            self.assertEqual(GM.main(["--fake", "--allow-os-shutdown", "--bind", "127.0.0.1", "--port", "0"]), 2)
+            self.assertEqual(GM.main(["--supervise", "--fake", "--allow-os-shutdown"]), 2)
 
     def test_this_machine_is_not_a_sandbox(self):
         # The real check, unpatched, on whatever machine runs the tests.

@@ -133,6 +133,11 @@ def main(argv=None) -> int:
     p.add_argument("--log", default="", help="log file (default: <exchange>/guest.log or stderr)")
     p.add_argument("--version", action="version", version=__version__)
     args = p.parse_args(argv)
+    if args.fake and args.allow_os_shutdown:
+        # A fake agent runs on a real PC (tests); it must never be able to ask for an OS shutdown.
+        if sys.stderr is not None:
+            sys.stderr.write("claude-arms guest: --allow-os-shutdown cannot be combined with --fake\n")
+        return 2
 
     if args.supervise:
         try:

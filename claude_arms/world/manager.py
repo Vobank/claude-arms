@@ -84,7 +84,8 @@ class WorldManager:
     def __init__(self, config: Config,
                  launcher: Optional[Callable[[str], object]] = None,
                  sandbox_exe: Optional[Callable[[], Optional[str]]] = None,
-                 sandbox_procs: Optional[Callable[[], List[str]]] = None, allow_loopback: bool = False) -> None:
+                 sandbox_procs: Optional[Callable[[], List[str]]] = None, allow_loopback: bool = False,
+                 stop_os: bool = True) -> None:
         self.cfg = config
         self.layout = SB.layout(config.state_dir)
         self.mode = "remote" if config.world_url else "sandbox"
@@ -95,6 +96,9 @@ class WorldManager:
         self._starting_since: Optional[float] = None
         self._proc = None
         self._allow_loopback = allow_loopback  # tests only: the fake guest listens on 127.0.0.1
+        # world_stop asks the sandbox's agent to power its OS off (that closes Windows Sandbox). Tests run the
+        # "sandbox" agent on the real PC and pass False, so they only ever ask for an agent-only stop.
+        self._stop_os = stop_os
 
     # --- helpers ---
     def _resolver(self) -> Optional[Tuple[str, str]]:
@@ -236,7 +240,7 @@ class WorldManager:
         self._starting_since = None
         if be is not None:
             try:
-                be.shutdown(os_shutdown=True)
+                be.shutdown(os_shutdown=self._stop_os)
             except BackendError:
                 pass
             self._backend = None

@@ -9,8 +9,10 @@ import tempfile
 import time
 import unittest
 import xml.etree.ElementTree as ET
+from unittest import mock
 
 from claude_arms.backends.base import BackendError
+from claude_arms.backends.remote import RemoteBackend
 from claude_arms.config import Config
 from claude_arms.world import sandbox as SB
 from claude_arms.world.manager import WorldManager, WorldNotRunning, read_handshake, untrusted_tail
@@ -155,9 +157,11 @@ class FakeSandbox:
     def launch(self, wsb_path):
         assert os.path.isfile(wsb_path)
         self.launches += 1
-        self.proc = subprocess.Popen([sys.executable, "-m", "claude_arms.guest", "--fake", "--bind", "127.0.0.1",
-                                      "--port", "0", "--exchange", self.exchange, "--allow-os-shutdown"],
-                                     cwd=ROOT, env=env_for_tests(), stdout=subprocess.DEVNULL,
+        # Never with the OS-shutdown flag: this agent runs on the real PC (see SECURITY.md, 2026-11-21).
+        cmd = [sys.executable, "-m", "claude_arms.guest", "--fake", "--bind", "127.0.0.1", "--port", "0",
+               "--exchange", self.exchange]
+        assert not [a for a in cmd if "shutdown" in a], cmd
+        self.proc = subprocess.Popen(cmd, cwd=ROOT, env=env_for_tests(), stdout=subprocess.DEVNULL,
                                      stderr=subprocess.DEVNULL)
         return self.proc
 
@@ -170,8 +174,10 @@ class WorldLifecycleTest(unittest.TestCase):
         self.tmp = tempfile.mkdtemp()
         self.cfg = Config.from_env({"ARMS_STATE_DIR": self.tmp})
         self.fake = FakeSandbox(os.path.join(self.tmp, "world", "exchange"))
+        # allow_loopback: the fake guest is on 127.0.0.1; stop_os=False: the "sandbox" is the real PC here,
+        # so world_stop must only ever ask for an agent-only stop.
         self.wm = WorldManager(self.cfg, launcher=self.fake.launch, sandbox_exe=lambda: r"C:\fake\WindowsSandbox.exe",
-                               sandbox_procs=self.fake.procs, allow_loopback=True)  # the fake guest is on 127.0.0.1
+                               sandbox_procs=self.fake.procs, allow_loopback=True, stop_os=False)
 
     def tearDown(self):
         stop(self.fake.proc)
@@ -200,7 +206,15 @@ class WorldLifecycleTest(unittest.TestCase):
         be.move(10, 10)  # connection refused -> re-read guest.json -> retried transparently
         self.assertNotEqual(be.url, old_url)
 
-        st = self.wm.stop()
+        calls = []
+        real_shutdown = RemoteBackend.shutdown
+
+        def spy(backend, os_shutdown):
+            calls.append(os_shutdown)
+            return real_shutdown(backend, os_shutdown)
+        with mock.patch.object(RemoteBackend, "shutdown", spy):
+            st = self.wm.stop()
+        self.assertEqual(calls, [False])  # agent-only stop, never an OS shutdown on this PC
         self.assertIn(st["state"], ("stopped", "stopping"))
         self.fake.proc.wait(10)  # the fake guest exits after /v1/shutdown
         self.assertEqual(self.wm.status()["state"], "stopped")
