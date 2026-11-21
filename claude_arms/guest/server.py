@@ -10,9 +10,11 @@ Security model (see SECURITY.md):
 * requests carrying ``Origin`` / ``Sec-Fetch-*`` headers are rejected (browsers only);
 * POST bodies must be ``application/json`` with a ``Content-Length`` of at most 1 MiB;
 * one request per connection, 30 s socket timeout, the whole request (headers + body) must
-  arrive within ``READ_DEADLINE`` s, at most ``MAX_CONNECTIONS`` connections at once;
-* one desktop action at a time; failed authentications are delayed globally (exponential
-  back-off, serialized across connections), so parallel guessing does not go faster.
+  arrive within ``READ_DEADLINE`` s, at most ``MAX_CONNECTIONS`` connections at once and at
+  most ``MAX_UNAUTH_PER_IP`` not-yet-authenticated ones per client address;
+* one desktop action at a time; failed authentications back off exponentially per client
+  address: they are answered at once (401), and while an address is backing off its requests
+  get 429 without the token even being checked - nobody sleeps while holding a connection slot.
 """
 
 from __future__ import annotations
@@ -34,7 +36,7 @@ import time
 import traceback
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from .. import __version__, keys as K
 from ..backends.base import BUTTONS, Backend, BackendError
@@ -45,10 +47,12 @@ log = logging.getLogger("claude_arms.guest")
 MAX_BODY = 1024 * 1024
 COORD_LIMIT = 1_000_000
 MAX_CAPTURE_SIDE = 16384
-AUTH_FAIL_DELAY = 0.25      # s, first failed authentication
+AUTH_FREE_FAILURES = 3      # failures per address (within the window) before the back-off starts
+AUTH_FAIL_DELAY = 0.25      # s, first back-off
 AUTH_FAIL_MAX_DELAY = 5.0   # s, cap of the back-off
 AUTH_FAIL_WINDOW = 60.0     # s over which failures count towards the back-off
 MAX_CONNECTIONS = 8
+MAX_UNAUTH_PER_IP = 3       # connections per client address that have not authenticated yet
 READ_DEADLINE = 20.0        # s to send the complete request
 
 
@@ -242,9 +246,9 @@ class Guest:
         self.boot_id = uuid.uuid4().hex
         self.allowed_hosts = set()  # filled in by the server once bound
         self.auth_failures = 0
-        self._recent_failures: list = []
+        self._failures: Dict[str, List[float]] = {}  # client address -> recent failure times
+        self._blocked_until: Dict[str, float] = {}   # client address -> monotonic time its back-off ends
         self._fail_lock = threading.Lock()
-        self.auth_delay_lock = threading.Lock()  # held while a failed request waits: serializes guessing
         self.server: Optional["GuestHTTPServer"] = None
         self.exit_code = 0
 
@@ -254,15 +258,35 @@ class Guest:
         supplied = header[len("Bearer "):].strip().encode("utf-8", "replace")
         return hmac.compare_digest(supplied, self._token)
 
-    def auth_failed(self) -> float:
-        """Count a failed authentication; return how long the request must wait before its 401."""
+    def auth_backoff(self, ip: str) -> float:
+        """Seconds until ``ip`` may try to authenticate again (0 = now)."""
+        with self._fail_lock:
+            return max(0.0, self._blocked_until.get(ip, 0.0) - time.monotonic())
+
+    def auth_failed(self, ip: str = "?") -> float:
+        """Count a failed authentication from ``ip``; return its back-off in seconds (0 = none yet).
+
+        Nothing sleeps: the request is answered at once, and requests from ``ip`` during the back-off
+        get 429 without their token being checked, so guessing does not go faster by waiting less.
+        """
         with self._fail_lock:
             self.auth_failures += 1
             now = time.monotonic()
-            self._recent_failures = [t for t in self._recent_failures if now - t < AUTH_FAIL_WINDOW][-100:]
-            self._recent_failures.append(now)
-            doublings = min((len(self._recent_failures) - 1) // 5, 10)
-            return min(AUTH_FAIL_MAX_DELAY, AUTH_FAIL_DELAY * (2 ** doublings))
+            recent = [t for t in self._failures.get(ip, []) if now - t < AUTH_FAIL_WINDOW][-100:]
+            recent.append(now)
+            self._failures[ip] = recent
+            n = len(recent)
+            delay = 0.0
+            if n > AUTH_FREE_FAILURES:
+                doublings = min((n - AUTH_FREE_FAILURES - 1) // 5, 10)
+                delay = min(AUTH_FAIL_MAX_DELAY, AUTH_FAIL_DELAY * (2 ** doublings))
+            if delay > 0:
+                self._blocked_until[ip] = now + delay
+            if len(self._failures) > 1024:  # many addresses: forget the ones that have gone quiet
+                for addr in [a for a, ts in self._failures.items() if now - ts[-1] >= AUTH_FAIL_WINDOW]:
+                    self._failures.pop(addr, None)
+                    self._blocked_until.pop(addr, None)
+            return delay
 
     def shutdown_soon(self, os_shutdown: bool) -> None:
         time.sleep(0.3)  # let the response reach the host first
@@ -346,14 +370,21 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(403, {"error": "bad Host header"})
         if any(self.headers.get(h) is not None for h in ("Origin", "Sec-Fetch-Site", "Sec-Fetch-Mode", "Referer")):
             return self._send(403, {"error": "browser / cross-origin requests are not allowed"})
+        ip = self.client_address[0]
+        wait = g.auth_backoff(ip)
+        if wait > 0:
+            return self._send(429, {"error": "too many failed authentications from this address; retry later"},
+                              {"Retry-After": str(max(1, int(math.ceil(wait))))})
         if len(self.headers.get_all("Authorization") or []) > 1 or not g.check_auth(self.headers.get("Authorization")):
-            delay = g.auth_failed()
+            delay = g.auth_failed(ip)
             if g.auth_failures == 1 or g.auth_failures % 20 == 0:
                 log.warning("rejected request with bad or missing token from %s (%d failures so far)",
-                            self.client_address[0], g.auth_failures)
-            with g.auth_delay_lock:
-                time.sleep(delay)
-            return self._send(401, {"error": "missing or invalid bearer token"}, {"WWW-Authenticate": "Bearer"})
+                            ip, g.auth_failures)
+            extra = {"WWW-Authenticate": "Bearer"}
+            if delay > 0:
+                extra["Retry-After"] = str(max(1, int(math.ceil(delay))))
+            return self._send(401, {"error": "missing or invalid bearer token"}, extra)
+        self.server.authenticated(self.request)  # type: ignore[attr-defined]
         path = self.path.split("?", 1)[0]
         route = ROUTES.get((method, path))
         if route is None:
@@ -409,6 +440,9 @@ class GuestHTTPServer(ThreadingHTTPServer):
         self.guest = guest
         guest.server = self
         self._slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
+        self._unauth: Dict[str, int] = {}  # client address -> connections not authenticated yet
+        self._unauth_req: Dict[Any, str] = {}  # request socket -> its address, until it authenticates
+        self._unauth_lock = threading.Lock()
         host = addr[0]
         self.address_family = socket.AF_INET6 if ":" in host else socket.AF_INET
         super().__init__(addr, Handler)
@@ -419,20 +453,44 @@ class GuestHTTPServer(ThreadingHTTPServer):
             guest.allowed_hosts.add(hp.lower())
 
     def process_request(self, request, client_address) -> None:
+        ip = client_address[0]
+        with self._unauth_lock:
+            over = self._unauth.get(ip, 0) >= MAX_UNAUTH_PER_IP
+            if not over:
+                self._unauth[ip] = self._unauth.get(ip, 0) + 1
+                self._unauth_req[request] = ip
+        if over:
+            log.warning("more than %d unauthenticated connections from %s; dropping one", MAX_UNAUTH_PER_IP, ip)
+            self.shutdown_request(request)
+            return
         if not self._slots.acquire(blocking=False):
-            log.warning("more than %d connections at once; dropping one from %s", MAX_CONNECTIONS, client_address[0])
+            self.authenticated(request)
+            log.warning("more than %d connections at once; dropping one from %s", MAX_CONNECTIONS, ip)
             self.shutdown_request(request)
             return
         try:
             super().process_request(request, client_address)
         except Exception:
+            self.authenticated(request)
             self._slots.release()
             raise
+
+    def authenticated(self, request) -> None:
+        """The connection authenticated (or ended): it no longer counts against its address's cap."""
+        with self._unauth_lock:
+            ip = self._unauth_req.pop(request, None)
+            if ip is not None:
+                n = self._unauth.get(ip, 1) - 1
+                if n > 0:
+                    self._unauth[ip] = n
+                else:
+                    self._unauth.pop(ip, None)
 
     def process_request_thread(self, request, client_address) -> None:
         try:
             super().process_request_thread(request, client_address)
         finally:
+            self.authenticated(request)
             self._slots.release()
 
     def server_bind(self) -> None:

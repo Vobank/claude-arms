@@ -10,9 +10,9 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
-def raw_http(host, port, request_bytes, timeout=10):
-    """Send raw bytes, return (status, headers_text, body_bytes)."""
-    s = socket.create_connection((host, port), timeout=timeout)
+def raw_http(host, port, request_bytes, timeout=10, source=None):
+    """Send raw bytes (from local address ``source`` if given), return (status, headers_text, body_bytes)."""
+    s = socket.create_connection((host, port), timeout=timeout, source_address=(source, 0) if source else None)
     try:
         s.sendall(request_bytes)
         chunks = []
@@ -33,7 +33,7 @@ def raw_http(host, port, request_bytes, timeout=10):
     return status, head.decode("latin-1"), body
 
 
-def http_req(host, port, method, path, token=None, body=None, headers=None, host_header=None):
+def http_req(host, port, method, path, token=None, body=None, headers=None, host_header=None, source=None):
     hdrs = {"Host": host_header if host_header is not None else "%s:%d" % (host, port)}
     if token is not None:
         hdrs["Authorization"] = "Bearer " + token
@@ -52,7 +52,7 @@ def http_req(host, port, method, path, token=None, body=None, headers=None, host
         else:
             lines.append("%s: %s" % (k, v))
     req = ("\r\n".join(lines) + "\r\n\r\n").encode("utf-8") + data
-    status, head, raw = raw_http(host, port, req)
+    status, head, raw = raw_http(host, port, req, source=source)
     try:
         payload = json.loads(raw.decode("utf-8")) if raw else None
     except ValueError:

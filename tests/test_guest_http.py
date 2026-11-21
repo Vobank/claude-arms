@@ -211,14 +211,78 @@ class GuestLimitsTest(unittest.TestCase):
             self.assertLess(time.time(), deadline)
             time.sleep(0.05)
 
-    def test_auth_failures_slow_down_globally(self):
+    def test_auth_failures_back_off_per_address(self):
         g = G.Guest(FakeBackend(), "t" * 32)
         with mock.patch.object(G, "AUTH_FAIL_DELAY", 0.25):
-            delays = [g.auth_failed() for _ in range(40)]
-        self.assertEqual(delays[0], 0.25)
-        self.assertGreater(delays[-1], delays[0])
+            delays = [g.auth_failed("10.0.0.9") for _ in range(40)]
+            self.assertEqual(g.auth_failed("10.0.0.10"), 0.0)  # another address is not slowed down
+        free = G.AUTH_FREE_FAILURES
+        self.assertEqual(delays[:free], [0.0] * free)  # a host retrying once after a token change is fine
+        self.assertEqual(delays[free], 0.25)
+        self.assertGreater(delays[-1], delays[free])
         self.assertLessEqual(max(delays), G.AUTH_FAIL_MAX_DELAY)
-        self.assertEqual(g.auth_failures, 40)
+        self.assertEqual(g.auth_failures, 41)
+        self.assertGreater(g.auth_backoff("10.0.0.9"), 0)
+        self.assertEqual(g.auth_backoff("10.0.0.10"), 0)
+
+
+class GuestBackoffTest(unittest.TestCase):
+    """Failed authentications are answered at once (no sleeping while holding a connection slot), and
+    unauthenticated connections are capped per client address."""
+
+    def setUp(self):
+        logging.getLogger("claude_arms.guest").setLevel(logging.CRITICAL)
+        patches = [mock.patch.object(G, "MAX_CONNECTIONS", 4), mock.patch.object(G, "MAX_UNAUTH_PER_IP", 2),
+                   mock.patch.object(G, "READ_DEADLINE", 2.0), mock.patch.object(G, "AUTH_FAIL_DELAY", 5.0),
+                   mock.patch.object(G, "AUTH_FREE_FAILURES", 1)]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        self.token = secrets.token_urlsafe(32)
+        self.server = G.make_server(FakeBackend(), self.token, "127.0.0.1", 0)
+        G.serve_in_thread(self.server)
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.host, self.port = self.server.server_address[:2]
+
+    def req(self, token, source=None):
+        try:
+            return http_req(self.host, self.port, "GET", "/v1/info", token=token, source=source)[0]
+        except OSError:  # dropped connection
+            return 0
+
+    def other_source_works(self):
+        try:
+            s = socket.create_connection((self.host, self.port), timeout=5, source_address=("127.0.0.2", 0))
+        except OSError:
+            return False
+        s.close()
+        return True
+
+    def test_failures_are_answered_at_once_then_429(self):
+        t0 = time.time()
+        statuses = [self.req("wrong") for _ in range(6)]
+        self.assertLess(time.time() - t0, 3)  # nobody slept 5 s holding a slot
+        self.assertEqual(statuses[:2], [401, 401])  # one free failure, then the failure that starts the back-off
+        self.assertEqual(statuses[2:], [429] * 4)
+        self.assertEqual(self.req(self.token), 429)  # during the back-off guesses are not even checked
+        if self.other_source_works():
+            self.assertEqual(self.req(self.token, source="127.0.0.2"), 200)  # other addresses are unaffected
+
+    def test_unauthenticated_connections_are_capped_per_address(self):
+        idle = [socket.create_connection((self.host, self.port), timeout=5) for _ in range(2)]
+        try:
+            time.sleep(0.1)
+            self.assertEqual(self.req(self.token), 0)  # a third unauthenticated connection from 127.0.0.1
+            if self.other_source_works():
+                self.assertEqual(self.req(self.token, source="127.0.0.2"), 200)  # free slots remain for others
+        finally:
+            for s in idle:
+                s.close()
+        deadline = time.time() + 5
+        while self.req(self.token) != 200:
+            self.assertLess(time.time(), deadline)
+            time.sleep(0.05)
 
 
 class GuestTokenTest(unittest.TestCase):
