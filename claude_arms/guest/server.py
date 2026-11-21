@@ -23,6 +23,7 @@ import ipaddress
 import json
 import logging
 import math
+import ntpath
 import os
 import socket
 import socketserver
@@ -274,7 +275,7 @@ class Guest:
         elif os_shutdown:
             log.info("shutting down the guest OS on request")
             # Full path: never pick up a shutdown.exe from the working directory or PATH.
-            exe = os.path.join(os.environ.get("SystemRoot") or "C:\\Windows", "System32", "shutdown.exe")
+            exe = ntpath.join(os.environ.get("SystemRoot") or "C:\\Windows", "System32", "shutdown.exe")
             try:
                 subprocess.Popen([exe, "/s", "/t", "0"], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             except OSError as e:

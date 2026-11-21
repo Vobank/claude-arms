@@ -628,7 +628,7 @@ class Session:
         msg = "Target is now %s." % target
         if target == "host":
             msg += (" This is the user's REAL desktop: they may be using it right now. Take a screenshot first; "
-                    "keep actions minimal; the user can stop you by moving the mouse into the top-left corner "
+                    "keep actions minimal; the user can stop you by moving the mouse into any screen corner "
                     "or pressing %s." % self.cfg.failsafe_hotkey)
         return [text_block(msg)]
 
