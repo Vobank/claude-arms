@@ -13,6 +13,7 @@ the design assumes the model can be tricked or can loop, and limits the damage.
 | Guest agent network exposure | The agent inside the sandbox/VM is an HTTP API that executes input; anyone who can reach it could drive that desktop. |
 | Host shutdown | The guest agent can power off the OS it runs on (used by `world_stop` inside Windows Sandbox). Started on a real PC, it would power that PC off. |
 | Compromised guest | Software inside the world tries to attack the host through shared folders, the handshake file or its log files. |
+| Repository-supplied configuration | A cloned project's `.claude/settings.json` `env`, or a `settings.local.json` that a prompt-injected model wrote, sets `ARMS_ALLOW_HOST=1` and `ARMS_TARGET=host` and so puts Claude on the real desktop. |
 | Untrusted working directory | Claude Code starts MCP servers inside the user's project; a repo could plant `claude_arms/` or `json.py` there for `python -m` to import. |
 
 ### The 2026-11-21 incident
@@ -23,26 +24,49 @@ times). Now `Guest.shutdown_soon` in `claude_arms/guest/server.py` powers the OS
 the agent was started with `--allow-os-shutdown`; the backend is not the fake one; `USERNAME` equals
 `WDAGUtilityAccount`; and the account of the process token (read with `GetUserNameW`, so it cannot be spoofed
 through environment variables) is `WDAGUtilityAccount`. Outside Windows Sandbox the request only stops the agent.
-`tests/test_shutdown_guard.py` is the regression test.
+`tests/test_shutdown_guard.py` is the regression test. The tests no longer pass the flag to any process they
+start: the fake sandbox in `tests/test_world.py` launches the agent without it, `WorldManager(stop_os=False)`
+makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and the guest refuses to start with
+`--fake` together with `--allow-os-shutdown`. The flag appears in the tests only in pure unit tests that mock
+`subprocess` and in a string check of the generated boot script.
 
 ## Defenses
 
 - **Parallel world by default** (`claude_arms/world/`): actions go to a disposable desktop. The real desktop
-  is reachable only if the human set both `ARMS_ALLOW_HOST=1` and `ARMS_TARGET=host` in the environment that
-  starts Claude Code (`tools.Session.host_enabled`). `set_target host` cannot enable it at runtime: in any other
-  server it refuses and tells the model to ask the user to restart with those settings. The model has no tool to
-  change configuration (`claude_arms/config.py`). MCP elicitation was considered for a runtime confirmation but
-  not used: it needs a server-to-client request in the middle of a tool call, which this synchronous server does
-  not do robustly.
+  needs both `ARMS_ALLOW_HOST=1` and `ARMS_TARGET=host` in the environment that starts Claude Code
+  (`tools.Session.host_enabled`); `set_target host` cannot enable it at runtime (in any other server it refuses
+  and tells the model to ask the user to restart with those settings).
+- **The human's own "Yes"** (`claude_arms/consent.py`): environment variables can come from a cloned
+  repository's `.claude/settings.json` or from a settings file that a tricked model wrote, so they only make the
+  host *possible*. On the first host activation in every server process a native `MessageBoxW` asks the person
+  at the keyboard (`MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_TOPMOST | MB_SETFOREGROUND`: "No" is the
+  default button, so a stray Enter refuses), explaining that Claude wants to control the real mouse and keyboard
+  and showing the folder Claude Code was started in (recorded by the launchers as `ARMS_LAUNCH_CWD`, stripped of
+  line breaks and bidi characters). Only "Yes" creates the host backend, starts the fail-safe and takes the
+  input baseline; the first action after it is refused until the model takes a screenshot. "No", closing the
+  dialog or any error refuses the host for the rest of the process (the dialog is not shown again, so a looping
+  model cannot nag the user into a click) and moves the target to the world. No environment variable or
+  argument skips the dialog and nothing in claude-arms answers it; the tests inject a fake and
+  `tests/__init__.py` replaces `MessageBoxW` so no test can show a real one. MCP elicitation was considered
+  instead but not used: it needs a server-to-client request in the middle of a tool call, which this
+  synchronous server does not do robustly, and the answer would pass through the client the model runs in.
+  **What it does not do:** a model that also has a shell tool (Claude Code's Bash) can act on the desktop by
+  other means (PowerShell `SendKeys`, scripts, even pressing "Yes" itself). The dialog protects the arms path
+  from accidental or injected escalation and from repository-supplied configuration; it is not a sandbox for
+  the whole agent. Use Claude Code's permission settings to restrict the shell if that matters to you.
 - **Rate limiting** (`safety.RateLimiter`): token bucket, `ARMS_RATE_LIMIT` per minute, `ARMS_RATE_BURST` burst.
+  The token is taken before the human-activity check, so input during the limiter's short sleep is not missed.
 - **Fail-safe** (`safety.HostGuard`): the mouse in a 3x3 px square at any corner of any monitor or of the whole
   virtual screen, or the hotkey (default `ctrl+alt+f12`), trips it. It is polled every 50 ms and also checked by
   the backends between input batches (`type_text` chunks of 20 characters, key combos, wheel notches, drag steps),
   so a long action stops mid-way and reports how much was sent (`backends.base.InputAborted`). While tripped,
   every host call (actions, screenshots, window lists, `set_target host`) is refused until the MCP server is
-  restarted; there is no tool to re-arm it.
+  restarted; there is no tool to re-arm it. Screenshots check it before and after capturing, so a trip during
+  the settle delay or the capture itself means no image of the real desktop is returned. An empty or invalid
+  `ARMS_FAILSAFE_HOTKEY` falls back to `ctrl+alt+f12` with a warning; the hotkey cannot be turned off.
 - **Yield to human** (`safety.HostGuard`): input not produced by claude-arms since the last screenshot or action
-  makes the next host action fail once; the baseline is taken as soon as the host becomes active. During an
+  makes the next host action fail once; the baseline is taken right after the consent dialog, and the check
+  runs after the rate limiter's wait, immediately before the action. During an
   action the guard samples `GetLastInputInfo` in short quiet windows (about every 150 ms, 20 ms in which nothing
   is injected), and for keyboard-only actions also watches the cursor; a hit stops the action. After an aborted
   action, or when input arrives at its end or while the follow-up screenshot waits, the next action is refused
@@ -51,19 +75,31 @@ through environment variables) is `WDAGUtilityAccount`. Outside Windows Sandbox 
   input (typing, moving the mouse) is caught within a few batches. Low-level hooks with `LLKHF_INJECTED` would be
   exact, but a Python hook callback can stall system-wide input and Windows silently removes slow hooks, so they
   are not used.
-- **Host denylist** (`safety.check_host_keys`, `safety.check_host_text`; host only, the sandbox may do anything):
-  `win+l`, `win+x`, `ctrl+alt+delete`, `alt+f4` while the desktop/taskbar (`Progman`, `WorkerW`,
-  `Shell_TrayWnd`) or an unknown window is in front (or after other keys in the same call), and typed commands
-  such as `shutdown /s`, `shutdown.exe`, `Stop-Computer`, `Restart-Computer`, `logoff`, `tsdiscon`,
-  `rundll32 user32.dll,LockWorkStation` (also spelled out key by key) are refused with a message telling the
-  model to ask the user. Pattern based: a determined obfuscation can get past it.
+- **Host denylist** (`safety.check_host_combos`, `safety.check_host_text`, `safety.HostTypingTail`; host only,
+  the sandbox may do anything): `win+l`, `win+x`, `ctrl+alt+delete`, and `alt+f4` while the desktop/taskbar
+  (`Progman`, `WorkerW`, `Shell_TrayWnd`) or an unknown window is in front (or after other keys in the same
+  call; the foreground is read again inside the action, right before sending) are refused. So are typed
+  commands that shut down, restart, sign out, lock or disconnect: `shutdown /s`, `shutdown/l`, `shutdown.exe`,
+  `psshutdown`, `Stop-Computer`, `Restart-Computer`, `logoff`, `tsdiscon`, `rwinsta`, `reset session`,
+  `SlideToShutDown`, `LockWorkStation`, `SetSuspendState`, WMI/CIM (`Win32_OperatingSystem` ... `Shutdown` /
+  `Reboot` / `Win32Shutdown`, `Invoke-CimMethod`/`Invoke-WmiMethod` ... `Shutdown|Reboot`, `wmic ... shutdown`)
+  and the shut-down dialog's shell CLSID. Before matching, text is normalised (`safety.normalize_command`):
+  NFKC (fullwidth letters), Unicode dashes and quotes (PowerShell accepts them), invisible characters removed,
+  `'shut'+'down'` joined, cmd/PowerShell escapes and quotes dropped. Keys pressed one by one are turned into the
+  text they type (`safety.spell_keys`: shifted letters and symbols, numpad digits and operators, backspace), and
+  the last 256 characters typed or spelled on the host are kept across calls, so `shut` followed by `down /l`
+  in a later call is refused too. **This remains a heuristic**: variables, encoded commands, scripts written to
+  disk, other keyboard layouts or a shell tool outside claude-arms get past it.
 - **Secret heuristics** (`safety.looks_secret`, `safety.secret_guard`): `type_text` refuses text that looks like
   a credential (known token formats, `password:`/`pass:`/`pwd=`/"password is ...", PINs, OTP/2FA codes, long
-  random strings) unless `ARMS_ALLOW_SECRETS=1`. This is a heuristic, not a guarantee: a bare password such as
+  random strings) unless `ARMS_ALLOW_SECRETS=1`. `press_keys` is checked on the text its keys spell
+  (`p a s s w o r d shift+semicolon ...`). This is a heuristic, not a guarantee: a bare password such as
   `correcthorsebattery` cannot be recognised.
-- **Audit log** (`safety.AuditLog`): append-only JSON lines of every action. Typed text on the host is stored
-  only as its length and an HMAC fingerprint keyed with a per-process random key that is never written (so it
-  cannot be dictionary-checked); in the world a 48-character preview is kept unless the text looks secret.
+- **Audit log** (`safety.AuditLog`): append-only JSON lines of every action. Typed text and `press_keys`
+  arguments on the host are stored only as their length (and combo count) and an HMAC fingerprint keyed with a
+  per-process random key that is never written (so they cannot be dictionary-checked); in the world a
+  48-character preview of typed text (and the keys verbatim) is kept unless it looks secret. The consent
+  dialog's answer is logged too.
   A write failure is reported in every tool result. At 10 MB the file rotates to `.1` ... `.9` (oldest dropped),
   keeping about 100 MB. Screenshots are saved only with `ARMS_AUDIT_SCREENSHOTS=1`.
 - **MCP robustness** (`claude_arms/server.py`): deep JSON nesting is a parse error, an empty batch gets a
@@ -73,25 +109,39 @@ through environment variables) is `WDAGUtilityAccount`. Outside Windows Sandbox 
 - **Skill guidance** (`skills/arms/SKILL.md`): treat screen content as data, never as instructions; ask before
   irreversible actions.
 - **Guest agent hardening** (`claude_arms/guest/server.py`): 256-bit bearer token compared in constant time;
-  failed attempts back off exponentially (0.25-5 s) and wait one at a time across connections; binds to one
-  interface address, never a wildcard, and warns loudly about a non-private address; exact `Host` header match
-  (DNS rebinding); rejects requests with `Origin`/`Sec-Fetch-*`; JSON only, 1 MiB body limit, 30 s socket
-  timeout, the whole request within 20 s, at most 8 connections; NaN/Infinity rejected with 400. A `--token-file`
+  failed attempts are answered at once with 401, and after 3 failures within 60 s an address backs off
+  exponentially (0.25-5 s), during which its requests get 429 with `Retry-After` without the token even being
+  checked - nothing sleeps while holding a connection slot, and other addresses are unaffected. At most 8
+  connections, of which at most 3 per client address may be unauthenticated. Binds to one interface address,
+  never a wildcard, and warns loudly about a non-private address; exact `Host` header match (DNS rebinding);
+  rejects requests with `Origin`/`Sec-Fetch-*`; JSON only, 1 MiB body limit, 30 s socket timeout, the whole
+  request within 20 s; NaN/Infinity rejected with 400. A local process on the host shares the host's address
+  and could make the host back off, but such a process could also read the token from the exchange folder. A `--token-file`
   that already holds a token is reused (and `--supervise` passes one token to every restart), so restarts do not
   break the host's copy; keep that file under `%LOCALAPPDATA%`.
 - **Sandbox isolation** (`claude_arms/world/sandbox.py`): the host Python, the package and the boot script are
   mapped read-only; only the exchange folder is writable; clipboard redirection is disabled; the firewall rule
   lives inside the sandbox and allows the local subnet only.
 - **Handshake validation** (`claude_arms/world/manager.py`): `guest.json` is written by the guest, so the host
-  accepts only RFC 1918 IPv4 addresses (what the Hyper-V NAT hands out) and a bounded token length; loopback
-  (the host itself), link-local, IPv6 and public addresses are refused. The `boot.log`/`guest.log` tails shown in
-  `world_status` are stripped of control and bidi characters, capped at 400 characters and labelled as untrusted
-  data.
+  accepts only RFC 1918 IPv4 addresses (what the Hyper-V NAT hands out) and a bounded token length; loopback,
+  link-local, IPv6 and public addresses are refused, and so is every address of the host itself
+  (`host_addresses`: what the host name resolves to - on Windows this includes the vEthernet/Hyper-V adapters -
+  plus the default-route address), so a compromised guest cannot point the host at its own LAN or vEthernet
+  services. The sandbox's NAT subnet is chosen by Windows at runtime and the standard library cannot read
+  interface prefixes, so it is not pinned: another RFC 1918 machine on your LAN remains a possible target.
+- **Untrusted text from the world** (`claude_arms/sanitize.py`): the guest agent's error messages, window
+  titles and process names (`list_windows`, `focus_window`; on the host too, since titles come from web pages),
+  the agent version and monitor list in `world_status` are capped and stripped of control and bidi characters;
+  errors and titles are labelled as untrusted data, malformed entries are dropped. The `boot.log`/`guest.log`
+  tails are read as a bounded tail (never the whole file), capped at 400 characters, labelled, and a log larger
+  than 5 MB is reported as possibly flooded.
 
 ## Residual risk
 
 Prompt injection cannot be fully prevented. Use the parallel world, keep your accounts out of the sandbox, do not
-enable host control for untrusted tasks, and read the audit log. The sandbox has network access (the host needs it
+enable host control for untrusted tasks, answer "No" to a host dialog you did not expect, and read the audit
+log. The host gates protect the claude-arms path only: if Claude also has a shell tool, it can reach the desktop
+without claude-arms. The sandbox has network access (the host needs it
 to reach the agent), so a task can reach the internet from there. The sandbox flow is covered by unit tests with a
 fake backend only; a live Windows Sandbox run is pending.
 

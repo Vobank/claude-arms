@@ -7,6 +7,31 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ## [Unreleased]
 
 ### Security
+- Host control needs the human's **Yes** in a native topmost Windows dialog on first use in each server
+  process (`claude_arms/consent.py`); `ARMS_ALLOW_HOST`/`ARMS_TARGET` alone, which a cloned repo's settings can
+  set, are no longer enough. "No" or closing it refuses the host until the server restarts; no variable skips it.
+  The first action after "Yes" needs a screenshot first. SECURITY.md states the limit (a shell tool can still
+  reach the desktop).
+- Host pipeline: the human-activity check runs after the rate limiter's wait (input during the wait is no longer
+  erased); no host screenshot is returned once the fail-safe trips, also during the settle delay; the alt+f4
+  foreground check is repeated right before sending.
+- Host denylist: keys are spelled as they type (shifted letters and symbols, numpad, backspace); `shutdown/l`
+  without a space; WMI/CIM, `wmic`, `rwinsta`, `reset session`, `SlideToShutDown`, `psshutdown`, the shut-down
+  dialog CLSID; Unicode dashes/quotes, NFKC, invisible characters and `'shut'+'down'` normalised; the last 256
+  characters typed or spelled on the host are checked across calls. Still a documented heuristic.
+- `press_keys` runs the secret heuristics on what its keys spell; on the host its arguments are audited as count,
+  length and keyed fingerprint only.
+- Guest agent: failed authentications are answered at once; per-address exponential back-off with 429 (the token
+  is not checked meanwhile) instead of sleeping while holding a connection slot; at most 3 unauthenticated
+  connections per address.
+- Guest strings (error text, window titles, agent version, monitors) are capped, sanitised and labelled as
+  untrusted; the handshake refuses every address of the host itself; sandbox logs are read only as a bounded
+  tail and a log over 5 MB is reported.
+- An empty or invalid `ARMS_FAILSAFE_HOTKEY` falls back to `ctrl+alt+f12` with a warning (the hotkey can no
+  longer be turned off); host backend start-up errors are clear tool errors; the startup log reports the real host
+  state.
+- Tests never start an agent with `--allow-os-shutdown` any more and assert an agent-only `world_stop`; the guest
+  refuses `--fake` together with `--allow-os-shutdown`.
 - The real desktop is enabled only by `ARMS_ALLOW_HOST=1` together with `ARMS_TARGET=host` at startup;
   `set_target host` can no longer switch to it at runtime (it tells the model to ask the user to restart).
 - Host input is interruptible: the fail-safe and human activity are checked between input batches, a stopped
@@ -25,7 +50,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   is executable in git; the `.cmd` launcher checks for Python 3.9+.
 
 ### Changed
-- CI runs on Windows and Ubuntu; 130 tests.
+- CI runs on Windows and Ubuntu; 168 tests.
+- `ARMS_FAILSAFE_HOTKEY=` (empty) no longer disables the hotkey.
+- The launchers set `ARMS_LAUNCH_CWD` (the folder shown in the consent dialog).
 
 ## [0.1.0] - 2026-11-21
 

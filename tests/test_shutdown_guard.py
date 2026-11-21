@@ -1,9 +1,10 @@
 """The guest must never power off the real host: OS shutdown happens only inside Windows Sandbox.
 
 Regression: test_world used to start a fake guest on the host with --allow-os-shutdown, and world_stop
-asked it to shut the OS down (now it starts without the flag and asks for an agent-only stop). Before the guard this ran `shutdown /s /t 0` and powered the PC off
-(three times on 2026-11-21). The guard needs all of: a real (non-fake) backend, USERNAME and the
-process token's account both equal to WDAGUtilityAccount.
+asked it to shut the OS down (now it starts without the flag and asks for an agent-only stop).
+Before the guard this ran `shutdown /s /t 0` and powered the PC off (three times on 2026-11-21).
+The guard needs all of: a real (non-fake) backend, USERNAME and the process token's account both
+equal to WDAGUtilityAccount.
 """
 
 import logging

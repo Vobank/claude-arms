@@ -36,14 +36,15 @@ class ToolError(Exception):
 HOST_DISABLED = (
     "Host control (the user's real desktop) is disabled - this is the safe default. Use the parallel world "
     "instead (world_start). Only the user can enable host control, by setting ARMS_ALLOW_HOST=1 and "
-    "ARMS_TARGET=host in the environment that starts Claude Code and restarting it; do not ask them to unless "
-    "the task truly needs their real desktop.")
+    "ARMS_TARGET=host in the environment that starts Claude Code, restarting it and clicking Yes in the "
+    "confirmation dialog on their screen; do not ask them to unless the task truly needs their real desktop.")
 
 HOST_NEEDS_RESTART = (
     "Host control is allowed (ARMS_ALLOW_HOST=1) but was not chosen when the server started, and switching to "
     "the user's real desktop needs the user's own decision, not yours. If the task truly needs their real "
     "desktop, ask the user to restart Claude Code with ARMS_ALLOW_HOST=1 and ARMS_TARGET=host set in its "
-    "environment. Until then use the parallel world (world_start).")
+    "environment (they will also be asked to confirm in a dialog). Until then use the parallel world "
+    "(world_start).")
 
 HOST_REFUSED = (
     "The user declined host control in the confirmation dialog on their screen (or closed it), so claude-arms "

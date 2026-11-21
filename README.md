@@ -71,10 +71,16 @@ it on a private network.
 ### The real desktop (opt-in)
 
 Set **both** `ARMS_ALLOW_HOST=1` and `ARMS_TARGET=host` in the environment that starts Claude Code, then start
-(or restart) it. That is the only way to reach your real desktop: the model cannot switch to it at runtime.
-`set_target host` works only in a server started this way (Claude can then move between `world` and `host`); in
-any other server it answers that the user has to restart with those settings. On the host, fail-safe corners and
-a hotkey, yield-to-human and a denylist for lock / sign-out / shut-down keys and commands protect you (see below).
+(or restart) it. The model cannot switch to your real desktop at runtime: `set_target host` works only in a
+server started this way (Claude can then move between `world` and `host`); in any other server it answers that
+the user has to restart with those settings.
+
+Those variables only make host control *possible* - a cloned project's `.claude/settings.json` could set them
+too. The first time Claude actually uses the host, a Windows dialog (always on top, "No" as the default button)
+asks you whether Claude may control your real mouse and keyboard, and shows the project folder. Only **Yes**
+enables it, until the MCP server stops; **No** or closing the dialog keeps Claude in the parallel world for the
+rest of the session. Nothing can answer or skip the dialog for you. On the host, fail-safe corners and a hotkey,
+yield-to-human and a denylist for lock / sign-out / shut-down keys and commands protect you (see below).
 
 ## Tools
 
@@ -93,7 +99,7 @@ a hotkey, yield-to-human and a denylist for lock / sign-out / shut-down keys and
 | `world_status` | State of the world and the active target |
 | `world_start` | Start the parallel world and target it |
 | `world_stop` | Close the world (a sandbox is discarded) |
-| `set_target` | `world` or `host` (host only in a server started with `ARMS_ALLOW_HOST=1` and `ARMS_TARGET=host`) |
+| `set_target` | `world` or `host` (host only in a server started with `ARMS_ALLOW_HOST=1` and `ARMS_TARGET=host`, after you click Yes in the dialog) |
 
 Actions return a fresh screenshot by default (`ARMS_AUTO_SCREENSHOT`). Coordinates refer to the last screenshot.
 
@@ -103,7 +109,7 @@ Environment variables, read when the MCP server starts. Out-of-range numbers are
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `ARMS_ALLOW_HOST` | `0` | Allow the real desktop (needs `ARMS_TARGET=host` too) |
+| `ARMS_ALLOW_HOST` | `0` | Allow the real desktop (needs `ARMS_TARGET=host` too, and your Yes in the dialog) |
 | `ARMS_TARGET` | `world` | Initial target; `host` together with `ARMS_ALLOW_HOST=1` enables the real desktop |
 | `ARMS_MAX_SIDE` | `1280` | Screenshot long side in px (256-4096) |
 | `ARMS_AUTO_SCREENSHOT` | `1` | Attach a screenshot to every action |
@@ -112,7 +118,7 @@ Environment variables, read when the MCP server starts. Out-of-range numbers are
 | `ARMS_RATE_LIMIT` | `120` | Actions per minute (1-6000) |
 | `ARMS_RATE_BURST` | `20` | Burst size (1-1000) |
 | `ARMS_FAILSAFE_CORNER` | `1` | Any corner of any screen stops host control |
-| `ARMS_FAILSAFE_HOTKEY` | `ctrl+alt+f12` | Hotkey that stops host control (empty = off) |
+| `ARMS_FAILSAFE_HOTKEY` | `ctrl+alt+f12` | Hotkey that stops host control (cannot be turned off: an empty or invalid value falls back to `ctrl+alt+f12` with a warning) |
 | `ARMS_YIELD_TO_HUMAN` | `1` | Stop/refuse host actions when a human uses the PC |
 | `ARMS_ALLOW_SECRETS` | `0` | Allow `type_text` to type secret-looking text |
 | `ARMS_STATE_DIR` | `%LOCALAPPDATA%\claude-arms` | State folder (world files, audit log) |
@@ -129,19 +135,29 @@ Environment variables, read when the MCP server starts. Out-of-range numbers are
 ## Safety
 
 - Parallel world by default; the real desktop needs `ARMS_ALLOW_HOST=1` and `ARMS_TARGET=host` set by you
-  before the server starts. The model cannot switch to it.
+  before the server starts **and** your Yes in a native confirmation dialog on first use. The model cannot
+  switch to it. Honest limit: a model that also has a shell (Claude Code's Bash tool) can reach your desktop by
+  other means; the dialog protects the arms path from accidental or injected escalation and from settings that
+  come with a repository.
 - Rate limiting (token bucket).
 - Fail-safe: the mouse in any corner of any screen, or `ctrl+alt+f12`, stops host control until the MCP server
   restarts. It is also checked between input batches, so a long `type_text` stops mid-way; while it is tripped
-  every host call (screenshots too) is refused.
+  every host call (screenshots too, including the one after an action) is refused.
 - Yield to human: your own input refuses the next host action and stops a running one (sampled; see SECURITY.md).
-- Host denylist: `win+l`, `win+x`, `ctrl+alt+delete`, `alt+f4` on the desktop/taskbar, and typed
-  shutdown/restart/sign-out/lock commands are refused on the real desktop.
-- Secret heuristics refuse to type text that looks like a password, key, PIN or one-time code (a heuristic, not
-  a guarantee).
-- Audit log of every action; on the host typed text is stored only as length + a keyed fingerprint.
-- Guest agent: token auth with back-off, single-interface bind, DNS-rebinding and browser-origin checks, request
-  deadline and connection cap.
+  It is checked after the rate limiter's wait, so input during that wait counts too.
+- Host denylist: `win+l`, `win+x`, `ctrl+alt+delete`, `alt+f4` on the desktop/taskbar (re-checked right before
+  sending), and typed shutdown/restart/sign-out/lock commands are refused on the real desktop - also when spelled
+  key by key (shift, numpad, backspace), written with Unicode dashes/quotes or split over several calls. It is a
+  heuristic: a determined obfuscation gets past it.
+- Secret heuristics refuse to type text that looks like a password, key, PIN or one-time code, also when it is
+  spelled out with `press_keys` (a heuristic, not a guarantee).
+- Audit log of every action; on the host typed text and pressed keys are stored only as length + a keyed
+  fingerprint.
+- Guest agent: token auth with per-address back-off (immediate 401/429, no waiting while holding a connection),
+  single-interface bind, DNS-rebinding and browser-origin checks, request deadline, connection cap and a cap on
+  unauthenticated connections per address.
+- Text from the parallel world (agent errors, window titles, logs) is capped, stripped of control characters and
+  labelled as untrusted; the handshake never points the host at one of its own addresses.
 - The launchers run from the plugin folder, so code planted in your project folder is never imported.
 - The agent powers off an OS only inside Windows Sandbox (guard against the host being shut down).
 
@@ -176,9 +192,9 @@ be written, every tool result says so.
 python -m unittest discover -s tests -t .
 ```
 
-130 tests, fake backends only (nothing touches the real mouse, keyboard or power state). CI runs them on
-Windows and Ubuntu with Python 3.9 and 3.13; the tests that need Windows (Windows Sandbox preparation, the `.cmd`
-launcher) skip themselves on Ubuntu.
+168 tests, fake backends only (nothing touches the real mouse, keyboard or power state, and no real dialog is
+shown). CI runs them on Windows and Ubuntu with Python 3.9 and 3.13; the tests that need Windows (Windows Sandbox
+preparation, the `.cmd` launcher) skip themselves on Ubuntu.
 
 ## Troubleshooting
 
