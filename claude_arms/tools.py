@@ -22,8 +22,8 @@ from . import keys as K
 from .backends.base import BUTTONS, Backend, BackendError, BackendUnavailable, InputAborted
 from .config import Config, valid_hotkey
 from .geometry import GeometryError, Rect, View, full_view, zoom_view
-from .safety import (AuditLog, HostGuard, RateLimiter, SafetyError, check_host_combos, check_host_keys,
-                     check_host_text, check_target_point, has_alt_f4, secret_guard, summarize_args)
+from .safety import (AuditLog, HostGuard, HostTypingTail, RateLimiter, SafetyError, check_host_combos,
+                     check_target_point, has_alt_f4, secret_guard, spell_keys, summarize_args)
 
 log = logging.getLogger("claude_arms")
 
@@ -256,6 +256,7 @@ class Session:
         if cfg.target == "host" and not cfg.allow_host:
             self.notes.append("ARMS_TARGET=host ignored because ARMS_ALLOW_HOST is not set")
         self.views: Dict[str, View] = {}
+        self.host_tail = HostTypingTail()  # what was typed/spelled on the host lately (denylist across calls)
         self.rate = RateLimiter(cfg.rate_per_minute, cfg.rate_burst)
         self.audit = AuditLog(cfg.audit_log, os.path.join(cfg.state_dir, "audit-screenshots")
                               if cfg.audit_screenshots else None)
@@ -553,14 +554,17 @@ class Session:
             secret_guard(text, self.cfg.allow_secrets)
         except (K.KeySpecError, SafetyError) as e:
             raise self._refuse("type_text", args, e)
-        if self.target == "host":
+        host = self.target == "host"
+        if host:
             self.backend()  # fail-safe first
             try:
-                check_host_text(text)
+                self.host_tail.check_text(text)
             except SafetyError as e:
                 raise self._refuse("type_text", args, e)
 
         def do(be: Backend, abort) -> str:
+            if host:
+                self.host_tail.add_text(text)  # also when stopped part-way: stricter, never weaker
             be.type_text(text, abort=abort)
             return "Typed %d characters." % len(text)
         return self._act("type_text", args, do, keyboard=True)
@@ -571,6 +575,11 @@ class Session:
             combos = K.parse_keys(keys)  # type: ignore[arg-type]
         except K.KeySpecError as e:
             raise ToolError(str(e))
+        try:
+            secret_guard(spell_keys(combos), self.cfg.allow_secrets)  # keys pressed one by one spell text too
+        except SafetyError as e:
+            raise self._refuse("press_keys", args, e)
+        tail: Optional[str] = None
         if self.target == "host":
             be = self.backend()  # fail-safe first
             try:
@@ -578,7 +587,8 @@ class Session:
             except Exception:
                 fg = None  # unknown counts as the desktop for alt+f4
             try:
-                check_host_keys(combos, fg)
+                check_host_combos(combos, fg)
+                tail = self.host_tail.check_keys(combos)
             except SafetyError as e:
                 raise self._refuse("press_keys", args, e)
 
@@ -591,6 +601,8 @@ class Session:
                 except Exception:
                     fg_now = None
                 check_host_combos(combos, fg_now)
+            if tail is not None:
+                self.host_tail.add(tail)
             be.press_keys(combos, abort=abort)
             return "Pressed %s." % " ".join("+".join(c) for c in combos)
         return self._act("press_keys", args, do, keyboard=True)

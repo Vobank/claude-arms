@@ -291,6 +291,93 @@ class HostDenylistTest(unittest.TestCase):
                      "hello world", "git commit -m 'restart worker'"):
             S.check_host_text(text)
 
+    def refused_keys(self, spec):
+        with self.assertRaises(S.SafetyError, msg=spec):
+            self.keys(spec)
+
+    def test_shifted_letters_and_symbols_are_spelled(self):
+        for spec in ("shift+s h u t d o w n space slash s enter", "shift+l o g o f f enter",
+                     "s+shift h u t d o w n space minus r", "shift+s shift+h shift+u shift+t shift+d shift+o shift+w "
+                     "shift+n space slash l", "shift+s t o p minus shift+c o m p u t e r"):
+            self.refused_keys(spec)
+        self.assertEqual(S.spell_keys(K.parse_keys("shift+h i shift+1 shift+slash shift+semicolon shift+quote")),
+                         'Hi!?:"')
+        self.keys("shift+h e l l o space shift+w o r l d")
+
+    def test_numpad_keys_are_spelled(self):
+        for spec in ("s h u t d o w n space divide l enter", "s h u t d o w n space subtract l enter",
+                     "s h u t d o w n subtract s"):
+            self.refused_keys(spec)
+        self.assertEqual(S.spell_keys(K.parse_keys("numpad1 numpad2 multiply add decimal divide subtract numpad0")),
+                         "12*+./-0")
+
+    def test_no_whitespace_and_backspace_tricks(self):
+        for spec in ("s h u t d o w n slash l enter", "s h u t d o w n slash s", "s h u t x backspace d o w n slash l",
+                     "x s h u t d o w n slash l"):
+            self.refused_keys(spec)
+        self.assertEqual(S.spell_keys(K.parse_keys("a b backspace c")), "ac")
+        self.assertEqual(S.spell_keys(K.parse_keys("ctrl+a backspace h i")), "hi")
+        self.assertEqual(S.spell_keys(K.parse_keys("ctrl+s alt+tab win+r")), "")  # shortcuts type nothing
+
+    def test_more_power_commands(self):
+        for text in ("shutdown/l", "shutdown/s /t 0", "SHUTDOWN.EXE", "C:\\Windows\\System32\\shutdown /l",
+                     "shutdown-r", "shutdown \u2013s", "shutdown \u2014r", "Stop\u2010Computer", "Stop\u2212Computer",
+                     "\uff53\uff48\uff55\uff54\uff44\uff4f\uff57\uff4e /s", "shut\u200bdown /s",
+                     "iex ('shut'+'down /l')", "& ('Stop-'+'Computer')", '& ("Restart-" + "Computer")',
+                     "Stop-Comp\u2019uter", "\u201cStop-Computer\u201d",
+                     "(Get-WmiObject Win32_OperatingSystem).Shutdown()",
+                     "(gwmi win32_operatingsystem).Reboot()",
+                     "Get-CimInstance Win32_OperatingSystem | Invoke-CimMethod -MethodName Shutdown",
+                     "Invoke-CimMethod -ClassName Win32_OperatingSystem -MethodName Reboot",
+                     "Invoke-WmiMethod -Class Win32_OperatingSystem -Name Win32ShutdownTracker",
+                     "wmic os where primary=true call shutdown", "wmic os call reboot",
+                     "rwinsta console", "rwinsta.exe 1", "reset session 1", "tsdiscon", "SlideToShutDown",
+                     "psshutdown -k", "psshutdown64 -r", "logoff", "LockWorkStation",
+                     "explorer shell:::{3080F90D-D7AD-11D9-BD98-00080E3AE7C2}",
+                     "InitiateSystemShutdownEx"):
+            with self.assertRaises(S.SafetyError, msg=repr(text)):
+                S.check_host_text(text)
+        for text in ("The shutdown was clean.", "Shut the door", "Restart the computer later, please",
+                     "computer: stop", "WMI is a management API", "reset the session timer"):
+            S.check_host_text(text)
+
+    def test_typing_tail_catches_commands_split_over_calls(self):
+        t = S.HostTypingTail()
+        t.check_text("shut")
+        t.add_text("shut")
+        with self.assertRaises(S.SafetyError):
+            t.check_text("down /l")
+        t = S.HostTypingTail()
+        t.add(t.check_keys(K.parse_keys("shift+s t o p minus")))
+        with self.assertRaises(S.SafetyError):
+            t.check_text("Computer")
+        with self.assertRaises(S.SafetyError):
+            t.check_keys(K.parse_keys("shift+c o m p u t e r"))
+        t.add_text("x" * 1000)
+        self.assertEqual(len(t.text), S.HostTypingTail.SIZE)
+        t.check_text("Computer")  # the old prefix has scrolled out of the window
+        t = S.HostTypingTail()
+        t.add_text("ab")
+        self.assertEqual(t.check_keys(K.parse_keys("backspace backspace backspace c")), "c")
+
+
+class PressKeysSecretsTest(unittest.TestCase):
+    def test_spelled_secrets_are_recognised(self):
+        spelled = S.spell_keys(K.parse_keys("p a s s w o r d shift+semicolon space shift+h u n t e r 2 shift+1"))
+        self.assertEqual(spelled, "password: Hunter2!")
+        self.assertIsNotNone(S.looks_secret(spelled))
+
+    def test_host_audit_keeps_no_keys(self):
+        r = S.summarize_args("press_keys", {"keys": "h u n t e r 2"}, target="host")["keys"]
+        self.assertEqual(set(r), {"combos", "chars", "hmac_12"})
+        self.assertEqual(r["combos"], 7)
+        self.assertNotIn("hunter", json.dumps(r))
+        self.assertEqual(S.summarize_args("press_keys", {"keys": "ctrl+s"}, target="world")["keys"], "ctrl+s")
+        w = S.summarize_args("press_keys", {"keys": "p a s s shift+semicolon space x 9 shift+1 y z"},
+                             target="world")["keys"]
+        self.assertIn("redacted", w)
+        self.assertNotIn("x 9", json.dumps(w))
+
 
 class AuditTest(unittest.TestCase):
     def test_append_and_redact(self):

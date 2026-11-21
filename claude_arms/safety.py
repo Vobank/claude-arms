@@ -14,6 +14,7 @@ import os
 import re
 import threading
 import time
+import unicodedata
 from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from . import keys as K
@@ -179,9 +180,49 @@ _DENIED_COMBOS = [
                                            "shut down)"),
 ]
 
-# Single keys that spell text when pressed one by one (to catch "s h u t d o w n space slash s enter").
+# What key presses type (US layout), so commands and secrets spelled out key by key are checked like
+# typed text: "s h u t d o w n space slash s enter", "shift+s ...", numpad keys.
 _SPELL = {"space": " ", "slash": "/", "minus": "-", "period": ".", "comma": ",", "enter": "\n", "tab": "\t",
-          "backslash": "\\", "semicolon": ";", "equals": "="}
+          "backslash": "\\", "semicolon": ";", "equals": "=", "plus": "=", "quote": "'", "backquote": "`",
+          "bracketleft": "[", "bracketright": "]",
+          "multiply": "*", "add": "+", "subtract": "-", "decimal": ".", "divide": "/"}
+_SPELL.update({"numpad%d" % _i: str(_i) for _i in range(10)})
+_SHIFTED = {"1": "!", "2": "@", "3": "#", "4": "$", "5": "%", "6": "^", "7": "&", "8": "*", "9": "(", "0": ")",
+            "minus": "_", "equals": "+", "plus": "+", "semicolon": ":", "quote": '"', "comma": "<",
+            "period": ">", "slash": "?", "backslash": "|", "backquote": "~", "bracketleft": "{",
+            "bracketright": "}"}
+_SHIFT_KEYS = frozenset({"shift", "lshift", "rshift"})
+_OTHER_MODS = frozenset({"ctrl", "lctrl", "rctrl", "alt", "lalt", "ralt", "altgr", "win", "rwin"})
+
+
+def spell_keys(combos: Sequence[Sequence[str]], prefix: str = "") -> str:
+    """``prefix`` followed by the text that pressing ``combos`` types (US layout), for the checks.
+
+    Single keys and shift+key produce characters, backspace deletes one, shortcuts with ctrl/alt/win
+    type nothing. A heuristic: other layouts (AltGr), IMEs and dead keys are not modelled.
+    """
+    out = list(prefix)
+    for combo in combos:
+        names = list(combo)
+        if any(n in _OTHER_MODS for n in names):
+            continue
+        shift = any(n in _SHIFT_KEYS for n in names)
+        rest = [n for n in names if n not in _SHIFT_KEYS]
+        if len(rest) != 1:
+            continue
+        k = rest[0]
+        if k == "backspace":
+            if out:
+                out.pop()
+        elif len(k) == 1 and k.isalpha():
+            out.append(k.upper() if shift else k)
+        elif shift and k in _SHIFTED:
+            out.append(_SHIFTED[k])
+        elif k in _SPELL:
+            out.append(_SPELL[k])
+        elif len(k) == 1:
+            out.append(k)
+    return "".join(out)
 
 
 def has_alt_f4(combos: Sequence[Sequence[str]]) -> bool:
@@ -218,35 +259,101 @@ def check_host_combos(combos: Sequence[Sequence[str]], foreground_class: Optiona
 def check_host_keys(combos: Sequence[Sequence[str]], foreground_class: Optional[str]) -> None:
     """:func:`check_host_combos` plus the typed-command check on keys spelled out one by one."""
     check_host_combos(combos, foreground_class)
-    spelled = "".join(_SPELL.get(c[0], c[0] if len(c[0]) == 1 else "") for c in combos if len(c) == 1)
+    spelled = spell_keys(combos)
     if spelled:
         check_host_text(spelled)
 
 
 # Commands that shut down, restart, sign out, lock or disconnect Windows (and a few Unix ones for WSL).
+# Pattern based - a heuristic against accidents and simple tricks, not a sandbox: a determined
+# obfuscation (variables, encoded commands, scripts written to disk) gets past it.
 _POWER_COMMANDS = [
-    re.compile(r"(?i)\bshutdown(?:\.exe)?\s+[/-]"),
+    re.compile(r"(?i)shutdown(?:\.exe)?\s*[/-]"),        # shutdown /s, shutdown/l, shutdown -r, psshutdown -k
     re.compile(r"(?i)\bshutdown\.exe\b"),
+    re.compile(r"(?i)\bpsshutdown(?:64)?(?:\.exe)?\b"),
     re.compile(r"(?i)\b(?:stop|restart)-computer\b"),
     re.compile(r"(?i)\blogoff(?:\.exe)?\b"),
     re.compile(r"(?im)^\s*(?:sudo\s+)?(?:logout|poweroff|reboot|halt)(?:\s+-\S+)*\s*$"),
     re.compile(r"(?i)\bsystemctl\s+(?:poweroff|reboot|halt|suspend|hibernate)\b"),
     re.compile(r"(?i)\blockworkstation\b"),
     re.compile(r"(?i)\btsdiscon(?:\.exe)?\b"),
+    re.compile(r"(?i)\brwinsta(?:\.exe)?\b"),
+    re.compile(r"(?i)\breset\s+session\b"),
+    re.compile(r"(?i)\bslidetoshutdown(?:\.exe)?\b"),
     re.compile(r"(?i)\bsetsuspendstate\b"),
-    re.compile(r"(?i)\bwin32shutdown\b"),
+    re.compile(r"(?i)\bwin32shutdown(?:tracker)?\b"),
     re.compile(r"(?i)\bexitwindowsex\b"),
+    re.compile(r"(?i)\binitiatesystemshutdown(?:ex)?\b"),
+    # WMI / CIM: (Get-WmiObject Win32_OperatingSystem).Shutdown(), Invoke-CimMethod ... -MethodName Reboot,
+    # wmic os call shutdown
+    re.compile(r"(?is)\bwin32_operatingsystem\b.*\b(?:shutdown|reboot)\b"),
+    re.compile(r"(?is)\binvoke-(?:cim|wmi)method\b.*\b(?:shutdown|reboot)\b"),
+    re.compile(r"(?is)\bwmic(?:\.exe)?\b.*\b(?:shutdown|reboot)\b"),
+    # the "Shut Down Windows" dialog: explorer shell:::{3080F90D-D7AD-11D9-BD98-00080E3AE7C2}
+    re.compile(r"(?i)3080f90d-d7ad-11d9-bd98-00080e3ae7c2"),
 ]
 
+_DASHES = {ord(c): "-" for c in "\u2010\u2011\u2012\u2013\u2014\u2015\u2212\ufe58\ufe63\uff0d"}
+_QUOTES = {ord(c): "'" for c in "\u2018\u2019\u201a\u201b\u201c\u201d\u201e\u201f\u2032\u2033\u00b4"}
+_INVISIBLE = re.compile("[\u00ad\u034f\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]")
+_CONCAT = re.compile(r"['\"]\s*\+\s*['\"]")  # 'shut'+'down', "Stop-" + "Computer"
+_ESCAPES = re.compile(r"[\^`\"']")
 
-def check_host_text(text: str) -> None:
+
+def normalize_command(text: str) -> str:
+    """Text as a shell would read it, for matching: NFKC (fullwidth letters), Unicode dashes and quotes
+    (PowerShell accepts them), invisible characters removed, string concatenation joined, cmd/PowerShell
+    escapes and quotes dropped."""
+    t = unicodedata.normalize("NFKC", text)
+    t = t.translate(_DASHES).translate(_QUOTES)
+    t = _INVISIBLE.sub("", t)
+    t = _CONCAT.sub("", t)
+    return _ESCAPES.sub("", t)
+
+
+def check_host_text(text: str, earlier: bool = False) -> None:
     """Refuse typing commands that would shut down / restart / sign out of / lock the real computer."""
-    # cmd escapes (^), PowerShell escapes (`) and quotes do not change what such a command does.
-    norm = re.sub(r"[\^`\"']", "", text)
+    norm = normalize_command(text)
     for pat in _POWER_COMMANDS:
         if pat.search(norm):
-            raise SafetyError("refused on the user's real desktop: the text looks like a command that shuts down, "
-                              "restarts, signs out or locks the computer." + _ASK_USER)
+            raise SafetyError("refused on the user's real desktop: the text%s looks like a command that shuts "
+                              "down, restarts, signs out or locks the computer."
+                              % (" (together with what was typed earlier)" if earlier else "") + _ASK_USER)
+
+
+class HostTypingTail:
+    """The last :attr:`SIZE` characters typed or spelled on the host, across calls.
+
+    A command split over several ``type_text`` / ``press_keys`` calls ("shut", then "down /l") is
+    checked as a whole. Still a heuristic: clicks and focus changes are not tracked, so the tail may
+    join text from different fields (which only makes the check stricter).
+    """
+
+    SIZE = 256
+
+    def __init__(self) -> None:
+        self.text = ""
+
+    def check_text(self, text: str) -> None:
+        check_host_text(text)
+        if self.text:
+            check_host_text(self.text + text, earlier=True)
+
+    def add_text(self, text: str) -> None:
+        self.add(self.text + text)
+
+    def check_keys(self, combos: Sequence[Sequence[str]]) -> str:
+        """Check what ``combos`` type after the tail; return the new tail text (pass it to :meth:`add`)."""
+        own = spell_keys(combos)
+        if own:
+            check_host_text(own)
+        combined = spell_keys(combos, self.text)
+        if self.text and combined:
+            check_host_text(combined, earlier=True)
+        return combined
+
+    def add(self, combined: str) -> None:
+        self.text = combined[-self.SIZE:]
 
 
 # --- host guard: fail-safe + yield to the human ----------------------------------------
@@ -546,16 +653,33 @@ class AuditLog:
             return None
 
 
+def _redact_keys(keys: str, target: str):
+    """press_keys arguments in the audit log: on the host count + length + keyed fingerprint (keys pressed
+    one by one can spell a password); in the world verbatim unless what they spell looks like a secret."""
+    combos = len(keys.split())
+    if target == "host":
+        return {"combos": combos, "chars": len(keys), "hmac_12": text_fingerprint(keys)}
+    try:
+        reason = looks_secret(spell_keys(K.parse_keys(keys)))
+    except K.KeySpecError:
+        reason = None
+    if reason:
+        return {"combos": combos, "chars": len(keys), "hmac_12": text_fingerprint(keys), "redacted": reason}
+    return keys[:200] + ("..." if len(keys) > 200 else "")
+
+
 def summarize_args(tool: str, args: Dict, target: str = "world") -> Dict:
     """Arguments as they go to the audit log.
 
-    Typed text: on the host only its length and a keyed fingerprint; in the world also a short
-    preview unless it looks like a secret.
+    Typed text and pressed keys: on the host only their length and a keyed fingerprint; in the world
+    also a short preview (keys verbatim) unless it looks like a secret.
     """
     out = {}
     for k, v in args.items():
         if tool == "type_text" and k == "text" and isinstance(v, str):
             out["text"] = redact_text(v, preview=(target != "host"))
+        elif tool == "press_keys" and k == "keys" and isinstance(v, str):
+            out["keys"] = _redact_keys(v, target)
         elif isinstance(v, str) and len(v) > 200:
             out[k] = v[:200] + "..."
         else:

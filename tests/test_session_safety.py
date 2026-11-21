@@ -502,6 +502,35 @@ class DenylistTest(Base):
         with self.assertRaises(ToolError):  # typed key by key
             s.call("press_keys", {"keys": "s h u t d o w n space slash s enter", "screenshot": False})
 
+    def test_commands_split_over_several_calls_are_refused(self):
+        s = self.host_session()
+        s.call("type_text", {"text": "shut", "screenshot": False})
+        with self.assertRaises(ToolError) as cm:
+            s.call("type_text", {"text": "down /l", "screenshot": False})
+        self.assertIn("typed earlier", str(cm.exception))
+        self.assertEqual(self.host.typed, "shut")
+        s.call("press_keys", {"keys": "enter shift+s t o p minus", "screenshot": False})
+        with self.assertRaises(ToolError):
+            s.call("press_keys", {"keys": "shift+c o m p u t e r", "screenshot": False})
+        with self.assertRaises(ToolError):
+            s.call("type_text", {"text": "Computer", "screenshot": False})
+
+    def test_spelled_secrets_are_refused_everywhere(self):
+        keys = "p a s s w o r d shift+semicolon space shift+h u n t e r 2 shift+1"
+        for s in (self.session(), self.host_session()):
+            with self.assertRaises(ToolError) as cm:
+                s.call("press_keys", {"keys": keys, "screenshot": False})
+            self.assertIn("secret", str(cm.exception))
+        self.assertFalse([e for e in self.host.log + self.world.be.log if e["op"] == "keys"])
+        self.assertNotIn("u n t e r", self.raw_audit())
+
+    def test_host_press_keys_are_not_logged_verbatim(self):
+        s = self.host_session()
+        s.call("press_keys", {"keys": "h u n t e r 2", "screenshot": False})
+        self.assertNotIn("h u n t e r", self.raw_audit())
+        entry = [e for e in self.audit() if e.get("tool") == "press_keys"][-1]
+        self.assertEqual(entry["args"]["keys"]["combos"], 7)
+
     def test_world_may_do_what_it_wants(self):
         s = self.session()
         s.call("press_keys", {"keys": "win+l", "screenshot": False})
