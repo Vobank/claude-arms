@@ -1,7 +1,11 @@
 #!/bin/sh
 # Launcher for the claude-arms MCP server: picks a Python 3.9+ interpreter and runs the package
 # from the plugin folder, so nothing has to be pip-installed.
-here="$(cd "$(dirname "$0")/.." && pwd)"
+# It changes into the plugin folder first: "python -m" puts the working directory first on sys.path,
+# and Claude Code starts servers inside the user's (possibly untrusted) project, which could plant a
+# claude_arms/ package or a json.py there.
+here="$(cd "$(dirname "$0")/.." && pwd)" || exit 1
+cd "$here" || exit 1
 for py in python3 python; do
   if command -v "$py" >/dev/null 2>&1 && "$py" -c 'import sys; sys.exit(sys.version_info < (3, 9))' 2>/dev/null; then
     PYTHONPATH="$here${PYTHONPATH:+:$PYTHONPATH}" exec "$py" -m claude_arms "$@"
