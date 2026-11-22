@@ -211,6 +211,7 @@ class WorldManager:
         self._starting_since: Optional[float] = None
         self._proc = None
         self._allow_loopback = allow_loopback  # tests only: the fake guest listens on 127.0.0.1
+        self._agent_error: Optional[str] = None  # the last agent answer that was an error (see _probe)
         if self.mode == "remote":
             problem = world_url_problem(config.world_url, allow_loopback, config.world_allow_public)
             if problem:
@@ -247,11 +248,14 @@ class WorldManager:
         return RemoteBackend(hs[0], hs[1], resolver=self._resolver)
 
     def _probe(self) -> Optional[Dict]:
-        """Info from a reachable agent (sets self._backend), else None."""
-        try:
-            be = self._backend or self._connect()
-        except BackendError:
-            raise
+        """Info from a reachable agent (sets self._backend), else None.
+
+        Configuration problems (a refused ARMS_WORLD_URL, a bad token) raise BackendError. An agent that
+        answers with an error or garbage does not: it is remembered in ``self._agent_error`` and reported as a
+        state by :meth:`status`, so world_status always describes the world instead of failing.
+        """
+        be = self._backend or self._connect()
+        self._agent_error = None
         if be is None:
             return None
         try:
@@ -259,6 +263,11 @@ class WorldManager:
         except BackendUnavailable:
             if be is self._backend:
                 self._backend = None
+            return None
+        except BackendError as e:
+            if be is self._backend:
+                self._backend = None
+            self._agent_error = str(e)
             return None
         self._backend = be
         self._starting_since = None
@@ -295,6 +304,8 @@ class WorldManager:
             return self._backend
         info = self._probe()
         if info is None:
+            if self._agent_error:
+                raise BackendError("the parallel world's agent answered with an error: %s" % self._agent_error)
             if self.mode == "remote":
                 raise WorldNotRunning("the world agent at %s is not reachable. Check that the VM/PC is on and "
                                       "the guest agent is running (README: 'A VM or another PC instead')." % self.cfg.world_url)
@@ -310,6 +321,8 @@ class WorldManager:
         info = self._probe()
         if info is not None:
             return self._summary("running", info)
+        if self._agent_error:
+            return self._summary("agent-error", note="the agent answered but not correctly: %s" % self._agent_error)
         if self.mode == "remote":
             return self._summary("unreachable", note="agent at %s not reachable" % self.cfg.world_url)
         procs = self._sandbox_procs()
@@ -343,6 +356,9 @@ class WorldManager:
         if info is not None:
             return self._summary("running", info, "already running")
         if self.mode == "remote":
+            if self._agent_error:
+                raise BackendError("the world agent at %s answered with an error: %s"
+                                   % (self.cfg.world_url, self._agent_error))
             raise WorldNotRunning("the world agent at %s is not reachable; start the guest agent in the VM "
                                   "(README: 'A VM or another PC instead')" % self.cfg.world_url)
         if self._starting_since is None:

@@ -240,6 +240,8 @@ preparation, the `.cmd` launcher) skip themselves on Ubuntu.
 - **"refused on the user's real desktop"**: lock, sign-out and shut-down keys or commands; do it yourself.
 - **"switching to the user's real desktop needs the user's own decision"**: restart Claude Code with
   `ARMS_ALLOW_HOST=1` and `ARMS_TARGET=host` if you want host control.
+- **`world_status` says `agent-error`**: the agent answered, but with an error or garbage (wrong token, a
+  different service on that address, a broken agent); the note says what it answered.
 - **World does not start**: read `boot.log` and `guest.log` in `<state dir>\world\exchange`;
   the Microsoft Store Python cannot be shared with the sandbox.
 - **Refused to type text**: it looked like a secret; type it yourself, or set `ARMS_ALLOW_SECRETS=1`.

@@ -115,7 +115,7 @@ class RemoteBackend(Backend):
         mons = self.info().get("monitors") or []
         try:
             return [Monitor.from_dict(m) for m in mons]
-        except (KeyError, TypeError, ValueError):
+        except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
             raise BackendError("the world agent reported malformed monitor data")
 
     def capture(self, src: Rect, width: int, height: int, cursor: bool = True) -> Capture:
@@ -131,8 +131,13 @@ class RemoteBackend(Backend):
         return Capture(data, w, h, bool(r.get("blank")))
 
     def cursor_pos(self) -> Tuple[int, int]:
-        c = self.info().get("cursor") or [0, 0]
-        return int(c[0]), int(c[1])
+        c = self.info().get("cursor")
+        if c is None:
+            return 0, 0
+        if not (isinstance(c, list) and len(c) == 2
+                and all(isinstance(v, int) and not isinstance(v, bool) and abs(v) < 1 << 31 for v in c)):
+            raise BackendError("the world agent reported a malformed cursor position")
+        return c[0], c[1]
 
     def move(self, x: int, y: int) -> None:
         self.call("POST", "/v1/move", {"x": x, "y": y})
@@ -157,11 +162,21 @@ class RemoteBackend(Backend):
         self.call("POST", "/v1/type", {"text": text}, timeout=max(self.timeout, 30.0 + len(text) / 50.0))
 
     def list_windows(self) -> List[Dict]:
-        return list(self.call("GET", "/v1/windows").get("windows") or [])
+        wins = self.call("GET", "/v1/windows").get("windows")
+        if wins is None:
+            return []
+        if not isinstance(wins, list):
+            raise BackendError("the world agent sent a malformed window list")
+        return [w for w in wins if isinstance(w, dict)]  # entries are re-validated by the caller
 
     def focus_window(self, title: Optional[str] = None, process: Optional[str] = None) -> Dict:
         body = {k: v for k, v in (("title", title), ("process", process)) if v}
-        return dict(self.call("POST", "/v1/focus", body).get("window") or {})
+        w = self.call("POST", "/v1/focus", body).get("window")
+        if w is None:
+            return {}
+        if not isinstance(w, dict):
+            raise BackendError("the world agent sent a malformed window")
+        return dict(w)
 
     def shutdown(self, os_shutdown: bool) -> Dict:
         return self.call("POST", "/v1/shutdown", {"os": os_shutdown}, timeout=10.0)

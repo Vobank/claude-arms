@@ -251,6 +251,8 @@ Windows (подготовка Windows Sandbox, лаунчер `.cmd`), на Ubun
 - **«refused on the user's real desktop»**: клавиши или команды блокировки, выхода и выключения; сделайте это сами.
 - **«switching to the user's real desktop needs the user's own decision»**: перезапустите Claude Code с
   `ARMS_ALLOW_HOST=1` и `ARMS_TARGET=host`, если хотите управление хостом.
+- **`world_status` показывает `agent-error`**: агент ответил, но ошибкой или мусором (неверный токен, другая
+  служба по этому адресу, сломанный агент); что именно он ответил, сказано в примечании.
 - **Мир не запускается**: смотрите `boot.log` и `guest.log` в `<папка состояния>\world\exchange`; Python из
   Microsoft Store нельзя подключить к песочнице.
 - **Отказ вводить текст**: он похож на секрет; введите его сами или задайте `ARMS_ALLOW_SECRETS=1`.

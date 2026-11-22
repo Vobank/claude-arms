@@ -206,7 +206,9 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
 - **Untrusted text from the world** (`claude_arms/sanitize.py`): the guest agent's error messages, window
   titles and process names (`list_windows`, `focus_window`; on the host too, since titles come from web pages),
   the agent version and monitor list in `world_status` are capped and stripped of control and bidi characters;
-  errors and titles are labelled as untrusted data, malformed entries are dropped. The `boot.log`/`guest.log`
+  errors and titles are labelled as untrusted data, malformed entries are dropped. Values of the wrong type
+  (`windows`, `window`, `cursor`, monitors) are refused with a clear error rather than crashing a tool call, and
+  an agent that answers with an error is reported by `world_status` as state `agent-error`. The `boot.log`/`guest.log`
   tails are read as a bounded tail (never the whole file), capped at 400 characters, labelled, and a log larger
   than 5 MB is reported as possibly flooded.
 

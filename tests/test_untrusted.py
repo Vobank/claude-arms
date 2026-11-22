@@ -61,6 +61,94 @@ class RemoteErrorTest(unittest.TestCase):
         self.assertIn("untrusted", msg)
 
 
+class MalformedGuestTest(unittest.TestCase):
+    """A (possibly compromised) guest that answers 200 with values of the wrong type gets a clear error, never a
+    TypeError that ends as "internal error"."""
+
+    def answer(self, payload, fn, status=200):
+        be = R.RemoteBackend("http://172.20.0.2:47801", TOK)
+        conn = mock.MagicMock()
+        conn.getresponse.return_value = FakeResponse(status, payload)
+        with mock.patch.object(R.http.client, "HTTPConnection", return_value=conn):
+            return fn(be)
+
+    def test_wrong_types_are_backend_errors(self):
+        cases = [({"windows": 5}, lambda b: b.list_windows()), ({"windows": "abc"}, lambda b: b.list_windows()),
+                 ({"windows": {"a": 1}}, lambda b: b.list_windows()),
+                 ({"window": "notepad"}, lambda b: b.focus_window("x")),
+                 ({"window": [["a", 1]]}, lambda b: b.focus_window("x")),
+                 ({"cursor": 5}, lambda b: b.cursor_pos()), ({"cursor": ["a", "b"]}, lambda b: b.cursor_pos()),
+                 ({"cursor": [1]}, lambda b: b.cursor_pos()), ({"cursor": [True, 2]}, lambda b: b.cursor_pos()),
+                 ({"cursor": [10 ** 30, 1]}, lambda b: b.cursor_pos()),
+                 ({"monitors": ["x"]}, lambda b: b.monitors()), ({"monitors": [{"index": None}]}, lambda b: b.monitors())]
+        for payload, fn in cases:
+            with self.assertRaises(BackendError, msg=payload) as cm:
+                self.answer(payload, fn)
+            self.assertIn("malformed", str(cm.exception), payload)
+
+    def test_well_formed_values_still_work(self):
+        self.assertEqual(self.answer({"cursor": [3, 4]}, lambda b: b.cursor_pos()), (3, 4))
+        self.assertEqual(self.answer({}, lambda b: b.cursor_pos()), (0, 0))
+        self.assertEqual(self.answer({"windows": [{"title": "a"}, 7, "x"]}, lambda b: b.list_windows()),
+                         [{"title": "a"}])
+        self.assertEqual(self.answer({"window": {"title": "a"}}, lambda b: b.focus_window("a")), {"title": "a"})
+        self.assertEqual(self.answer({}, lambda b: b.focus_window("a")), {})
+
+    def test_session_reports_them_as_tool_errors(self):
+        from claude_arms.tools import ToolError
+        be = R.RemoteBackend("http://172.20.0.2:47801", TOK)
+        conn = mock.MagicMock()
+        conn.getresponse.return_value = FakeResponse(200, {"windows": 5, "window": "x"})
+        with tempfile.TemporaryDirectory() as d:
+            s = Session(Config.from_env({"ARMS_STATE_DIR": d}), world=FakeWorld(be), sleep=lambda t: None)
+            try:
+                with mock.patch.object(R.http.client, "HTTPConnection", return_value=conn):
+                    for tool, args in (("list_windows", {}), ("focus_window", {"title": "x", "screenshot": False})):
+                        with self.assertRaises(ToolError, msg=tool) as cm:
+                            s.call(tool, args)
+                        self.assertIn("malformed", str(cm.exception))
+            finally:
+                s.close()
+
+
+class AgentErrorStatusTest(unittest.TestCase):
+    """world_status describes an agent that answers with an error instead of failing itself."""
+
+    def manager(self, status, payload, d):
+        cfg = Config.from_env({"ARMS_STATE_DIR": d, "ARMS_WORLD_URL": "http://172.20.0.2:47801",
+                               "ARMS_WORLD_TOKEN": TOK})
+        wm = M.WorldManager(cfg)
+        conn = mock.MagicMock()
+        conn.getresponse.return_value = FakeResponse(status, payload)
+        return wm, mock.patch.object(R.http.client, "HTTPConnection", return_value=conn)
+
+    def test_status_reports_agent_errors(self):
+        with tempfile.TemporaryDirectory() as d:
+            for status, payload in ((500, {"error": EVIL}), (404, {}), (200, ["not", "an", "object"])):
+                wm, patch = self.manager(status, payload, d)
+                with patch, mock.patch.object(M, "host_addresses", return_value=frozenset()):
+                    st = wm.status()
+                    self.assertEqual(st["state"], "agent-error", (status, payload))
+                    self.assertLess(len(st["note"]), 600)
+                    self.assertTrue(no_control(st["note"]))
+                    with self.assertRaises(BackendError):
+                        wm.backend()
+                    with self.assertRaises(BackendError):
+                        wm.start()
+
+    def test_world_status_tool_does_not_fail(self):
+        with tempfile.TemporaryDirectory() as d:
+            wm, patch = self.manager(500, {"error": "boom"}, d)
+            s = Session(wm.cfg, world=wm, sleep=lambda t: None)
+            try:
+                with patch, mock.patch.object(M, "host_addresses", return_value=frozenset()):
+                    out = json.loads(s.call("world_status", {})[0]["text"])
+            finally:
+                s.close()
+            self.assertEqual(out["state"], "agent-error")
+            self.assertIn("boom", out["note"])
+
+
 class FakeWorld:
     def __init__(self, be):
         self.be = be
