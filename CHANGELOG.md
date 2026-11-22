@@ -92,13 +92,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ### Fixed
 - A token file written by PowerShell 5.1 (UTF-16 with BOM) no longer crashes the server at startup, and a
   UTF-8 BOM no longer ends up in the token ("internal error"); undecodable files are refused with a message.
+- `test_guest_http` no longer prints `BrokenPipeError` tracebacks on Windows: the guest logs dropped
+  connections quietly (other request errors go to its log with the traceback). Unused test helpers removed.
 - `world_status` reports an agent that answers with an HTTP error or garbage as state `agent-error` instead of
   failing; `world_start` and actions get a clear error.
 - Malformed values from the guest (`windows`, `window`, `cursor`, monitors of the wrong type) give a clear
   "malformed" error instead of a `TypeError` reported as "internal error".
 
 ### Changed
-- CI runs on Windows and Ubuntu; 206 tests.
+- CI runs on Windows and Ubuntu; 241 tests.
 - `ARMS_FAILSAFE_HOTKEY=` (empty) no longer disables the hotkey.
 - The launchers set `ARMS_LAUNCH_CWD` (the folder shown in the consent dialog).
 

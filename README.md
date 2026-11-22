@@ -30,7 +30,9 @@ git clone https://github.com/Vobank/claude-arms
 claude mcp add arms -- <path>/claude-arms/bin/claude-arms
 ```
 
-Requires Python 3.9+ on PATH (`python3` or `python`). Nothing to pip-install.
+Requires Python 3.9+. On Windows the launcher (`bin/claude-arms.cmd`) uses the Python launcher `py -3` if it
+is installed and finds 3.9+, otherwise `python` from PATH; elsewhere `bin/claude-arms` tries `python3`, then
+`python`. Nothing to pip-install.
 
 ## Parallel world setup
 
@@ -226,14 +228,15 @@ value is reported in `world_status` and the default is used instead.
 python -m unittest discover -s tests -t .
 ```
 
-206 tests, fake backends only (nothing touches the real mouse, keyboard or power state, and no real dialog is
+241 tests, fake backends only (nothing touches the real mouse, keyboard or power state, and no real dialog is
 shown). CI runs them on Windows and Ubuntu with Python 3.9 and 3.13; the tests that need Windows (Windows Sandbox
 preparation, the `.cmd` launcher) skip themselves on Ubuntu.
 
 ## Troubleshooting
 
 - **"Windows Sandbox is not enabled"**: do the one-time setup above (admin + reboot). Home edition: use a VM.
-- **Server not Connected**: `claude mcp list`; check that `python` or `python3` is 3.9+ on PATH.
+- **Server not Connected**: `claude mcp list`; check that `py -3 --version` (Windows) or `python3` / `python`
+  is 3.9+.
 - **"FAIL-SAFE TRIPPED"**: you or the corner/hotkey stopped host control; reconnect the server with `/mcp`.
 - **"a human is using this PC"**: the action was skipped because you touched the mouse/keyboard; take a screenshot
   and retry, or use the world.

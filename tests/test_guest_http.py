@@ -285,6 +285,28 @@ class GuestBackoffTest(unittest.TestCase):
             time.sleep(0.05)
 
 
+class GuestErrorLoggingTest(unittest.TestCase):
+    def test_dropped_connections_are_logged_quietly(self):
+        server = G.make_server(FakeBackend(), secrets.token_urlsafe(32), "127.0.0.1", 0)
+        self.addCleanup(server.server_close)
+        guest_log = logging.getLogger("claude_arms.guest")
+        self.addCleanup(guest_log.setLevel, guest_log.level)
+        guest_log.setLevel(logging.INFO)  # other tests here silence it
+        with mock.patch("sys.stderr") as err, self.assertLogs("claude_arms", "INFO") as logs:
+            try:
+                raise BrokenPipeError(10058, "socket shut down")
+            except BrokenPipeError:
+                server.handle_error(None, ("127.0.0.1", 5))
+            try:
+                raise ValueError("a real bug")
+            except ValueError:
+                server.handle_error(None, ("127.0.0.1", 5))
+        err.write.assert_not_called()  # no traceback noise on stderr
+        out = "\n".join(logs.output)
+        self.assertIn("ended early (BrokenPipeError)", out)
+        self.assertIn("ValueError: a real bug", out)  # other errors keep their traceback, in the log
+
+
 class GuestTokenTest(unittest.TestCase):
     def test_existing_token_file_is_reused(self):
         from claude_arms.guest import __main__ as M

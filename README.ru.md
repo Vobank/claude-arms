@@ -30,7 +30,9 @@ git clone https://github.com/Vobank/claude-arms
 claude mcp add arms -- <путь>/claude-arms/bin/claude-arms
 ```
 
-Нужен Python 3.9+ в PATH (`python3` или `python`). Ничего устанавливать через pip не нужно.
+Нужен Python 3.9+. В Windows лаунчер (`bin/claude-arms.cmd`) берёт Python Launcher `py -3`, если он установлен
+и находит 3.9+, иначе `python` из PATH; в других системах `bin/claude-arms` пробует `python3`, затем `python`.
+Ничего устанавливать через pip не нужно.
 
 ## Настройка параллельного мира
 
@@ -237,7 +239,7 @@ SECURITY.md). На хосте вас защищают аварийные угл�
 python -m unittest discover -s tests -t .
 ```
 
-206 тестов, только фейковые бэкенды (ничто не трогает настоящие мышь, клавиатуру и питание, настоящие окна
+241 тест, только фейковые бэкенды (ничто не трогает настоящие мышь, клавиатуру и питание, настоящие окна
 подтверждения не показываются). CI запускает их на Windows и Ubuntu с Python 3.9 и 3.13; тесты, которым нужна
 Windows (подготовка Windows Sandbox, лаунчер `.cmd`), на Ubuntu пропускаются.
 
@@ -245,7 +247,8 @@ Windows (подготовка Windows Sandbox, лаунчер `.cmd`), на Ubun
 
 - **«Windows Sandbox is not enabled»**: выполните разовую настройку выше (администратор + перезагрузка). Home:
   используйте VM.
-- **Сервер не Connected**: `claude mcp list`; проверьте, что `python` или `python3` версии 3.9+ есть в PATH.
+- **Сервер не Connected**: `claude mcp list`; проверьте, что `py -3 --version` (Windows) или `python3` / `python`
+  показывает 3.9+.
 - **«FAIL-SAFE TRIPPED»**: вы или угол/горячая клавиша остановили управление хостом; переподключите сервер через `/mcp`.
 - **«a human is using this PC»**: действие пропущено, потому что вы трогали мышь/клавиатуру; сделайте скриншот и
   повторите либо используйте мир.

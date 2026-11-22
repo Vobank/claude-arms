@@ -1,4 +1,4 @@
-"""Shared test helpers: raw HTTP, guest subprocesses, an MCP client over stdio."""
+"""Shared test helpers: raw HTTP and guest subprocesses."""
 
 import json
 import os
@@ -102,70 +102,3 @@ def stop(proc):
     if proc and proc.poll() is None:
         proc.kill()
         proc.wait(10)
-
-
-class MCPClient:
-    """Drive ``python -m claude_arms`` over stdio like Claude Code does."""
-
-    def __init__(self, env_extra=None):
-        self.proc = subprocess.Popen([sys.executable, "-m", "claude_arms"], cwd=ROOT,
-                                     env=env_for_tests(env_extra), stdin=subprocess.PIPE,
-                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        self.next_id = 1
-
-    def send(self, obj):
-        self.proc.stdin.write(json.dumps(obj).encode("utf-8") + b"\n")
-        self.proc.stdin.flush()
-
-    def send_raw(self, data):
-        self.proc.stdin.write(data)
-        self.proc.stdin.flush()
-
-    def recv(self):
-        line = self.proc.stdout.readline()
-        if not line:
-            raise RuntimeError("server closed stdout; stderr: %s" % self.proc.stderr.read().decode("utf-8", "replace"))
-        return json.loads(line.decode("utf-8"))
-
-    def request(self, method, params=None):
-        msg = {"jsonrpc": "2.0", "id": self.next_id, "method": method}
-        if params is not None:
-            msg["params"] = params
-        self.next_id += 1
-        self.send(msg)
-        resp = self.recv()
-        assert resp.get("id") == msg["id"], resp
-        return resp
-
-    def initialize(self):
-        r = self.request("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
-                                        "clientInfo": {"name": "tests", "version": "0"}})
-        self.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
-        return r
-
-    def call(self, name, args=None):
-        r = self.request("tools/call", {"name": name, "arguments": args or {}})
-        if "error" in r:
-            raise AssertionError("protocol error: %s" % r["error"])
-        return r["result"]
-
-    def close(self):
-        try:
-            self.proc.stdin.close()
-            self.proc.wait(10)
-        except Exception:
-            self.proc.kill()
-        for s in (self.proc.stdout, self.proc.stderr):
-            try:
-                s.close()
-            except Exception:
-                pass
-
-
-def text_of(result):
-    return "\n".join(c["text"] for c in result["content"] if c["type"] == "text")
-
-
-def images_of(result):
-    import base64
-    return [base64.b64decode(c["data"]) for c in result["content"] if c["type"] == "image"]

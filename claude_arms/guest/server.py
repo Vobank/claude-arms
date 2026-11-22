@@ -452,6 +452,15 @@ class GuestHTTPServer(ThreadingHTTPServer):
         if port == 80:
             guest.allowed_hosts.add(hp.lower())
 
+    def handle_error(self, request, client_address) -> None:
+        """A client that went away (or was cut off by the request deadline) is routine, not a traceback on
+        stderr; anything else goes to the log with its traceback."""
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (ConnectionError, socket.timeout, TimeoutError)):
+            log.info("connection from %s ended early (%s)", client_address[0], type(exc).__name__)
+            return
+        log.error("error handling a request from %s:\n%s", client_address[0], traceback.format_exc())
+
     def process_request(self, request, client_address) -> None:
         ip = client_address[0]
         with self._unauth_lock:
