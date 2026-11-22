@@ -361,7 +361,9 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
     process); an
     elevated shell does not receive claude-arms' input anyway (UIPI); **a click on an app's own restart or
     shut-down button** (Windows Update "Restart now", installers, vendor tray menus) is not intercepted - the
-    guards cover power keys and typed power commands, not a button inside a window - and can reboot the host.
+    guards cover power keys and typed power commands, not a button inside a window - and can reboot the host;
+    on Windows 10 1809 and older the Start menu runs in `ShellExperienceHost.exe`, which is not listed (listing it
+    would also block the tray flyouts), so Start's power button is not off-limits there.
 - **Host denylist - a second, heuristic layer** (`safety.check_host_combos`, `safety.check_host_text`,
   `safety.HostTypingTail`; host only, the sandbox may do anything): `win+l`, `win+x`, `ctrl+alt+delete`, and
   `alt+f4` while the desktop/taskbar
@@ -414,7 +416,7 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
   modelled. **False positives that remain** (rare, and only on the host): a form field ending in the start of a
   command name (`Stop`, `Log`, `shut`) followed by a tab; a deletion at an unknown place after prose such as
   "log off" (it may have removed the space; typing `logoff` is refused as well); text inserted at an unknown place
-  after a word that begins with a command name (`tsconfig` could become `tscon fig`); `reset session` in prose.
+  after a word that begins with a command name (`tsconfig` could become `tscon fig`); `reset session` in prose; bare command names in technical prose (`logoff`, `tsdiscon`, `poweroff`, "the Stop-Computer cmdlet stops computers").
   Parentheses or brackets between the name and
   the switch (`& ("shutdown") -s`), `SHExitWindowsEx`, cmd's empty substrings (`shut%windir:~0,0%down`) and
   command lookups whose wildcard matches a power command (`&(gcm Stop-Comp*)`, `& (Get-Command *-Computer)`,

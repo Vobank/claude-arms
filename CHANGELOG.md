@@ -290,7 +290,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   "malformed" error instead of a `TypeError` reported as "internal error".
 
 ### Changed
-- CI runs on Windows and Ubuntu; 241 tests.
+- CI runs on Windows and Ubuntu.
 - `ARMS_FAILSAFE_HOTKEY=` (empty) no longer disables the hotkey.
 - The launchers set `ARMS_LAUNCH_CWD` (the folder shown in the consent dialog).
 
