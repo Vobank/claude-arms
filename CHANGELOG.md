@@ -7,6 +7,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ## [Unreleased]
 
 ### Security
+- Host guard fixed after review #11:
+  - **Hidden extensions**: with `HideFileExt=1` (Windows' default; `.lnk` `.url` `.pif` `.website` always) a Save
+    dialog's name box shows `run` for `run.bat`, so every name-box check was blind - selecting or double-clicking
+    `run.bat` in Save As overwrote it. `window_info` now also reports a Save dialog's folder (the address bar's
+    breadcrumb `ToolbarWindow32` 1001, "Address: <path>" with localised prefixes, else its edit box; only an
+    existing local folder), `HideFileExt` and the files `<name>.*` there (one `FindFirstFileExW` query, at most 64
+    names, no network folders); a file `<name>.<ext>` with a script / program extension (fixed list, `PATHEXT`,
+    handler-flagged) makes the box count as showing that file's name. A bare name whose folder cannot be read
+    fails closed (only esc and keys that edit the name; the message says to type the full name with its
+    extension).
+  - **Consent window hint**: when extensions are hidden it says that showing them makes the file-name guard more
+    reliable.
+  - Docs: the double-click re-check covers only Save-dialog name boxes and rename boxes (double-clicking an
+    existing `run.bat` in File Explorer stays a residual risk); a first click not yet processed by the dialog's
+    thread is a residual case too.
 - Host guards fixed after review #10:
   - **Double-clicks are checked between their clicks**: a double-click on `run.bat` in a Save As file list
     selects it (the name box then shows `run.bat`) and presses Save over it - the check ran only before the first

@@ -62,8 +62,9 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
   `ARMS_ALLOW_HOST_SHELL=1` (marked DANGEROUS), `ARMS_FAILSAFE_CORNER=0`, a non-default `ARMS_FAILSAFE_HOTKEY`, `ARMS_YIELD_TO_HUMAN=0`, `ARMS_ALLOW_SECRETS=1`,
   a rate limit or burst above 120/20, `ARMS_CONSENT_IDLE_MINUTES` above 30,
   `ARMS_AUDIT_SCREENSHOTS=1` (with the folder the host screenshots are saved to, `<state dir>\audit-screenshots`),
-  `ARMS_AUTO_SCREENSHOT=0` - since a repository's settings can set those too; the
-  window grows with the text. `set_target host` tells the model the same. It is a custom Win32 window (`claude_arms/_consent_win32.py`; the rules are in
+  `ARMS_AUTO_SCREENSHOT=0` - since a repository's settings can set those too; when Windows hides file name
+  extensions (`HideFileExt=1`, or unreadable; `consent.hidden_extensions`, read-only) a hint that showing them makes
+  the file-name guard more reliable; the window grows with the text. `set_target host` tells the model the same. It is a custom Win32 window (`claude_arms/_consent_win32.py`; the rules are in
   `consent.ConsentState` and unit-tested) rather than `MessageBoxW`, whose "Yes" has the accelerator Y: no label
   has an accelerator and the text is `SS_NOPREFIX`; every keyboard message is dropped (the keyboard can never
   allow; Esc denies); **Allow** is disabled until the window has been active for 1.5 s and is disabled again when
@@ -156,8 +157,12 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
     address bar's `ToolbarWindow32`, which also has id 1001, nor an `Edit` under `Address Band Root` - and the
     `ComboBoxEx32` 1148 in Open and old-style dialogs, 1152 in the pre-Explorer one; for a dialog without a name
     box that is owned by another dialog - `GetWindow(GW_OWNER)`, the "Confirm Save As ... Replace?" prompt - the
-    owning dialog's controls and name box as `owner`), and for rundll32 and
-    Python their command line (`NtQueryInformationProcess`, `ProcessCommandLineInformation`). All of these are
+    owning dialog's controls and name box as `owner`; for a Save dialog with a readable name box also the folder
+    it shows - the text of the address bar's breadcrumb, `ToolbarWindow32` 1001 under `Address Band Root`,
+    "Address: <path>" with the localised prefix cut at the first ": ", else the address bar's edit box; only an
+    existing folder on a local drive counts - `HideFileExt` from `HKCU\...\Explorer\Advanced`, and the names of the
+    files `<name>.*` in that folder: one `FindFirstFileExW` query, at most 64 names, network folders not looked
+    into), and for rundll32 and Python their command line (`NtQueryInformationProcess`, `ProcessCommandLineInformation`). All of these are
     read-only queries. A window whose program cannot be identified (no foreground window, a secure desktop, a
     protected process) is refused too.
   - **What counts as a shell or launcher** (a list of known programs - it can never be complete): the processes
@@ -268,7 +273,19 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
     (the "Confirm Save As - run.bat already exists. Do you want to replace it?" task dialog, or the old-style
     message box) counts as showing that Save dialog's name box: while it shows a script name or cannot be read or
     found, only esc (= No) is allowed there - no clicks (not even on No), no Enter, no letters (`y` presses Yes),
-    no text.
+    no text. **Hidden extensions**: with `HideFileExt=1` (Windows' default - and always for `.lnk`, `.url`,
+    `.pif`, `.website`) selecting `run.bat` in a Save As list puts only `run` into the name box, and Save
+    overwrites `run.bat`, so the box text alone is not enough. For a Save dialog the backend also reports its folder
+    and the files `<name>.*` there (see the queries above; quotes, trailing dots / spaces dropped, a path in the box
+    followed): if one of them is `<name>.<ext>` with a script / program extension - the fixed list, `PATHEXT` or
+    one flagged by its handler - the box counts as showing that file's name (`safety.disk_name`; also for a second
+    hidden extension: `notes.txt` standing for `notes.txt.vbs`), with a message that names the file and suggests
+    typing the full name with its extension. If the folder cannot be read (an old-style dialog that shows only a
+    folder name, a library, "This PC", a network folder, or the listing fails or holds more than 64 names) and the
+    box shows a bare name (no extension), it fails closed whatever `HideFileExt` says (shortcuts' extensions are
+    always hidden): only esc and keys that edit the name, no Save / Enter / clicks / double-clicks, until a full
+    name with an extension is typed. The consent window adds a hint when extensions are hidden: showing them makes
+    this check more reliable.
   - **Launchers and switching.** `win+r` is refused; keys that bring up another window (any `win` combo,
     `alt+tab`, `alt+esc`, `ctrl+esc`, `ctrl+shift+esc`) must be the last key of a `press_keys` call, and after
     them the next keyboard call needs a fresh screenshot (`HostGuard.keys_look_required`; the automatic follow-up
@@ -302,8 +319,12 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
     can land in it before the foreground check between combos sees it (programs take far longer to appear than
     the 50 ms between combos, so this is unlikely), and the same holds for a file name box that is filled in
     later than the check before the next combo (autocomplete gets 50 ms before an Enter in a typed text) or later
-    than about 30 ms after the first click of a double-click; a replace prompt is recognised only through its owner
-    (`GW_OWNER`) - one a program shows without the Save dialog as its owner is not; an
+    than about 30 ms after the first click of a double-click, or while the dialog's thread has not yet processed
+    the first click; a replace prompt is recognised only through its owner
+    (`GW_OWNER`) - one a program shows without the Save dialog as its owner is not; with extensions hidden, a name
+    box showing a name with a (harmless) extension in a Save dialog whose folder cannot be read is taken as typed -
+    it may stand for a file with a second, hidden script extension (`notes.txt` for `notes.txt.vbs`), and a script
+    created in the dialog's folder between the folder listing and the click is not seen; an
     elevated shell does not receive claude-arms' input anyway (UIPI).
 - **Host denylist - a second, heuristic layer** (`safety.check_host_combos`, `safety.check_host_text`,
   `safety.HostTypingTail`; host only, the sandbox may do anything): `win+l`, `win+x`, `ctrl+alt+delete`, and

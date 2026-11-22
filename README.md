@@ -217,9 +217,16 @@ Environment variables, read when the MCP server starts. Out-of-range numbers are
     (checked again before every key / text chunk) - takes only keys that edit it (or esc); while Explorer's rename
     box shows one, clicks anywhere, scrolling, `focus_window` and `alt+tab` / `win+d` are refused too (losing the
     focus would commit the rename). A **double-click** in a Save dialog or File Explorer sends its first click,
-    reads the name box again about 30 ms later and holds the second click back if it now shows a script name or
-    cannot be read (a double-click on `run.bat` in a Save As list would select it and save over it); in the
-    **"Replace?" prompt** of a Save dialog whose name box shows one only esc (= No) is allowed.
+    about 30 ms later re-reads a Save dialog's name box and a rename box (only those) and holds the second click
+    back if one now shows a script name or cannot be read (a double-click on `run.bat` in a Save As list would
+    select it and save over it); a double-click that starts an existing `run.bat` in File Explorer's file list is
+    not caught (a residual risk, see SECURITY.md). In the **"Replace?" prompt** of a Save dialog whose name box
+    shows one only esc (= No) is allowed. **Hidden extensions**: with Windows' default of hiding file name
+    extensions (and always for shortcuts) the name box shows `run` for `run.bat`, so the guard reads the dialog's
+    folder from its address bar and looks for `run.*` there - a script / program file of that name counts as the
+    name in the box; if the folder cannot be read, a bare name (no extension) takes no Save / Enter / clicks until
+    a full name with an extension is typed. Showing file name extensions in File Explorer makes this more reliable
+    (the consent window says so when they are hidden).
   - **Launchers and switching**: `win+r` is refused; keys that bring up another window (`win...`, `alt+tab`,
     `ctrl+esc`, `ctrl+shift+esc` - opening Task Manager is fine) must be the last key of a call, and the next
     keyboard call needs a fresh screenshot first (Start takes keystrokes as soon as it opens) - also after a click
