@@ -913,6 +913,66 @@ class HostShellRuleTest(Base):
                              "children": ["Button", "Edit"], "focus": ["Edit", "#32770"]}
         s.call("press_keys", {"keys": "alt+d", "screenshot": False})
 
+    def test_no_script_file_names_in_file_dialogs_or_explorer(self):
+        """Write it, then launch it: Notepad's Save As x.bat, renaming to x.ps1, type-ahead 'run.bat' + enter."""
+        s = self.host_session(ARMS_RATE_LIMIT="6000", ARMS_RATE_BURST="1000")
+        for info in (SAVE_AS, dict(SAVE_AS, process="WINWORD.EXE"), EXPLORER_FILES):
+            for name in ("run.bat", "x.CMD", "a.ps1", "m.psm1", "v.vbs", "v.vbe", "j.js", "j.jse", "w.wsf", "w.wsh",
+                         "h.hta", "s.lnk", "r.reg", "s.scr", "c.msc", "example.com", "p.exe", "p.pif", "c.cpl",
+                         "i.msi", "app.appref-ms", "x.bat. ", '"a.txt" "b.vbs"', "x.bat::$DATA", "x.bat\n"):
+                self.host.fg_info = info
+                self.refused(s, "type_text", {"text": name}, "file name ending in")
+            # spelled out, and split over calls
+            self.refused(s, "press_keys", {"keys": "r u n period b a t"}, "file name ending in")
+            s.call("type_text", {"text": "go.ba", "screenshot": False})
+            self.refused(s, "type_text", {"text": "t"}, "ending in .bat")
+            self.refused(s, "press_keys", {"keys": "t"}, "ending in .bat")
+            self.refused(s, "press_keys", {"keys": "end t"}, "ending in .bat")  # a caret move in between
+            s.call("type_text", {"text": "x.txt", "screenshot": False})
+        self.assertEqual([e["text"] for e in self.sent() if e["op"] == "type"], ["go.ba", "x.txt"] * 3)
+        # ordinary names, and the same text typed into an editor, are fine
+        self.host.fg_info = SAVE_AS
+        for name in ("notes.txt", "x.bat.txt", "batch file", "my.js.map", "report.docx", "exe"):
+            s.call("type_text", {"text": name, "screenshot": False})
+        self.host.fg_info = NOTEPAD
+        s.call("type_text", {"text": "Run setup.exe, then build.bat.", "screenshot": False})
+
+    def test_a_file_name_box_showing_a_script_name_takes_no_enter_or_clicks(self):
+        """The name may get there without typing (ctrl+v, autocomplete): the box itself is read."""
+        s = self.host_session(ARMS_RATE_LIMIT="6000", ARMS_RATE_BURST="1000")  # many calls, no rate-limit waits
+        for info in (dict(SAVE_AS, filename="evil.bat", focus_text="evil.bat"),
+                     dict(SAVE_AS, filename="evil.ps1", focus=["Button", "#32770"], focus_text=None),
+                     dict(EXPLORER_FILES, focus=["Edit", "DirectUIHWND", "SHELLDLL_DefView", "CabinetWClass"],
+                          focus_text="notes.vbs")):
+            self.host.fg_info = info
+            self.host.point_info = lambda x, y, i=info: i
+            for keys in ("enter", "alt+s", "ctrl+v", "tab", "space", "f2", "alt+o"):
+                self.refused(s, "press_keys", {"keys": keys}, "file name box of")
+            self.refused(s, "type_text", {"text": "\n"}, "file name box of")
+            self.refused(s, "click", {"x": 300, "y": 300}, "file name box of")
+            self.refused(s, "drag", {"x": 300, "y": 300, "to_x": 400, "to_y": 300}, "file name box of")
+            for keys in ("ctrl+a", "backspace", "ctrl+backspace", "shift+home", "delete", "left", "n o t e s",
+                         "shift+n", "period", "esc"):
+                s.call("press_keys", {"keys": keys, "screenshot": False})
+            s.call("type_text", {"text": "notes", "screenshot": False})
+        self.assertFalse(any(e["op"] in ("click", "drag") for e in self.sent()))
+
+    def test_the_file_name_check_runs_again_after_the_rate_limit_wait(self):
+        s = self.host_session()
+        real = s.rate.acquire
+
+        def acquire():
+            real()
+            self.host.fg_info = SAVE_AS  # a Save As dialog came up while the rate limiter waited
+        s.rate.acquire = acquire
+        with self.assertRaises(ToolError) as cm:
+            s.call("type_text", {"text": "run.bat", "screenshot": False})
+        self.assertIn("file name ending in .bat", str(cm.exception))
+        self.host.fg_info = NOTEPAD
+        with self.assertRaises(ToolError):
+            s.call("press_keys", {"keys": "x period c m d", "screenshot": False})
+        self.assertEqual(self.sent(), [])
+
     def test_an_unidentified_window_is_refused(self):
         s = self.host_session()
         for info in (None, {"process": "", "class": "X", "title": ""}):

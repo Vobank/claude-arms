@@ -368,6 +368,19 @@ EXPLORER_SAFE_FOCUS = frozenset({"shelldll_defview", "systreeview32", "namespace
                                  "searcheditboxwrapperclass"})
 # Children that make a #32770 dialog a common file dialog (Open / Save As / Browse).
 FILE_DIALOG_MARKERS = frozenset({"shelldll_defview", "duiviewwndclassname", "address band root", "breadcrumb parent"})
+# "Write it, then start it": a script / program / shortcut file saved from an editor (Save As x.bat) or made by
+# renaming is started with a double-click or Enter later, which would get around the shell rule. So on the host no
+# such file name may be typed into a file dialog or File Explorer, and a file name box that shows one takes no
+# Enter / clicks until it is changed.
+SCRIPT_EXTENSIONS = ("bat", "cmd", "ps1", "psm1", "vbs", "vbe", "js", "jse", "wsf", "wsh", "hta", "lnk", "reg", "scr",
+                     "msc", "com", "exe", "pif", "cpl", "msi", "appref-ms")
+# The extension must end the name: Windows drops trailing dots and spaces ("x.bat. " is x.bat); a quote, a path or
+# stream separator, or another name in a list may follow.
+_SCRIPT_NAME = re.compile(r"(?i)\.(?:%s)(?=[.\s]*(?:$|[\"'<>|:;,*?/\\]))"
+                          % "|".join(re.escape(e) for e in sorted(SCRIPT_EXTENSIONS, key=len, reverse=True)))
+# Keys that only edit a file name box (allowed while it shows a script name, so it can be fixed).
+_NAME_EDIT_KEYS = frozenset({"backspace", "delete", "left", "right", "home", "end"})
+_NAME_EDIT_COMBOS = (frozenset({"ctrl", "a"}), frozenset({"ctrl", "z"}), frozenset({"esc"}))
 _EXPLORER_ADDRESS_KEYS = (frozenset({"alt", "d"}), frozenset({"ctrl", "l"}), frozenset({"f4"}))
 # Keys that bring another window to the front or open a launcher: on the host they must be the last key of a
 # press_keys call, so the next call is checked against the window they bring up.
@@ -489,6 +502,101 @@ def keyboard_window(info: Optional[Dict]) -> Optional[str]:
     return None
 
 
+def script_name(text: str) -> Optional[str]:
+    """The script / program / shortcut extension that ends a file name in ``text`` (".bat"), else None."""
+    m = _SCRIPT_NAME.search(text or "")
+    return m.group(0).lower() if m else None
+
+
+def file_name_window(info: Optional[Dict]) -> Optional[str]:
+    """Where typed text can become a file name (a label): a common file dialog, File Explorer (rename, type-ahead
+    selection followed by Enter)."""
+    if file_dialog(info):
+        return "a file dialog"
+    if explorer_window(info):
+        return "File Explorer"
+    return None
+
+
+def _script_field(info: Optional[Dict]) -> Optional[str]:
+    """The text of the file name box (or focused edit box) of a file dialog / File Explorer if it shows a script
+    name, else None."""
+    if not file_name_window(info):
+        return None
+    for key in ("filename", "focus_text"):
+        v = info.get(key)  # type: ignore[union-attr]
+        if isinstance(v, str) and script_name(v):
+            return v
+    return None
+
+
+def _field_message(info: Dict, field: str, what: str) -> str:
+    return ("refused on the user's real desktop: %s while the file name box of %s shows %r - a name ending in %s (a "
+            "script, program or shortcut). Saving or renaming it would make a file that runs commands when it is "
+            "opened, which gets around the rule that shells are off-limits. Change the name first (ctrl+a, then type "
+            "a name without that extension) or press esc." % (what, file_name_window(info), field[:80],
+                                                              script_name(field)) + HOST_SHELL_HINT)
+
+
+def _new_script_names(before: str, after: str) -> List[str]:
+    spans = {(m.start(), m.end()) for m in _SCRIPT_NAME.finditer(before)}
+    return [m.group(0).lower() for m in _SCRIPT_NAME.finditer(after) if (m.start(), m.end()) not in spans]
+
+
+def _script_name_message(where: str, ext: str) -> str:
+    return ("refused on the user's real desktop: typing a file name ending in %s into %s. A script, program or "
+            "shortcut written (or renamed) and then started gets around the rule that shells are off-limits, so such "
+            "file names are not typed on the host - and working around this is not allowed either." % (ext, where)
+            + HOST_SHELL_HINT)
+
+
+def _recent(before: str) -> str:
+    return _MARK_RUN.sub("", before or "")[-64:]  # pieces around caret moves joined: stricter, never weaker
+
+
+def check_host_file_name_text(info: Optional[Dict], text: str, before: str = "") -> None:
+    """type_text into a file dialog / File Explorer: no new name ending in a script extension (``before``: what was
+    typed on the host lately, so "x.ba" + "t" counts), and no Enter / tab while the file name box shows one."""
+    where = file_name_window(info)
+    if not where:
+        return
+    prev = _recent(before)
+    hits = _new_script_names(prev, prev + text)
+    if hits:
+        raise SafetyError(_script_name_message(where, hits[0]))
+    field = _script_field(info)
+    if field and any(ch in text for ch in "\r\n\t"):
+        raise SafetyError(_field_message(info, field, "typing Enter / tab"))  # type: ignore[arg-type]
+
+
+def _edits_name(fam: frozenset) -> bool:
+    if fam in _NAME_EDIT_COMBOS:
+        return True
+    rest = fam - {"shift", "ctrl"}
+    if rest and rest <= _NAME_EDIT_KEYS:
+        return True
+    if fam - {"shift"} == rest and len(rest) == 1:
+        k = next(iter(rest))
+        return (len(k) == 1 or k in _SPELL or k in _SHIFTED) and k not in ("enter", "tab", "space")
+    return False
+
+
+def check_host_file_name_keys(combos: Sequence[Sequence[str]], info: Optional[Dict], before: str = "") -> None:
+    """press_keys into a file dialog / File Explorer: the same as :func:`check_host_file_name_text` for what the keys
+    spell; while the file name box shows a script name only keys that edit it (or esc)."""
+    where = file_name_window(info)
+    if not where:
+        return
+    prev = _recent(before)
+    hits = _new_script_names(prev, spell_keys(combos, prefix=prev))
+    if hits:
+        raise SafetyError(_script_name_message(where, hits[0]))
+    field = _script_field(info)
+    if field and not all(_edits_name(_family(c)) for c in combos):
+        raise SafetyError(_field_message(info, field,  # type: ignore[arg-type]
+                                         "pressing keys other than ones that edit the name"))
+
+
 def _unknown(info: Optional[Dict]) -> bool:
     return not info or not _proc(info)
 
@@ -522,12 +630,13 @@ def host_keyboard_refusal(info: Optional[Dict]) -> Optional[str]:
     return None
 
 
-def check_host_shell_text(info: Optional[Dict]) -> None:
+def check_host_shell_text(info: Optional[Dict], text: str = "", before: str = "") -> None:
     """type_text on the host: refused while a shell / launcher, an address bar (or an unidentified window) is in
-    front."""
+    front, and script file names in file dialogs / File Explorer (:func:`check_host_file_name_text`)."""
     msg = host_keyboard_refusal(info)
     if msg:
         raise SafetyError(msg)
+    check_host_file_name_text(info, text, before)
 
 
 def only_leave_combos(combos: Sequence[Sequence[str]]) -> bool:
@@ -535,7 +644,7 @@ def only_leave_combos(combos: Sequence[Sequence[str]]) -> bool:
     return all(any(_family(c) == keys for keys in _LEAVE_COMBOS) for c in combos)
 
 
-def check_host_shell_keys(combos: Sequence[Sequence[str]], info: Optional[Dict]) -> None:
+def check_host_shell_keys(combos: Sequence[Sequence[str]], info: Optional[Dict], before: str = "") -> None:
     """press_keys on the host, the shell rule: no win+r; keys that switch windows or open a launcher only as the
     last key of the call; while a shell / launcher / address bar is in front only keys that leave it; no address-bar
     shortcuts (alt+d, ctrl+l, f4) in File Explorer or file dialogs."""
@@ -565,6 +674,7 @@ def check_host_shell_keys(combos: Sequence[Sequence[str]], info: Optional[Dict])
     msg = host_keyboard_refusal(info)
     if msg:
         raise SafetyError(msg)
+    check_host_file_name_keys(combos, info, before)
 
 
 def check_host_shell_pointer(info: Optional[Dict], what: str) -> None:
@@ -576,6 +686,9 @@ def check_host_shell_pointer(info: Optional[Dict], what: str) -> None:
     msg = host_shell_refusal(info, what, pointer=True)
     if msg:
         raise SafetyError(msg)
+    field = _script_field(info)
+    if field:  # the click could press Save / Open or end a rename
+        raise SafetyError(_field_message(info, field, what))  # type: ignore[arg-type]
 
 
 def check_host_focus_target(info: Optional[Dict]) -> None:

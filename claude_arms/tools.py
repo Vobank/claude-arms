@@ -24,7 +24,8 @@ from .config import Config, valid_hotkey
 from .geometry import GeometryError, Rect, View, full_view, zoom_view
 from .sanitize import clean
 from .safety import (HOST_SHELL_HINT, AuditLog, HostGuard, HostTypingTail, RateLimiter, SafetyError,
-                     check_host_combos, check_host_focus_target, check_host_shell_keys, check_host_shell_pointer,
+                     check_host_combos, check_host_file_name_keys, check_host_file_name_text,
+                     check_host_focus_target, check_host_shell_keys, check_host_shell_pointer,
                      check_host_shell_text, check_target_point, has_alt_f4, host_keyboard_refusal, only_leave_combos,
                      secret_guard, spell_keys, summarize_args)
 
@@ -726,12 +727,16 @@ class Session:
             be = self.backend()  # fail-safe first
             try:
                 if self._shell_rule():
-                    check_host_shell_text(self._foreground(be))
+                    check_host_shell_text(self._foreground(be), text, self.host_tail.text)
                 self.host_tail.check_text(text)
             except SafetyError as e:
                 raise self._refuse("type_text", args, e)
 
+        rule = host and self._shell_rule()
+
         def do(be: Backend, abort) -> str:
+            if rule:  # again after the rate limiter: a file dialog may have come up meanwhile
+                check_host_file_name_text(self._foreground(be), text, self.host_tail.text)
             if host:
                 self.host_tail.add_text(text)  # also when stopped part-way: stricter, never weaker
             be.type_text(text, abort=abort)
@@ -758,15 +763,18 @@ class Session:
             try:
                 check_host_combos(combos, fg)
                 if self._shell_rule():
-                    check_host_shell_keys(combos, self._foreground(be))
+                    check_host_shell_keys(combos, self._foreground(be), self.host_tail.text)
                 tail = self.host_tail.check_keys(combos)
             except SafetyError as e:
                 raise self._refuse("press_keys", args, e)
 
         recheck = self.target == "host" and has_alt_f4(combos)
         watch = not only_leave_combos(combos)  # alt+tab, esc ... may leave a shell window
+        rule = self.target == "host" and self._shell_rule() and watch
 
         def do(be: Backend, abort) -> str:
+            if rule:  # again after the rate limiter: a file dialog may have come up meanwhile
+                check_host_file_name_keys(combos, self._foreground(be), self.host_tail.text)
             if recheck:  # the foreground may have changed while the rate limiter waited
                 try:
                     fg_now = be.foreground_class()
