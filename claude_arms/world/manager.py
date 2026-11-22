@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import logging
 import os
 import socket
 import subprocess
@@ -24,6 +25,8 @@ from ..config import Config
 from ..geometry import Monitor
 from ..sanitize import UNTRUSTED, clean, clean_tail
 from . import sandbox as SB
+
+log = logging.getLogger("claude_arms")
 
 HANDSHAKE_MAX = 16 * 1024
 LOG_TAIL_CHARS = 400
@@ -93,6 +96,36 @@ def host_addresses() -> FrozenSet:
     return _host_addr_cache[1]
 
 
+def world_url_problem(url: str, allow_loopback: bool = False) -> Optional[str]:
+    """Why ``ARMS_WORLD_URL`` must not be used, or None if it is acceptable.
+
+    The world is a different machine (VM, other PC). A URL that points at this PC itself - loopback, an
+    unspecified address or one of the host's own addresses - would make "the world" the real desktop (or a
+    local service that only pretends to be an agent), bypassing the host-consent dialog. The guest agent
+    checks that the Host header is exactly its bound ``ip:port``, so only IP literals can work anyway; host
+    names are refused (they could also resolve to this PC later). ``allow_loopback`` is for the tests only.
+    """
+    try:
+        host, _port = parse_url(url)
+    except BackendError as e:
+        return str(e)
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return ("ARMS_WORLD_URL must use the VM's IP address, not a host name (%r): the guest agent only answers "
+                "to its own ip:port, and a name could resolve to this PC." % clean(host, 80))
+    mapped = getattr(ip, "ipv4_mapped", None)
+    if mapped is not None:
+        ip = mapped
+    if allow_loopback and ip.is_loopback:
+        return None
+    if ip.is_loopback or ip.is_unspecified or ip.is_multicast or ip in host_addresses():
+        return ("ARMS_WORLD_URL points at this PC itself (%s). The parallel world must be a different machine "
+                "(a VM or another PC); controlling this PC's own desktop is host control, which needs "
+                "ARMS_ALLOW_HOST=1, ARMS_TARGET=host and the user's click in the consent dialog." % ip)
+    return None
+
+
 def untrusted_tail(path: str, limit: int = LOG_TAIL_CHARS) -> str:
     """The end of a log written inside the sandbox: only a bounded tail is read, control/bidi characters
     are removed and the length is capped."""
@@ -144,6 +177,10 @@ class WorldManager:
         self._starting_since: Optional[float] = None
         self._proc = None
         self._allow_loopback = allow_loopback  # tests only: the fake guest listens on 127.0.0.1
+        if self.mode == "remote":
+            problem = world_url_problem(config.world_url, allow_loopback)
+            if problem:
+                log.warning("%s", problem)
         # world_stop asks the sandbox's agent to power its OS off (that closes Windows Sandbox). Tests run the
         # "sandbox" agent on the real PC and pass False, so they only ever ask for an agent-only stop.
         self._stop_os = stop_os
@@ -156,6 +193,9 @@ class WorldManager:
 
     def _connect(self) -> Optional[RemoteBackend]:
         if self.mode == "remote":
+            problem = world_url_problem(self.cfg.world_url, self._allow_loopback)
+            if problem:
+                raise BackendError(problem)
             if not self.cfg.world_token:
                 raise BackendError("ARMS_WORLD_URL is set but ARMS_WORLD_TOKEN / ARMS_WORLD_TOKEN_FILE is not")
             return RemoteBackend(self.cfg.world_url, self.cfg.world_token)

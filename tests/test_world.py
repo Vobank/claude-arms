@@ -1,5 +1,6 @@
 """.wsb generation and the world lifecycle (Windows Sandbox simulated by a local fake guest)."""
 
+import ipaddress
 import json
 import os
 import shutil
@@ -14,6 +15,7 @@ from unittest import mock
 from claude_arms.backends.base import BackendError
 from claude_arms.backends.remote import RemoteBackend
 from claude_arms.config import Config
+from claude_arms.world import manager as M
 from claude_arms.world import sandbox as SB
 from claude_arms.world.manager import WorldManager, WorldNotRunning, read_handshake, untrusted_tail
 from tests.helpers import ROOT, env_for_tests, stop
@@ -246,14 +248,78 @@ class WorldLifecycleTest(unittest.TestCase):
 
 class RemoteModeTest(unittest.TestCase):
     def test_remote_needs_token_and_reports_unreachable(self):
-        wm = WorldManager(Config.from_env({"ARMS_WORLD_URL": "http://127.0.0.1:9"}))
-        with self.assertRaises(BackendError):
+        wm = WorldManager(Config.from_env({"ARMS_WORLD_URL": "http://127.0.0.1:9"}), allow_loopback=True)
+        with self.assertRaises(BackendError) as cm:
             wm.backend()
-        wm = WorldManager(Config.from_env({"ARMS_WORLD_URL": "http://127.0.0.1:9", "ARMS_WORLD_TOKEN": "t" * 40}))
+        self.assertIn("TOKEN", str(cm.exception))
+        wm = WorldManager(Config.from_env({"ARMS_WORLD_URL": "http://127.0.0.1:9", "ARMS_WORLD_TOKEN": "t" * 40}),
+                          allow_loopback=True)
         self.assertEqual(wm.status()["state"], "unreachable")
         with self.assertRaises(WorldNotRunning):
             wm.start()
         self.assertEqual(wm.stop()["state"], "disconnected")
+
+
+class WorldUrlTest(unittest.TestCase):
+    """ARMS_WORLD_URL must name another machine: never loopback or one of this PC's own addresses."""
+
+    OWN = frozenset({ipaddress.ip_address("192.168.1.50"), ipaddress.ip_address("172.20.0.1")})
+
+    def problem(self, url, **kw):
+        with mock.patch.object(M, "host_addresses", return_value=self.OWN):
+            return M.world_url_problem(url, **kw)
+
+    def test_this_pc_is_refused(self):
+        for url in ("http://127.0.0.1:47801", "http://127.8.8.8:47801", "http://[::1]:47801",
+                    "http://0.0.0.0:47801", "http://[::]:47801", "http://[::ffff:127.0.0.1]:47801",
+                    "http://192.168.1.50:47801", "http://172.20.0.1:47801", "http://[::ffff:192.168.1.50]:1",
+                    "http://224.0.0.1:47801"):
+            p = self.problem(url)
+            self.assertTrue(p, url)
+        self.assertIn("this PC itself", self.problem("http://127.0.0.1:47801"))
+
+    def test_host_names_are_refused(self):
+        for url in ("http://localhost:47801", "http://LOCALHOST:47801", "http://my-pc:47801",
+                    "http://vm.example:47801", "http://127.0.0.1.nip.io:47801"):
+            self.assertIn("IP address", self.problem(url) or "", url)
+
+    def test_malformed_is_refused(self):
+        for url in ("https://192.168.1.60:47801", "http://user:pw@192.168.1.60:1", "ftp://x", ""):
+            self.assertTrue(self.problem(url), url)
+
+    def test_another_machine_is_fine(self):
+        for url in ("http://192.168.1.60:47801", "http://172.20.0.2:47801", "http://10.0.0.5:47801",
+                    "http://[fd00::5]:47801"):
+            self.assertIsNone(self.problem(url), url)
+
+    def test_loopback_only_for_the_tests(self):
+        self.assertIsNone(self.problem("http://127.0.0.1:9", allow_loopback=True))
+        self.assertTrue(self.problem("http://192.168.1.50:9", allow_loopback=True))
+
+    def test_manager_refuses_to_connect(self):
+        cfg = Config.from_env({"ARMS_WORLD_URL": "http://127.0.0.1:47801", "ARMS_WORLD_TOKEN": "t" * 40})
+        with self.assertLogs("claude_arms", "WARNING"):
+            wm = WorldManager(cfg)
+        for call in (wm.backend, wm.status, wm.start):
+            with self.assertRaises(BackendError) as cm:
+                call()
+            self.assertIn("this PC itself", str(cm.exception))
+        self.assertIsNone(wm._backend)
+
+    def test_session_reports_it_as_a_tool_error(self):
+        from claude_arms.tools import Session, ToolError
+        with tempfile.TemporaryDirectory() as d:
+            cfg = Config.from_env({"ARMS_WORLD_URL": "http://localhost:47801", "ARMS_WORLD_TOKEN": "t" * 40,
+                                   "ARMS_STATE_DIR": d})
+            with self.assertLogs("claude_arms", "WARNING"):
+                s = Session(cfg, sleep=lambda t: None)
+            try:
+                for tool in ("world_start", "world_status", "screenshot"):
+                    with self.assertRaises(ToolError) as cm:
+                        s.call(tool, {})
+                    self.assertIn("IP address", str(cm.exception))
+            finally:
+                s.close()
 
 
 if __name__ == "__main__":

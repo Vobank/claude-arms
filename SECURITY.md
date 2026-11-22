@@ -117,6 +117,11 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
   keeping about 100 MB. Screenshots are saved only with `ARMS_AUDIT_SCREENSHOTS=1`.
 - **MCP robustness** (`claude_arms/server.py`): deep JSON nesting is a parse error, an empty batch gets a
   JSON-RPC error, non-finite numbers are refused, and no single message can stop the server.
+- **`ARMS_WORLD_URL`** (`world.manager.world_url_problem`): the remote world must be a different machine. A
+  host name (the guest only answers to its bound `ip:port` anyway, and a name could resolve to this PC later),
+  loopback, an unspecified or multicast address, an IPv4-mapped form of those, or one of this PC's own IPv4
+  addresses (`host_addresses`) is refused with a clear error and a startup warning, because a "world" on this PC
+  would be the real desktop (or a local service posing as the agent) without the consent dialog.
 - **Launchers** (`bin/`): they change into the plugin folder before `python -E -s -m claude_arms`, so modules
   planted in the working directory are never imported, and neither `PYTHONPATH`/`PYTHONSTARTUP`/other
   `PYTHON*` variables (which a repository's `.claude/settings.json` `env` can set, e.g. to load a

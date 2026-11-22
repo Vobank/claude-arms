@@ -15,6 +15,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - Launchers run `python -E -s` (a `PYTHONPATH` or other `PYTHON*` variable from a project's settings and the user
   site-packages are ignored) and pass `--from-launcher`; `ARMS_LAUNCH_CWD` is shown in the consent dialog only
   then.
+- `ARMS_WORLD_URL` must be the VM's IP address: host names, loopback, unspecified/multicast addresses and this PC's
+  own addresses are refused (a "world" on this PC would be the real desktop without the consent dialog).
 - Host control needs the human's **Yes** in a native topmost Windows dialog on first use in each server
   process (`claude_arms/consent.py`); `ARMS_ALLOW_HOST`/`ARMS_TARGET` alone, which a cloned repo's settings can
   set, are no longer enough. "No" or closing it refuses the host until the server restarts; no variable skips it.

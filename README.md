@@ -66,7 +66,9 @@ set ARMS_WORLD_TOKEN_FILE=<path to a copy of the token file>
 ```
 
 The token is at least 32 characters. The agent binds to one interface address, never to all interfaces; keep
-it on a private network.
+it on a private network. `ARMS_WORLD_URL` must be the other machine's IP address: a host name, loopback
+(`127.x`, `::1`, `localhost`) or one of this PC's own addresses is refused, because a "world" on this PC would be
+your real desktop without the consent dialog.
 
 ### The real desktop (opt-in)
 
@@ -127,7 +129,7 @@ Environment variables, read when the MCP server starts. Out-of-range numbers are
 | `ARMS_STATE_DIR` | `%LOCALAPPDATA%\claude-arms` | State folder (world files, audit log) |
 | `ARMS_AUDIT_LOG` | `<state dir>\audit.jsonl` | Audit log path |
 | `ARMS_AUDIT_SCREENSHOTS` | `0` | Also save screenshots next to the log |
-| `ARMS_WORLD_URL` | empty | Guest agent URL (VM mode) |
+| `ARMS_WORLD_URL` | empty | Guest agent URL (VM mode): `http://<vm-ip>:<port>`; host names, loopback and this PC's own addresses are refused |
 | `ARMS_WORLD_TOKEN` / `ARMS_WORLD_TOKEN_FILE` | empty | Guest agent token, or a file containing it |
 | `ARMS_WORLD_START_TIMEOUT` | `180` | Seconds to wait for the world (10-1800) |
 | `ARMS_SANDBOX_MEMORY_MB` | `4096` | Sandbox memory (1024-65536) |
@@ -161,7 +163,8 @@ Environment variables, read when the MCP server starts. Out-of-range numbers are
   single-interface bind, DNS-rebinding and browser-origin checks, request deadline, connection cap and a cap on
   unauthenticated connections per address.
 - Text from the parallel world (agent errors, window titles, logs) is capped, stripped of control characters and
-  labelled as untrusted; the handshake never points the host at one of its own addresses.
+  labelled as untrusted; neither the handshake nor `ARMS_WORLD_URL` can point the host at one of its own
+  addresses.
 - The launchers run from the plugin folder with `python -E -s`, so code planted in your project folder, a
   `PYTHONPATH` (or other `PYTHON*` variable) injected by a project's `.claude/settings.json` and your user
   site-packages are never imported.
