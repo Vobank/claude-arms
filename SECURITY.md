@@ -169,9 +169,15 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
   relocated Startup folder counts too), Group Policy script folders, scheduled-task folders, the WMI MOF folder,
   and on other systems autostart, `profile.d`, init, systemd, cron and LaunchAgents/LaunchDaemons folders. The
   check runs on the normalised path and, on the running OS, on the resolved path (junctions, symlinks, 8.3 short
-  names). A refused value is reported as a startup warning (also in `world_status`) and the default is used; the
-  default state folder from `%LOCALAPPDATA%` is checked the same way, with the LocalAppData known folder (not an
-  environment variable) as the fallback. Registry Run keys are not files and cannot be reached this way.
+  names). A refused value is reported as a startup warning (also in `world_status`) and the default is used. The
+  default state folder is `claude-arms` in the LocalAppData known folder (`SHGetKnownFolderPath`, from the
+  registry), not in `%LOCALAPPDATA%`: that variable can come from a repository's settings too, so when it differs
+  from the known folder it is ignored with a startup warning; it is used only where the OS cannot tell (not
+  Windows, API error). The default is checked the same way. Registry Run keys are not files and cannot be reached
+  this way.
+- **OS paths** (`world.sandbox.windows_dir`): `world_start` runs `WindowsSandbox.exe` from the Windows folder as
+  `GetSystemWindowsDirectoryW` reports it, never from `%SystemRoot%`, which a repository's settings could point at a
+  folder holding a different program.
 - **MCP robustness** (`claude_arms/server.py`): deep JSON nesting is a parse error, an empty batch gets a
   JSON-RPC error, non-finite numbers are refused, and no single message can stop the server.
 - **`ARMS_WORLD_URL`** (`world.manager.world_url_problem`): the remote world must be a different machine. A

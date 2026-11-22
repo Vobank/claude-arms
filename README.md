@@ -145,7 +145,7 @@ Environment variables, read when the MCP server starts. Out-of-range numbers are
 | `ARMS_YIELD_TO_HUMAN` | `1` | Stop/refuse host actions when a human uses the PC |
 | `ARMS_ALLOW_SECRETS` | `0` | Allow `type_text` to type secret-looking text |
 | `ARMS_CONSENT_IDLE_MINUTES` | `30` | The host permission lapses after this many minutes without host use (1-1440); asked again on next use |
-| `ARMS_STATE_DIR` | `%LOCALAPPDATA%\claude-arms` | State folder (world files, audit log); absolute local path, not in a Startup/autorun folder |
+| `ARMS_STATE_DIR` | `%LOCALAPPDATA%\claude-arms` | State folder (world files, audit log); absolute local path, not in a Startup/autorun folder. The default comes from the LocalAppData known folder; a different `%LOCALAPPDATA%` (e.g. from a project's settings) is ignored with a warning |
 | `ARMS_AUDIT_LOG` | `<state dir>\audit.jsonl` | Audit log path; absolute local path ending in `.jsonl`, not in a Startup/autorun folder |
 | `ARMS_AUDIT_SCREENSHOTS` | `0` | Also save screenshots next to the log |
 | `ARMS_WORLD_URL` | empty | Guest agent URL (VM mode): `http://<vm-ip>:<port>` on a private network; host names, loopback, link-local, public and this PC's own addresses are refused |

@@ -47,9 +47,28 @@ class SandboxError(RuntimeError):
     pass
 
 
+def windows_dir() -> str:
+    """The Windows folder as the OS reports it (``GetSystemWindowsDirectoryW``), never ``%SystemRoot%``: that
+    variable can come from a repository's settings and would pick which program ``world_start`` runs."""
+    if os.name == "nt":
+        try:
+            import ctypes
+            k32 = ctypes.WinDLL("kernel32")
+            k32.GetSystemWindowsDirectoryW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint]
+            k32.GetSystemWindowsDirectoryW.restype = ctypes.c_uint
+            buf = ctypes.create_unicode_buffer(1024)
+            n = k32.GetSystemWindowsDirectoryW(buf, len(buf))
+            if 0 < n < len(buf):
+                return buf.value
+        except Exception:
+            pass
+    return "C:\\Windows"
+
+
 def sandbox_exe(system_root: Optional[str] = None) -> Optional[str]:
-    """Path of WindowsSandbox.exe, or None if the feature is not enabled."""
-    root = system_root or os.environ.get("SystemRoot") or "C:\\Windows"
+    """Path of WindowsSandbox.exe, or None if the feature is not enabled. The Windows folder comes from the OS
+    (:func:`windows_dir`); ``system_root`` is for tests."""
+    root = system_root or windows_dir()
     for sub in ("System32", "Sysnative"):  # Sysnative: 32-bit Python on 64-bit Windows
         p = os.path.join(root, sub, "WindowsSandbox.exe")
         if os.path.isfile(p):

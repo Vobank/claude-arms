@@ -93,6 +93,18 @@ class WsbTest(unittest.TestCase):
         self.assertIn("reboot", SB.NOT_ENABLED_MESSAGE.lower())
         self.assertIsNone(SB.sandbox_exe(system_root=os.path.join(tempfile.gettempdir(), "no-such-windows")))
 
+    def test_sandbox_exe_ignores_systemroot_from_the_environment(self):
+        with tempfile.TemporaryDirectory() as fake_root:
+            os.makedirs(os.path.join(fake_root, "System32"))
+            open(os.path.join(fake_root, "System32", "WindowsSandbox.exe"), "wb").close()
+            with mock.patch.dict(os.environ, {"SystemRoot": fake_root, "windir": fake_root}):
+                found = SB.sandbox_exe()
+                root = SB.windows_dir()
+            self.assertFalse(found and found.lower().startswith(fake_root.lower()), found)
+            self.assertNotEqual(root.lower(), fake_root.lower())
+            if sys.platform == "win32":
+                self.assertTrue(os.path.isdir(os.path.join(root, "System32")), root)
+
 
 class HandshakeTest(unittest.TestCase):
     def write(self, d, obj):

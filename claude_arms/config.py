@@ -261,7 +261,19 @@ def choose_state_paths(env: Mapping[str, str], warnings: List[str]) -> Tuple[str
         else:
             state_dir = raw
     if not state_dir:
-        for candidate in (default_state_dir(env), os_state_dir()):
+        # The LocalAppData known folder first: %LOCALAPPDATA% can come from a repository's settings and would
+        # silently move the audit log. The variable is used only where the OS cannot tell (not Windows, API error).
+        known = known_folder(_KNOWN_LOCAL_APPDATA)
+        env_base = env.get("LOCALAPPDATA", "").strip()
+        if known:
+            candidates: Tuple[str, ...] = (os.path.join(known, "claude-arms"), default_state_dir(env))
+            if env_base and _comparable(env_base, os.name == "nt") != _comparable(known, os.name == "nt"):
+                warnings.append("LOCALAPPDATA=%r differs from this account's LocalAppData folder %r; the state "
+                                "folder and audit log stay in %s (set ARMS_STATE_DIR to move them)"
+                                % (env_base[:200], known[:200], candidates[0][:200]))
+        else:
+            candidates = (default_state_dir(env), os_state_dir())
+        for candidate in candidates:
             if not state_path_problem(candidate, "the default state folder"):
                 state_dir = candidate
                 break

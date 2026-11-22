@@ -7,6 +7,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ## [Unreleased]
 
 ### Security
+- OS paths no longer come from environment variables a repository's settings can set: `world_start` runs
+  `WindowsSandbox.exe` from the Windows folder reported by `GetSystemWindowsDirectoryW` (not `%SystemRoot%`), and
+  the default state folder / audit log live in the LocalAppData known folder; a different `%LOCALAPPDATA%` is
+  ignored with a startup warning instead of silently moving them.
 - Host denylist after editing keys or clicks: the mark-separated pieces are joined in every order and each order
   gets the full check (`down /s`, `home`, `shut` and `puter`, `home`, `Stop-Com` were let through); past 6 pieces a
   power command name put together from whole pieces counts on its own; pieces typed into the middle of the rest or

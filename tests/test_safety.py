@@ -5,6 +5,7 @@ import os
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 from claude_arms import keys as K
 from claude_arms import safety as S
@@ -606,8 +607,29 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(c.audit_log, os.path.join(x, "audit.jsonl"))
         self.assertEqual(Config.from_env({"ARMS_TARGET": "moon"}).target, "world")
 
+    def test_localappdata_from_the_environment_does_not_move_the_state_folder(self):
+        with tempfile.TemporaryDirectory() as real, tempfile.TemporaryDirectory() as elsewhere:
+            def kf(guid):
+                return real if guid == config_mod._KNOWN_LOCAL_APPDATA else None
+            with mock.patch.object(config_mod, "known_folder", kf), _quiet():
+                c = Config.from_env({"LOCALAPPDATA": elsewhere})
+                self.assertEqual(c.state_dir, os.path.join(real, "claude-arms"))
+                self.assertEqual(c.audit_log, os.path.join(real, "claude-arms", "audit.jsonl"))
+                self.assertTrue(any("LOCALAPPDATA=" in w and "differs" in w for w in c.warnings), c.warnings)
+                same = Config.from_env({"LOCALAPPDATA": real + os.sep})
+                self.assertEqual(same.state_dir, os.path.join(real, "claude-arms"))
+                self.assertFalse(any("LOCALAPPDATA" in w for w in same.warnings), same.warnings)
+            # where the OS cannot tell (not Windows, API error) the variable is still used
+            with mock.patch.object(config_mod, "known_folder", lambda guid: None):
+                self.assertEqual(Config.from_env({"LOCALAPPDATA": elsewhere}).state_dir,
+                                 os.path.join(elsewhere, "claude-arms"))
+        if os.name == "nt":  # the real known folder, not the variable
+            with tempfile.TemporaryDirectory() as elsewhere, _quiet():
+                c = Config.from_env({"LOCALAPPDATA": elsewhere})
+                self.assertFalse(c.state_dir.lower().startswith(elsewhere.lower()), c.state_dir)
+
     def test_relative_state_dir_and_audit_log_are_refused(self):
-        with tempfile.TemporaryDirectory() as d:
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(config_mod, "known_folder", lambda guid: None):
             base = {"LOCALAPPDATA": d}
             for env in ({"ARMS_STATE_DIR": "X"}, {"ARMS_STATE_DIR": os.path.join("..", "state")},
                         {"ARMS_STATE_DIR": "\\\\attacker\\share"}):
