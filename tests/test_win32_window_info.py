@@ -18,8 +18,11 @@ class FakeTree:
     ``dialog`` / ``base`` handles) that owns this dialog (GW_OWNER)."""
 
     def __init__(self, tree, title="Save As", texts=None, focused=None, process="notepad.exe", dialog=DIALOG,
-                 base=100, owner=None):
+                 base=100, owner=None, files=None, folders=(L.DOCUMENTS,), hide_ext=True):
         self.tree, self.title, self.process = tree, title, process
+        self.files = list(files or [])  # names in every folder of ``folders`` (the fake file system)
+        self.folders, self.hide_ext = set(folders), hide_ext
+        self.listed = []  # (folder, name) of every directory query
         self.dialog, self.base, self.owner = dialog, base, owner
         self.par = L.parents(tree)
         self.texts = dict(texts or {})  # hwnd -> text (None: WM_GETTEXT fails)
@@ -66,6 +69,12 @@ class FakeTree:
     def owner_of(self, hwnd):
         return self.owner.dialog if self.owner is not None and hwnd == self.dialog else 0
 
+    def named_files(self, folder, name):
+        self.listed.append((folder, name))
+        if folder not in self.folders:
+            return None
+        return [f for f in self.files if f.lower().startswith(name.lower() + ".")]
+
     def patches(self):
         return [mock.patch.object(WN, "_thread_process", lambda hwnd: (7, 42)),
                 mock.patch.object(WN, "process_name_now", lambda pid: self.process),
@@ -75,7 +84,10 @@ class FakeTree:
                 mock.patch.object(WN, "_parent", self.parent),
                 mock.patch.object(WN, "_controls", self.controls),
                 mock.patch.object(WN, "_owner", self.owner_of),
-                mock.patch.object(WN, "_focused", lambda tid: self.focused)]
+                mock.patch.object(WN, "_focused", lambda tid: self.focused),
+                mock.patch.object(WN, "_usable_folder", lambda path: path in self.folders),
+                mock.patch.object(WN, "_named_files", self.named_files),
+                mock.patch.object(WN, "_hide_ext", lambda: self.hide_ext)]
 
     def info(self):
         ps = self.patches()
@@ -102,10 +114,10 @@ class FileNameBoxLookupTest(unittest.TestCase):
         self.assertNotIn("ok_text", info)
         self.assertEqual(info["focus"], L.FILE_LIST_SAVE)
         self.assertNotIn("focus_text", info)
-        self.assertEqual(info, L.save_as("run.bat", focus=L.FILE_LIST_SAVE))
+        self.assertEqual(info, L.save_as("run.bat", focus=L.FILE_LIST_SAVE, disk=L.disk([])))
         # focus in the name box: the focused text is read too
         fake.focused = 100 + edit
-        self.assertEqual(fake.info(), L.save_as("run.bat", L.NAME_BOX_SAVE))
+        self.assertEqual(fake.info(), L.save_as("run.bat", L.NAME_BOX_SAVE, disk=L.disk([])))
 
     def test_the_address_bar_with_id_1001_is_not_the_name_box(self):
         tree = L.VISTA_SAVE
@@ -138,7 +150,7 @@ class FileNameBoxLookupTest(unittest.TestCase):
         self.assertEqual(FakeTree(L.VISTA_OPEN, title="Open", focused=100 + L.find(L.VISTA_OPEN, "Edit", 1148))
                          .info(), L.open_dialog("draft.txt"))
         self.assertEqual(FakeTree(L.OLD_SAVE, focused=100 + L.find(L.OLD_SAVE, "Edit", 1148)).info(),
-                         L.old_dialog(True, "draft.txt"))
+                         L.old_dialog(True, "draft.txt", disk=L.disk(None, folder=None)))
 
     def test_an_unreadable_name_box_is_reported_as_none(self):
         tree = L.VISTA_SAVE
@@ -158,6 +170,63 @@ class FileNameBoxLookupTest(unittest.TestCase):
         self.assertEqual(info["focus_text"], "a.txt")
 
 
+    def test_a_save_dialog_reports_its_folder_and_the_files_its_name_may_stand_for(self):
+        """Review #11: with extensions hidden the name box shows "run" for run.bat - window_info reads the folder from
+        the address bar ("Address: C:\\..." - localised prefixes too) and lists <name>.* there (one query)."""
+        tree = L.VISTA_SAVE
+        edit = 100 + L.find(tree, "Edit", 1001)
+        crumb = 100 + L.find(tree, "ToolbarWindow32", 1001)
+        files = ["run.bat", "run.x.bat", "notes.txt"]
+        fake = FakeTree(tree, texts={edit: "run"}, files=files)
+        info = fake.info()
+        self.assertEqual((info["folder"], info["hide_ext"]), (L.DOCUMENTS, True))
+        self.assertEqual(info["named_files"], ["run.bat", "run.x.bat"])
+        self.assertEqual(fake.listed, [(L.DOCUMENTS, "run")])  # bounded: one directory query per read
+        for address in ("Адрес: C:\\Users\\u\\Documents", "Adresse : C:\\Users\\u\\Documents", L.DOCUMENTS):
+            fake.texts = {edit: "notes", crumb: address}
+            info = fake.info()
+            self.assertEqual((info["folder"], info["named_files"]), (L.DOCUMENTS, ["notes.txt"]), address)
+        # quotes, trailing dots and spaces are dropped like Windows does; a path in the box is followed
+        fake.folders.add("C:\\Users\\u\\Documents\\sub")
+        for text, where, name in (('"run" ', L.DOCUMENTS, "run"), ("run. ", L.DOCUMENTS, "run"),
+                                  ("sub\\run", "C:\\Users\\u\\Documents\\sub", "run"),
+                                  ("C:\\Users\\u\\Documents\\sub\\x", "C:\\Users\\u\\Documents\\sub", "x")):
+            fake.listed.clear()
+            fake.texts = {edit: text}
+            fake.info()
+            self.assertEqual(fake.listed, [(where, name)], text)
+        # a wildcard (a filter, not a name) or an empty box: nothing to look up
+        for text in ("*.txt", "", "  "):
+            fake.listed.clear()
+            fake.texts = {edit: text}
+            self.assertEqual(fake.info()["named_files"], [], text)
+            self.assertEqual(fake.listed, [])
+        # the address bar names no existing local folder (a library, "This PC", a network folder): unknown
+        for address in ("Address: Libraries\\Documents", "Address: This PC", "", None):
+            fake.texts = {edit: "run", crumb: address}
+            info = fake.info()
+            self.assertEqual((info["folder"], info["named_files"]), (None, None), address)
+        # ... unless the box holds a full path to a local folder
+        fake.texts = {edit: "C:\\Users\\u\\Documents\\run", crumb: None}
+        self.assertEqual(fake.info()["named_files"], ["run.bat", "run.x.bat"])
+        # the address bar's edit box (open while the address is edited) is read when the breadcrumb is not usable
+        root = L.find(tree, "Address Band Root", 41477)
+        edited = (list(tree[:root + 1]) + [(4, "ComboBoxEx32", 0, ""), (5, "ComboBox", 0, ""),
+                                          (6, "Edit", 0, L.DOCUMENTS)] + list(tree[root + 1:]))
+        fake2 = FakeTree(edited, texts={100 + L.find(edited, "Edit", 1001): "run",
+                                        100 + L.find(edited, "ToolbarWindow32", 1001): "Address: This PC"}, files=files)
+        self.assertEqual((fake2.info()["folder"], fake2.info()["named_files"]), (L.DOCUMENTS, ["run.bat", "run.x.bat"]))
+        # HideFileExt is passed on; Open dialogs and unreadable name boxes get none of this
+        fake.texts, fake.hide_ext = {edit: "run"}, False
+        self.assertIs(fake.info()["hide_ext"], False)
+        fake.listed.clear()
+        for info in (FakeTree(L.VISTA_OPEN, title="Open", files=files).info(),
+                     FakeTree(tree, texts={edit: None}).info()):
+            self.assertFalse({"folder", "hide_ext", "named_files"} & set(info))
+        # an old-style Save As shows only a folder name: the folder is unknown
+        info = FakeTree(L.OLD_SAVE, texts={100 + L.find(L.OLD_SAVE, "Edit", 1148): "run"}, files=files).info()
+        self.assertEqual((info["folder"], info["named_files"]), (None, None))
+
     def test_a_prompt_owned_by_a_save_dialog_reports_its_owner(self):
         """Review #10: the 'Confirm Save As ... Replace?' prompt has no file name box of its own - the name box of
         the Save dialog that owns it (GW_OWNER) is read with it."""
@@ -165,7 +234,7 @@ class FileNameBoxLookupTest(unittest.TestCase):
         owner = FakeTree(save, texts={1000 + L.find(save, "Edit", 1001): "run.bat"}, dialog=2, base=1000)
         yes = 100 + L.find(L.CONFIRM_REPLACE, "Button", 6)
         info = FakeTree(L.CONFIRM_REPLACE, title="Confirm Save As", focused=yes, owner=owner).info()
-        self.assertEqual(info, L.confirm_replace(L.save_as("run.bat")))
+        self.assertEqual(info, L.confirm_replace(L.save_as("run.bat", disk=L.disk([]))))
         self.assertEqual(info["owner"]["filename"], "run.bat")
         self.assertNotIn("focus", info["owner"])
         # unreadable name box of the owner: None, like the dialog's own
@@ -175,6 +244,32 @@ class FileNameBoxLookupTest(unittest.TestCase):
         # no owner, or a file dialog itself: no "owner" key (a file dialog's owner is its program's window)
         self.assertNotIn("owner", FakeTree(L.CONFIRM_REPLACE, title="Confirm Save As", focused=yes).info())
         self.assertNotIn("owner", FakeTree(save, owner=FakeTree(L.CONFIRM_REPLACE, dialog=2, base=1000)).info())
+
+
+@unittest.skipUnless(sys.platform == "win32", "Windows only")
+class FolderLookupTest(unittest.TestCase):
+    """The read-only lookups behind ``named_files`` on a temporary folder (nothing else is read or written)."""
+
+    def test_named_files_lists_name_dot_anything_in_one_query(self):
+        import os
+        import shutil
+        import tempfile
+        from claude_arms import _exts_win32 as E
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        for n in ("run.bat", "run.x.bat", "run", "running.bat", "notes.txt"):
+            open(os.path.join(tmp, n), "w").close()
+        self.assertTrue(E.usable_folder(tmp))
+        self.assertEqual(sorted(E.named_files(tmp, "run")), ["run", "run.bat", "run.x.bat"])
+        self.assertEqual(E.named_files(tmp, "notes"), ["notes.txt"])
+        self.assertEqual(E.named_files(tmp, "nothing"), [])
+        for bad in ("r*", "r?n", "a\\b", "x:y", ""):
+            self.assertIsNone(E.named_files(tmp, bad), bad)
+        self.assertIsNone(E.named_files(os.path.join(tmp, "missing"), "run"))
+        for path in (os.path.join(tmp, "missing"), os.path.join(tmp, "run.bat"), "relative\\dir", "\\\\server\\share",
+                     "\\no-drive", "C:no-slash", ""):
+            self.assertFalse(E.usable_folder(path), path)
+        self.assertIn(E.hide_file_ext(), (True, False, None))
 
 
 @unittest.skipUnless(sys.platform == "win32", "Windows only")

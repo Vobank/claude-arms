@@ -843,6 +843,23 @@ class ExecutableExtensionsTest(unittest.TestCase):
         self.assertEqual(E.handlers("no-such-ext-claude-arms"), [])
         self.assertIsInstance(E.handlers("txt"), list)
 
+    def test_a_name_box_name_without_its_extension(self):
+        """Review #11: the name a Save dialog saves under, and the script file a bare name in it stands for."""
+        for text, want in (("run", "run"), (' "run" ', "run"), ("run. .", "run"), ("sub\\run", "sub\\run"),
+                           ("*.txt", None), ("a?", None), ("", None), ("  ", None), (None, None), ('"', None)):
+            self.assertEqual(S.name_box_name(text), want, text)
+        save = {"class": "#32770", "children": ["DUIViewWndClassName"], "filename_id": 1001}
+        self.assertEqual(S.disk_name(dict(save, named_files=["run.txt", "run.cmd"]), "run"), "run.cmd")
+        self.assertEqual(S.disk_name(dict(save, named_files=["run.cmd"]), "run").shown, "run")
+        self.assertEqual(S.disk_name(dict(save, named_files=["run.cmd"]), "sub\\run"), "run.cmd")
+        self.assertEqual(S.disk_name(dict(save, named_files=["RUN.LNK"]), "run"), "RUN.LNK")
+        for files, text in ((["run.txt"], "run"), (["run.x.cmd"], "run"), (["runner.cmd"], "run"), ([], "run"),
+                            (["run.bat"], "run.bat"), (None, "notes.txt"), (None, "*")):
+            self.assertIsNone(S.disk_name(dict(save, named_files=files), text), (files, text))
+        self.assertIsNone(S.disk_name(save, "run"))  # the backend did not look: nothing changes
+        for bare in ("run", "run.", ".profile"):
+            self.assertEqual(S._script_field(dict(save, filename=bare, named_files=None)), S.HIDDEN_EXT_FIELD, bare)
+
 
 class PressKeysSecretsTest(unittest.TestCase):
     def test_spelled_secrets_are_recognised(self):

@@ -11,7 +11,8 @@ from typing import Dict, List, Optional, Tuple
 from . import api
 from .inputs import nudge_foreground_lock
 from ..base import BackendError
-from ...safety import wants_command_line
+from ... import _exts_win32
+from ...safety import name_box_name, save_dialog, wants_command_line
 
 _SKIP_CLASSES = {"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"}
 
@@ -228,13 +229,80 @@ def _owner(hwnd):
         return 0
 
 
+# Read-only filesystem / registry lookups (claude_arms._exts_win32), here so that tests can replace them.
+def _usable_folder(path: str) -> bool:
+    return _exts_win32.usable_folder(path)
+
+
+def _named_files(folder: str, name: str) -> Optional[List[str]]:
+    return _exts_win32.named_files(folder, name)
+
+
+def _hide_ext() -> Optional[bool]:
+    return _exts_win32.hide_file_ext()
+
+
+def _address_folder(text: Optional[str]) -> Optional[str]:
+    """The folder in an address bar's text: "Address: C:\\x" (the prefix is localised - "Адрес: C:\\x" -, so the
+    text after the first ": "), or the bare path; None unless it is an existing local folder (:func:`_usable_folder`).
+    """
+    if not isinstance(text, str):
+        return None
+    t = text.strip()
+    for cand in ((t.split(": ", 1)[1].strip(),) if ": " in t else ()) + (t,):
+        if cand and _usable_folder(cand):
+            return ntpath.normpath(cand)
+    return None
+
+
+def _save_folder(dialog, controls: List[Tuple[int, str, int]]) -> Optional[str]:
+    """The folder a Vista-style file dialog shows: the text of its address bar's breadcrumb (ToolbarWindow32 1001
+    under "Address Band Root"), else the address bar's edit box if it is open; None if neither names an existing
+    local folder (old-style dialogs show only a folder name, libraries / "This PC" have no path)."""
+    crumbs, edits = [], []
+    for h, c, i in controls:
+        cl = c.lower()
+        if cl not in ("toolbarwindow32", "edit") or (cl == "toolbarwindow32" and i != _SAVE_NAME_ID):
+            continue
+        if _ADDRESS_ANCESTORS.intersection(p.lower() for p in _ancestor_classes(h, dialog)):
+            (crumbs if cl == "toolbarwindow32" else edits).append(h)
+    for h in crumbs + edits:
+        folder = _address_folder(_control_text(h))
+        if folder:
+            return folder
+    return None
+
+
+def _disk_facts(dialog, controls: List[Tuple[int, str, int]], filename: str) -> Dict:
+    """For a Save dialog whose name box shows ``filename``: ``folder`` (:func:`_save_folder`), ``hide_ext``
+    (HideFileExt) and ``named_files`` - the names of the files ``<name>.*`` next to where it would be saved (one
+    directory query; None if the folder is unknown or they cannot be listed, [] if there is nothing to look up)."""
+    folder = _save_folder(dialog, controls)
+    facts: Dict = {"folder": folder, "hide_ext": _hide_ext(), "named_files": None}
+    name = name_box_name(filename)
+    if name is None:
+        facts["named_files"] = []
+        return facts
+    if folder:
+        full = ntpath.normpath(ntpath.join(folder, name))
+    elif ntpath.isabs(name):
+        full = ntpath.normpath(name)
+    else:
+        return facts
+    where, base = ntpath.split(full)
+    if base and where and (where == folder or _usable_folder(where)):
+        facts["named_files"] = _named_files(where, base)
+    return facts
+
+
 def window_info(hwnd, look_owner: bool = True) -> Optional[Dict]:
     """What the host shell rule needs about the top-level window ``hwnd`` (see Backend.foreground_info).
 
     Read-only queries: program, class, title; for dialogs their controls (class and id), and for file dialogs the
     text of the file name box (``filename``, None if it cannot be read), the id it was found by (``filename_id``)
-    and, with a 1148 box, the text of the OK button (``ok_text``); for a dialog without a file name box that is owned
-    by another dialog (the "Confirm Save As ... Replace?" prompt of a Save dialog) that dialog as ``owner`` (the same
+    and, with a 1148 box, the text of the OK button (``ok_text``); for a Save dialog with a readable name box also
+    ``folder``, ``hide_ext`` and ``named_files`` (:func:`_disk_facts`); for a dialog without a file name box that is
+    owned by another dialog (the "Confirm Save As ... Replace?" prompt of a Save dialog) that dialog as ``owner`` (the same
     keys, without its focus); for File Explorer and dialogs the focus chain and the text of a focused edit box; for
     rundll32 and Python the command line."""
     if not hwnd:
@@ -254,6 +322,8 @@ def window_info(hwnd, look_owner: bool = True) -> Optional[Dict]:
             if box_id == 1148:
                 ok = next((h for h, c, i in controls if i == _OK_BUTTON_ID and c.lower() == "button"), None)
                 info["ok_text"] = _control_text(ok) if ok else None
+            if isinstance(info["filename"], str) and save_dialog(info):
+                info.update(_disk_facts(hwnd, controls, info["filename"]))
         elif look_owner:
             own = _owner(hwnd)
             if own and own != hwnd and _class(own) == "#32770":

@@ -153,15 +153,27 @@ def rename_chain(tree: Sequence[Node]) -> List[str]:
     return ["Edit"] + chain(tree, view + 1)
 
 
+DOCUMENTS = "C:\\Users\\u\\Documents"  # the folder in the address bar of the Vista-style layouts
+
+
+def disk(named: Optional[List[str]] = None, folder: Optional[str] = DOCUMENTS, hide_ext: Optional[bool] = True) -> Dict:
+    """The keys window_info adds for a Save dialog with a readable name box: the folder it shows, HideFileExt and the
+    files ``<name>.*`` in that folder (None: not listed)."""
+    return {"folder": folder, "hide_ext": hide_ext, "named_files": named}
+
+
 def dialog_info(tree: Sequence[Node], focus: Sequence[str], filename: Optional[str], filename_id: int,
                 ok_text: Optional[str] = None, focus_text: Optional[str] = "(none)", process: str = "notepad.exe",
-                title: str = "Save As") -> Dict:
-    """What window_info reports for a dialog with this tree (``focus_text`` "(none)": no edit box has the focus)."""
+                title: str = "Save As", disk: Optional[Dict] = None) -> Dict:
+    """What window_info reports for a dialog with this tree (``focus_text`` "(none)": no edit box has the focus;
+    ``disk``: the keys of :func:`disk`, left out by default - the safety rule then does not look at the folder)."""
     info: Dict = {"process": process, "class": "#32770", "title": title,
                   "children": [n[1] for n in tree], "controls": [[n[1], n[2]] for n in tree],
                   "focus": list(focus), "filename": filename, "filename_id": filename_id}
     if filename_id == 1148:
         info["ok_text"] = ok_text
+    if disk is not None:
+        info.update(disk)
     if focus_text != "(none)":
         info["focus_text"] = focus_text
     return info

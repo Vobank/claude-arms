@@ -730,6 +730,76 @@ def confirm_of_save(info: Optional[Dict]) -> Optional[Dict]:
     return owner if isinstance(owner, dict) and save_dialog(owner) else None
 
 
+# With file name extensions hidden (Windows' default, HideFileExt=1 - and always for shortcuts: .lnk .url .pif
+# .website) a Save dialog's name box shows "run" when run.bat is selected in its file list, and Save overwrites run.bat.
+# So for a Save dialog the backend also reports the folder it shows (``folder``: an existing local folder read from
+# the address bar, None if it cannot be read), ``hide_ext`` (HideFileExt; None: unknown) and the names of the files
+# ``<name>.*`` in that folder (``named_files``: one directory query; None if they could not be listed). A name box
+# whose name is such a file with a script / program extension counts as showing that file's name; a bare name (no
+# extension) whose folder could not be looked into fails closed. Keys absent: the backend did not look (other
+# platforms, fakes) - nothing changes.
+_NOT_A_NAME = re.compile(r"[*?<>|\"]")
+ALWAYS_HIDDEN_EXTENSIONS = ("lnk", "url", "pif", "website")
+
+
+def name_box_name(text: Any) -> Optional[str]:
+    """The name a Save dialog would save under for its name box text ``text``: without surrounding spaces and quotes
+    and without trailing dots / spaces (Windows drops them); may hold a path. None if it is empty, not text, or holds
+    wildcards (a filter, not a name)."""
+    if not isinstance(text, str):
+        return None
+    t = text.strip()
+    if len(t) >= 2 and t[0] == t[-1] == '"':
+        t = t[1:-1].strip()
+    t = t.rstrip(". ")
+    if not t or _NOT_A_NAME.search(t):
+        return None
+    return t
+
+
+class DiskName(str):
+    """The name of the file a Save dialog's name box stands for, when the box shows it without its extension
+    (``shown``: what the box shows)."""
+    shown = ""
+
+
+def _bare(name: str) -> bool:
+    base = re.split(r"[\\/]", name)[-1]
+    return "." not in base.lstrip(".")
+
+
+def disk_name(info: Optional[Dict], text: Any) -> Any:
+    """For the name box text ``text`` of the Save dialog ``info``: a :class:`DiskName` if a file ``<name>.<ext>`` with
+    a script / program extension (:data:`EXECUTABLES`) is in the dialog's folder, :data:`_HIDDEN_UNSURE` if the name is
+    bare and the folder could not be looked into, else None."""
+    if not info or "named_files" not in info:
+        return None
+    name = name_box_name(text)
+    if name is None or script_name(name):
+        return None
+    base = re.split(r"[\\/]", name)[-1]
+    files = info.get("named_files")
+    if isinstance(files, (list, tuple)):
+        stem = base.lower() + "."
+        for f in files:
+            f = str(f)
+            ext = f[len(stem):]
+            if f.lower().startswith(stem) and ext and "." not in ext and EXECUTABLES.reason(ext):
+                out = DiskName(f)
+                out.shown = str(text)
+                return out
+        return None
+    return _HIDDEN_UNSURE if _bare(name) else None
+
+
+def _save_name_field(info: Dict) -> Any:
+    if "filename" not in info:
+        return _NO_NAME_BOX  # a Save dialog whose name box was not found: it might show anything (fail closed)
+    text = info.get("filename")
+    hidden = disk_name(info, text)
+    return text if hidden is None else hidden
+
+
 def _name_fields(info: Optional[Dict]) -> List[Any]:
     """The boxes whose text would become a file name: the file name box of a Save dialog (whatever has the focus),
     a focused rename box, and the name box of the Save dialog that owns a confirmation prompt in front (its Yes saves
@@ -737,13 +807,13 @@ def _name_fields(info: Optional[Dict]) -> List[Any]:
     out: List[Any] = []
     if not info:
         return out
-    if save_dialog(info):  # a Save dialog whose name box was not found: it might show anything (fail closed)
-        out.append(info.get("filename") if "filename" in info else _NO_NAME_BOX)
+    if save_dialog(info):
+        out.append(_save_name_field(info))
     if rename_box(info) and "focus_text" in info:
         out.append(info.get("focus_text"))
     owner = confirm_of_save(info)
     if owner is not None:
-        out.append(owner.get("filename") if "filename" in owner else _NO_NAME_BOX)
+        out.append(_save_name_field(owner))
     return out
 
 
@@ -752,23 +822,46 @@ def _name_fields(info: Optional[Dict]) -> List[Any]:
 # treated like one - fail closed.
 UNREADABLE_FIELD = "\x00(unreadable)"
 MISSING_FIELD = "\x00(not found)"
+HIDDEN_EXT_FIELD = "\x00(bare name, folder unknown)"
 _NO_NAME_BOX = object()
+_HIDDEN_UNSURE = object()
 
 
 def _script_field(info: Optional[Dict]) -> Optional[str]:
-    """The text of the file name box of a Save dialog / of a focused rename box if it shows a script name,
-    :data:`UNREADABLE_FIELD` if one of them cannot be read, :data:`MISSING_FIELD` if a Save dialog's name box was not
-    found, else None."""
-    unreadable = missing = False
+    """The text of the file name box of a Save dialog / of a focused rename box if it shows a script name (a
+    :class:`DiskName` if it shows one without its extension), :data:`UNREADABLE_FIELD` if one of them cannot be read,
+    :data:`MISSING_FIELD` if a Save dialog's name box was not found, :data:`HIDDEN_EXT_FIELD` if it shows a bare name
+    and its folder could not be looked into, else None."""
+    unreadable = missing = unsure = False
     for v in _name_fields(info):
         if isinstance(v, str):
             if script_name(v):
                 return v
         elif v is _NO_NAME_BOX:
             missing = True
+        elif v is _HIDDEN_UNSURE:
+            unsure = True
         else:
             unreadable = True
-    return UNREADABLE_FIELD if unreadable else MISSING_FIELD if missing else None
+    return (UNREADABLE_FIELD if unreadable else MISSING_FIELD if missing else HIDDEN_EXT_FIELD if unsure else None)
+
+
+def _shown(field: str) -> str:
+    """How a script-name field is described in a refusal: what the box shows (and the file it stands for)."""
+    if isinstance(field, DiskName):
+        return ("shows %r - with file name extensions hidden that is the file %r in the dialog's folder (a name ending "
+                "in %s: a script, program or shortcut)" % (field.shown[:80], str(field)[:80], script_name(field)))
+    return "shows %r - a name ending in %s (a script, program or shortcut)" % (field[:80], script_name(field))
+
+
+def _bare_shown(info: Dict) -> str:
+    box = info if "filename" in info else (confirm_of_save(info) or {})
+    return str(box.get("filename") or "")[:80]
+
+
+HIDE_EXT_HINT = (" (Windows hides known file name extensions - and always those of shortcuts - so a bare name in the "
+                 "box may stand for an existing script such as run.bat selected in the file list; showing file name "
+                 "extensions in File Explorer makes this check more reliable.)")
 
 
 def _field_where(info: Dict) -> str:
@@ -778,11 +871,18 @@ def _field_where(info: Dict) -> str:
 def _field_message(info: Dict, field: str, what: str) -> str:
     if confirm_of_save(info) is not None:
         shown = ("cannot be read" if field == UNREADABLE_FIELD else "cannot be found" if field == MISSING_FIELD else
-                 "shows %r - a name ending in %s (a script, program or shortcut)" % (field[:80], script_name(field)))
+                 "shows %r without an extension while the folder the dialog shows cannot be read%s" % (
+                     _bare_shown(info), HIDE_EXT_HINT) if field == HIDDEN_EXT_FIELD else _shown(field))
         return ("refused on the user's real desktop: %s in the dialog asking to replace a file, while the file name "
                 "box of the Save dialog behind it %s. Its Yes / Replace (or a key that presses a button) would save "
                 "over that file - a file that runs commands when it is opened. Only esc is allowed here: press esc "
                 "(= No), then change the name." % (what, shown) + HOST_SHELL_HINT)
+    if field == HIDDEN_EXT_FIELD:
+        return ("refused on the user's real desktop: %s while the file name box of %s shows %r - a name without an "
+                "extension - and the folder the dialog shows cannot be read (not a local folder, or a dialog laid out "
+                "differently)%s Saving could overwrite such a file. Until the name has an extension only esc and keys "
+                "that edit the name are allowed: type the full name with its extension (ctrl+a, then e.g. notes.txt)."
+                % (what, _field_where(info), _bare_shown(info), HIDE_EXT_HINT) + HOST_SHELL_HINT)
     if field == UNREADABLE_FIELD:
         return ("refused on the user's real desktop: %s while the file name box of %s cannot be read (the window did "
                 "not answer within 200 ms) - it might show a script name, which saving or renaming would turn into a "
@@ -795,6 +895,12 @@ def _field_message(info: Dict, field: str, what: str) -> str:
                 "turn into a file that runs commands when it is opened. In such a dialog only esc and keys that edit a "
                 "name are allowed: press esc and ask the user to save the file themselves." % (what, _field_where(info))
                 + HOST_SHELL_HINT)
+    if isinstance(field, DiskName):
+        return ("refused on the user's real desktop: %s while the file name box of %s %s. Saving would overwrite that "
+                "file - a file that runs commands when it is opened, which gets around the rule that shells are "
+                "off-limits. Type the full name with its extension instead (ctrl+a, then e.g. notes.txt) or press esc; "
+                "showing file name extensions in File Explorer makes this check more reliable."
+                % (what, _field_where(info), _shown(field)) + HOST_SHELL_HINT)
     return ("refused on the user's real desktop: %s while the file name box of %s shows %r - a name ending in %s (a "
             "script, program or shortcut). Saving or renaming it would make a file that runs commands when it is "
             "opened, which gets around the rule that shells are off-limits. Change the name first (ctrl+a, then type "

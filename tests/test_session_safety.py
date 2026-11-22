@@ -1261,6 +1261,78 @@ class HostShellRuleTest(Base):
         self.host.point_info = lambda x, y: open_no_box
         self.refused(s, "click", {"x": 400, "y": 300}, "cannot be found")
 
+    def test_a_name_box_hiding_a_script_extension_counts_as_the_script(self):
+        """Review #11: with extensions hidden (Windows' default; shortcuts always) selecting run.bat in a Save As file
+        list puts "run" into the name box, and Save overwrites run.bat. The backend lists <name>.* in the dialog's
+        folder: a file there with a script / program extension (fixed list, PATHEXT or by its handler) makes the name
+        count as that file's; an ordinary file does not; a bare name whose folder cannot be read fails closed."""
+        s = self.host_session(ARMS_RATE_LIMIT="6000", ARMS_RATE_BURST="1000")
+        listing = L.FILE_LIST_SAVE
+        for name, files, ext in (("run", ["run.bat", "run.txt"], ".bat"), ("Desktop", ["Desktop.lnk"], ".lnk"),
+                                 ("home", ["home.url"], ".url"), ("tool", ["tool.ahk"], ".ahk"),  # by its handler
+                                 ("notes.txt", ["notes.txt.vbs"], ".vbs")):  # a second, hidden extension
+            info = L.save_as(name, focus=listing, disk=L.disk(files))
+            self.host.fg_info = info
+            self.host.point_info = lambda x, y, i=info: i
+            msg = self.refused(s, "click", {"x": 400, "y": 300}, "shows %r" % name)
+            self.assertIn("the file %r" % files[0], msg)
+            self.assertIn("ending in %s" % ext, msg)
+            self.assertIn("full name with its extension", msg)
+            self.refused(s, "click", {"x": 400, "y": 300, "double": True}, "the file %r" % files[0])
+            self.refused(s, "press_keys", {"keys": "enter"}, "the file %r" % files[0])
+            self.refused(s, "press_keys", {"keys": "alt+s"}, "the file")
+            self.refused(s, "type_text", {"text": "\n"}, "the file")
+            s.call("press_keys", {"keys": "ctrl+a backspace esc", "screenshot": False})  # editing it is fine
+            # the replace prompt it brings up: only esc
+            self.host.fg_info = L.confirm_replace(info)
+            self.refused(s, "press_keys", {"keys": "y"}, "the file %r" % files[0])
+        self.assertEqual([e["op"] for e in self.sent()], ["keys"] * 5)
+        # an ordinary file, nothing there, a typed full name, run.x.bat (shown as "run.x"): fine
+        for name, files in (("notes", ["notes.txt", "notes"]), ("notes", []), ("run.txt", ["run.bat"]),
+                            ("run", ["run.x.bat", "running.bat"]), ("run", ["run.theme"])):
+            info = L.save_as(name, focus=listing, disk=L.disk(files))
+            self.host.fg_info = info
+            self.host.point_info = lambda x, y, i=info: i
+            s.call("click", {"x": 400, "y": 300, "screenshot": False})
+            s.call("press_keys", {"keys": "enter", "screenshot": False})
+        # the folder cannot be read (or listed) and the box shows a bare name: fail closed, whatever HideFileExt says
+        for hide in (True, None, False):
+            info = L.save_as("run", focus=listing, disk=L.disk(None, folder=None, hide_ext=hide))
+            self.host.fg_info = info
+            self.host.point_info = lambda x, y, i=info: i
+            msg = self.refused(s, "click", {"x": 400, "y": 300}, "shows 'run' - a name without an extension")
+            self.assertIn("folder the dialog shows cannot be read", msg)
+            self.assertIn("full name with its extension", msg)
+            self.assertIn("showing file name extensions", msg)
+            self.refused(s, "press_keys", {"keys": "enter"}, "without an extension")
+            self.refused(s, "type_text", {"text": "\n"}, "without an extension")
+            self.refused(s, "click", {"x": 400, "y": 300, "double": True}, "without an extension")
+            self.host.fg_info = L.confirm_replace(info)
+            self.refused(s, "press_keys", {"keys": "enter"}, "without an extension")
+            self.host.fg_info = info
+            s.call("type_text", {"text": "notes", "screenshot": False})  # typing / editing the name is fine
+            s.call("press_keys", {"keys": "ctrl+a backspace esc", "screenshot": False})
+        # ... with an extension it is the name typed: fine
+        info = L.save_as("notes.txt", focus=listing, disk=L.disk(None, folder=None))
+        self.host.fg_info = info
+        self.host.point_info = lambda x, y: info
+        s.call("click", {"x": 400, "y": 300, "screenshot": False})
+        s.call("press_keys", {"keys": "enter", "screenshot": False})
+        # typing "run" + Enter in one call: the Enter is checked against the box after "run" is in it
+        self.host.fg_info = L.save_as("", disk=L.disk([]))
+        self.host.after_chunk = lambda: setattr(self.host, "fg_info", L.save_as("run", disk=L.disk(["run.bat"])))
+        self.refused(s, "type_text", {"text": "run\n"}, "STOPPED")
+        # a double-click whose first click selects run.bat (the box now shows "run"): the second click is held back
+        self.host.log.clear()
+        self.host.fg_info = L.save_as("notes", focus=listing, disk=L.disk(["notes.txt"]))
+        self.host.point_info = lambda x, y: self.host.fg_info
+        self.host.after_chunk = lambda: setattr(self.host, "fg_info",
+                                                L.save_as("run", focus=listing, disk=L.disk(["run.bat"])))
+        msg = self.refused(s, "click", {"x": 400, "y": 300, "double": True}, "STOPPED after 1 of 2 clicks")
+        self.assertIn("the file 'run.bat'", msg)
+        self.assertEqual([e["count"] for e in self.host.log if e["op"] == "click"], [1])
+        self.host.after_chunk = None
+
     def test_images_opened_by_windows_photo_viewer_may_be_saved(self):
         """Review #10: with Windows Photo Viewer as the default for .png (rundll32 PhotoViewer.dll,ImageView_Fullscreen)
         Paint may still save screenshot.png; a rundll32 handler that runs something (Control_RunDLL) still counts."""
