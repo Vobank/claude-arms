@@ -21,7 +21,7 @@ from typing import Callable, Dict, FrozenSet, List, Optional, Tuple
 
 from ..backends.base import BackendError, BackendUnavailable
 from ..backends.remote import RemoteBackend, parse_url
-from ..config import Config
+from ..config import Config, token_problem
 from ..geometry import Monitor
 from ..sanitize import UNTRUSTED, clean, clean_tail
 from . import sandbox as SB
@@ -152,8 +152,8 @@ def read_handshake(exchange_dir: str, allow_loopback: bool = False) -> Optional[
         ip = ipaddress.ip_address(host)
     except (ValueError, KeyError, TypeError, BackendError):
         return None
-    if not 32 <= len(token) <= 512:
-        return None
+    if token_problem(token):
+        return None  # wrong length or not Bearer-token characters (would also break the HTTP header)
     if allow_loopback and ip.version == 4 and ip.is_loopback:
         return url, token
     if not plausible_sandbox_ip(ip) or ip in host_addresses():
@@ -196,6 +196,8 @@ class WorldManager:
             problem = world_url_problem(self.cfg.world_url, self._allow_loopback)
             if problem:
                 raise BackendError(problem)
+            if self.cfg.world_token_error:
+                raise BackendError(self.cfg.world_token_error)
             if not self.cfg.world_token:
                 raise BackendError("ARMS_WORLD_URL is set but ARMS_WORLD_TOKEN / ARMS_WORLD_TOKEN_FILE is not")
             return RemoteBackend(self.cfg.world_url, self.cfg.world_token)

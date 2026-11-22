@@ -62,11 +62,14 @@ non-private address. Then, in the environment that starts Claude Code:
 
 ```
 set ARMS_WORLD_URL=http://<vm-ip>:47801
-set ARMS_WORLD_TOKEN_FILE=<path to a copy of the token file>
+set ARMS_WORLD_TOKEN_FILE=<absolute path to a copy of the token file>
 ```
 
-The token is at least 32 characters. The agent binds to one interface address, never to all interfaces; keep
-it on a private network. `ARMS_WORLD_URL` must be the other machine's IP address: a host name, loopback
+The token is 32-512 characters of letters, digits and `- . _ ~ + /` (the agent's own tokens are).
+`ARMS_WORLD_TOKEN_FILE` must be an absolute path on a local drive (no relative or `\\server\share` paths); the
+file may be UTF-8 (with or without BOM) or UTF-16 with BOM (what PowerShell's `>` writes) and must hold only the
+token - anything else (a credentials file, JSON, several lines, over 4 KB) is refused with an error and never
+sent. The agent binds to one interface address, never to all interfaces; keep it on a private network. `ARMS_WORLD_URL` must be the other machine's IP address: a host name, loopback
 (`127.x`, `::1`, `localhost`) or one of this PC's own addresses is refused, because a "world" on this PC would be
 your real desktop without the consent dialog.
 
@@ -130,7 +133,7 @@ Environment variables, read when the MCP server starts. Out-of-range numbers are
 | `ARMS_AUDIT_LOG` | `<state dir>\audit.jsonl` | Audit log path |
 | `ARMS_AUDIT_SCREENSHOTS` | `0` | Also save screenshots next to the log |
 | `ARMS_WORLD_URL` | empty | Guest agent URL (VM mode): `http://<vm-ip>:<port>`; host names, loopback and this PC's own addresses are refused |
-| `ARMS_WORLD_TOKEN` / `ARMS_WORLD_TOKEN_FILE` | empty | Guest agent token, or a file containing it |
+| `ARMS_WORLD_TOKEN` / `ARMS_WORLD_TOKEN_FILE` | empty | Guest agent token, or the absolute path of a file containing only it (validated, see above) |
 | `ARMS_WORLD_START_TIMEOUT` | `180` | Seconds to wait for the world (10-1800) |
 | `ARMS_SANDBOX_MEMORY_MB` | `4096` | Sandbox memory (1024-65536) |
 | `ARMS_SANDBOX_VGPU` | `0` | Enable vGPU in the sandbox |

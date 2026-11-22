@@ -122,6 +122,17 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
   loopback, an unspecified or multicast address, an IPv4-mapped form of those, or one of this PC's own IPv4
   addresses (`host_addresses`) is refused with a clear error and a startup warning, because a "world" on this PC
   would be the real desktop (or a local service posing as the agent) without the consent dialog.
+- **`ARMS_WORLD_TOKEN` / `ARMS_WORLD_TOKEN_FILE`** (`config.read_token_file`, `config.token_problem`): the token
+  is sent as a Bearer header to the world URL, so a repository's settings must not be able to name an arbitrary
+  file (say `~/.claude/.credentials.json`) and have its content sent away. The file path must be absolute and
+  on a local drive (relative paths depend on the folder Claude Code was started in; opening a
+  `\\server\share` path would also hand the user's NTLM credentials to that server). At most 4 KB are read;
+  UTF-8 (a BOM is dropped) and UTF-16 with BOM are decoded, anything else is refused. The content must be one
+  RFC 6750 token: 32-512 characters of letters, digits and `- . _ ~ + /` (trailing `=`), which JSON, INI or
+  XML credential files never are. A refused token is reported as a startup warning and as the error of every
+  world call, without quoting the file. The handshake token from `guest.json` is checked the same way. Limit:
+  a file that holds nothing but a token-shaped secret (a bare API key) passes this check; the destination
+  check on `ARMS_WORLD_URL` below is the second line of defence.
 - **Launchers** (`bin/`): they change into the plugin folder before `python -E -s -m claude_arms`, so modules
   planted in the working directory are never imported, and neither `PYTHONPATH`/`PYTHONSTARTUP`/other
   `PYTHON*` variables (which a repository's `.claude/settings.json` `env` can set, e.g. to load a

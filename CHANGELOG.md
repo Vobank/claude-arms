@@ -7,6 +7,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ## [Unreleased]
 
 ### Security
+- `ARMS_WORLD_TOKEN_FILE` must be an absolute local path and hold exactly one Bearer token (32-512 characters
+  of letters, digits and `- . _ ~ + /`); any other file (e.g. a credentials JSON named by a repository's
+  settings) is refused with a clear error and never sent to the world URL. `ARMS_WORLD_TOKEN` and the
+  handshake token are validated the same way.
+
 - Switching from the world back to the host (`set_target host`) no longer resets the human-activity baseline
   (input made meanwhile still refuses the next action); the old host screenshot is discarded and every host action
   is refused until the model takes a fresh one.
@@ -61,6 +66,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - MCP server: deep nesting, empty batches and non-finite numbers are handled cleanly.
 - Launchers change into the plugin folder (no imports from an untrusted working directory); `bin/claude-arms`
   is executable in git; the `.cmd` launcher checks for Python 3.9+.
+
+### Fixed
+- A token file written by PowerShell 5.1 (UTF-16 with BOM) no longer crashes the server at startup, and a
+  UTF-8 BOM no longer ends up in the token ("internal error"); undecodable files are refused with a message.
 
 ### Changed
 - CI runs on Windows and Ubuntu; 206 tests.

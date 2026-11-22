@@ -109,6 +109,8 @@ class HandshakeTest(unittest.TestCase):
                         {"url": "http://evil.example:47801", "token": tok},  # not an IP
                         {"url": "https://172.25.1.9:1", "token": tok},
                         {"url": "http://172.25.1.9:47801", "token": "short"},
+                        {"url": "http://172.25.1.9:47801", "token": "é" * 40},   # breaks the HTTP header
+                        {"url": "http://172.25.1.9:47801", "token": "a b" * 20},
                         {"url": "http://0.0.0.0:47801", "token": tok},
                         {"token": tok}, "garbage", "x" * 20000):
                 self.write(d, bad)

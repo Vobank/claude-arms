@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from dataclasses import dataclass, field
 from typing import List, Mapping, Optional, Tuple
 
@@ -52,6 +53,71 @@ def valid_hotkey(value: str) -> Tuple[str, Optional[str]]:
     return v, None
 
 
+TOKEN_MIN, TOKEN_MAX = 32, 512
+TOKEN_FILE_MAX = 4096  # bytes; a token file is one short line
+
+
+# RFC 6750 "b64token": what a Bearer token may contain. The guest's own tokens (secrets.token_urlsafe) fit it;
+# JSON, INI or XML files (quotes, braces, colons, spaces) do not, so they are never sent as a token.
+_B64TOKEN = re.compile(r"[A-Za-z0-9._~+/-]+=*")
+
+
+def token_problem(token: str) -> Optional[str]:
+    """Why ``token`` is not a guest-agent token, or None: it must be 32-512 characters of the Bearer-token
+    alphabet (letters, digits and - . _ ~ + / with optional trailing =)."""
+    if not TOKEN_MIN <= len(token) <= TOKEN_MAX:
+        return "it must be %d-%d characters long (got %d)" % (TOKEN_MIN, TOKEN_MAX, len(token))
+    if not _B64TOKEN.fullmatch(token):
+        return ("it may contain only letters, digits and - . _ ~ + / (trailing = allowed), no spaces, quotes or "
+                "line breaks")
+    return None
+
+
+def is_absolute_local(path: str, nt: Optional[bool] = None) -> bool:
+    """An absolute path on a local drive: ``C:\\...`` on Windows, ``/...`` elsewhere. Relative paths (resolved
+    against whatever folder Claude Code was started in), drive-relative ``\\x`` / ``C:x`` and network paths
+    (``\\\\server\\share``, ``//server``: opening one sends this user's NTLM credentials to that server) are not."""
+    nt = (os.name == "nt") if nt is None else nt
+    if nt:
+        return len(path) >= 3 and path[0].isascii() and path[0].isalpha() and path[1] == ":" and path[2] in "\\/"
+    return path.startswith("/") and not path.startswith("//")
+
+
+def _decode_token_bytes(raw: bytes) -> str:
+    """Text of a token file: UTF-8 (a BOM is dropped) or UTF-16 with BOM (what PowerShell 5.1's ``>`` and
+    ``Out-File`` write). Raises ValueError for anything else."""
+    if raw.startswith(b"\xef\xbb\xbf"):
+        return raw[3:].decode("utf-8")
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return raw.decode("utf-16")
+    return raw.decode("utf-8")
+
+
+def read_token_file(path: str) -> Tuple[str, Optional[str]]:
+    """(token, problem) for ``ARMS_WORLD_TOKEN_FILE``. The file's content is sent as a Bearer token to the
+    world URL, so only an absolute local path to a small file holding exactly one token-shaped line is used -
+    never e.g. a credentials file named by a repository's settings. The problem text never quotes the file."""
+    what = "ARMS_WORLD_TOKEN_FILE"
+    if not is_absolute_local(path):
+        return "", ("%s must be an absolute path on a local drive (got %r); relative and network paths are "
+                    "refused" % (what, path[:200]))
+    try:
+        with open(path, "rb") as f:
+            raw = f.read(TOKEN_FILE_MAX + 1)
+    except OSError as e:
+        return "", "%s cannot be read (%s)" % (what, e.strerror or type(e).__name__)
+    if len(raw) > TOKEN_FILE_MAX:
+        return "", "%s is larger than %d bytes, so it is not a token file; it was not used" % (what, TOKEN_FILE_MAX)
+    try:
+        token = _decode_token_bytes(raw).strip()
+    except (UnicodeDecodeError, ValueError):
+        return "", "%s is not UTF-8 or UTF-16 (with BOM) text; it was not used" % what
+    problem = token_problem(token)
+    if problem:
+        return "", "%s does not hold a guest-agent token (%s); it was not used" % (what, problem)
+    return token, None
+
+
 def default_state_dir(env: Mapping[str, str]) -> str:
     base = env.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), ".local", "state")
     return os.path.join(base, "claude-arms")
@@ -76,6 +142,7 @@ class Config:
     allow_secrets: bool = False
     world_url: str = ""
     world_token: str = ""
+    world_token_error: Optional[str] = None  # why ARMS_WORLD_TOKEN(_FILE) was not used
     world_start_timeout: int = 180
     sandbox_memory_mb: int = 4096
     sandbox_vgpu: bool = False
@@ -88,16 +155,20 @@ class Config:
     def from_env(cls, env: Optional[Mapping[str, str]] = None) -> "Config":
         env = os.environ if env is None else env
         state_dir = env.get("ARMS_STATE_DIR") or default_state_dir(env)
+        warnings: List[str] = []
+        token_error: Optional[str] = None
         token = env.get("ARMS_WORLD_TOKEN", "").strip()
         token_file = env.get("ARMS_WORLD_TOKEN_FILE", "").strip()
-        if not token and token_file:
-            try:
-                with open(token_file, encoding="utf-8") as f:
-                    token = f.read(4096).strip()
-            except OSError:
-                token = ""
+        if token:
+            problem = token_problem(token)
+            if problem:
+                token, token_error = "", "ARMS_WORLD_TOKEN is not a guest-agent token (%s); it was not used" % problem
+        elif token_file:
+            token, token_error = read_token_file(token_file)
+        if token_error:
+            log.warning("%s", token_error)
+            warnings.append(token_error)
         target = env.get("ARMS_TARGET", "world").strip().lower() or "world"
-        warnings: List[str] = []
         hotkey = DEFAULT_HOTKEY
         if "ARMS_FAILSAFE_HOTKEY" in env:
             hotkey, warning = valid_hotkey(env["ARMS_FAILSAFE_HOTKEY"])
@@ -122,6 +193,7 @@ class Config:
             allow_secrets=_bool(env, "ARMS_ALLOW_SECRETS", False),
             world_url=env.get("ARMS_WORLD_URL", "").strip(),
             world_token=token,
+            world_token_error=token_error,
             world_start_timeout=_int(env, "ARMS_WORLD_START_TIMEOUT", 180, 10, 1800),
             sandbox_memory_mb=_int(env, "ARMS_SANDBOX_MEMORY_MB", 4096, 1024, 65536),
             sandbox_vgpu=_bool(env, "ARMS_SANDBOX_VGPU", False),

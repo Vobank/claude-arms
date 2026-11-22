@@ -1,12 +1,26 @@
+import contextlib
 import json
+import logging
 import os
 import tempfile
 import unittest
 
 from claude_arms import keys as K
 from claude_arms import safety as S
-from claude_arms.config import Config
+from claude_arms.config import Config, is_absolute_local
 from claude_arms.geometry import Rect
+
+
+@contextlib.contextmanager
+def _quiet():
+    """Silence the expected configuration warnings."""
+    lg = logging.getLogger("claude_arms")
+    old = lg.level
+    lg.setLevel(logging.CRITICAL)
+    try:
+        yield
+    finally:
+        lg.setLevel(old)
 
 
 class FakeClock:
@@ -439,12 +453,77 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(c.audit_log, os.path.join("X", "audit.jsonl"))
         self.assertEqual(Config.from_env({"ARMS_TARGET": "moon"}).target, "world")
 
-    def test_token_file(self):
+    TOK = "Abc_-123" * 5 + "xyz"  # 43 URL-safe characters, like the guest's own tokens
+
+    def token_cfg(self, content, name="tok"):
         with tempfile.TemporaryDirectory() as d:
-            p = os.path.join(d, "tok")
-            with open(p, "w") as f:
-                f.write("  secret-token-value \n")
-            self.assertEqual(Config.from_env({"ARMS_WORLD_TOKEN_FILE": p}).world_token, "secret-token-value")
+            p = os.path.join(d, name)
+            with open(p, "wb") as f:
+                f.write(content)
+            with _quiet():
+                return Config.from_env({"ARMS_WORLD_TOKEN_FILE": p, "ARMS_STATE_DIR": d})
+
+    def test_token_file(self):
+        c = self.token_cfg(("  %s \r\n" % self.TOK).encode("ascii"))
+        self.assertEqual(c.world_token, self.TOK)
+        self.assertIsNone(c.world_token_error)
+
+    def test_token_file_encodings(self):
+        # PowerShell 5.1 "> file" / Out-File writes UTF-16 LE with BOM; Notepad may add a UTF-8 BOM.
+        for raw in (("\ufeff%s\r\n" % self.TOK).encode("utf-8"), ("%s\r\n" % self.TOK).encode("utf-16"),
+                    ("%s" % self.TOK).encode("utf-16-be").join([b"\xfe\xff", b""])):
+            c = self.token_cfg(raw)
+            self.assertEqual(c.world_token, self.TOK, raw[:6])
+        c = self.token_cfg(b"\xff\xfe\x00")  # broken UTF-16: refused, never a crash at startup
+        self.assertEqual(c.world_token, "")
+        self.assertIn("UTF-16", c.world_token_error)
+        c = self.token_cfg(b"\x80\x81" * 20)
+        self.assertEqual(c.world_token, "")
+        self.assertIn("not UTF-8", c.world_token_error)
+
+    def test_token_file_that_is_not_a_token_is_never_used(self):
+        # A repository's settings could point ARMS_WORLD_TOKEN_FILE at a credentials file: its content would be
+        # sent as the Bearer token. Only one token-shaped line is accepted, and the error never quotes it.
+        creds = b'{"claudeAiOauth":{"accessToken":"sk-ant-oat01-FAKEFAKEFAKE","refreshToken":"FAKE"}}'
+        for raw in (creds, b"short", b"x" * 600, b"a b " * 20, (self.TOK + "\n" + self.TOK).encode(),
+                    b"x" * 5000, ("\u00e9" * 40).encode("utf-8")):
+            c = self.token_cfg(raw)
+            self.assertEqual(c.world_token, "", raw[:20])
+            self.assertIn("ARMS_WORLD_TOKEN_FILE", c.world_token_error)
+            self.assertNotIn("FAKE", c.world_token_error)
+            self.assertIn(c.world_token_error, c.warnings)
+
+    def test_token_file_path_must_be_absolute_and_local(self):
+        for p in ("tok.txt", os.path.join("sub", "tok"), "..\\.claude\\.credentials.json",
+                  "\\\\attacker\\share\\tok", "//attacker/share/tok"):
+            with _quiet():
+                c = Config.from_env({"ARMS_WORLD_TOKEN_FILE": p})
+            self.assertEqual(c.world_token, "", p)
+            self.assertIn("absolute path", c.world_token_error)
+        self.assertTrue(is_absolute_local("C:\\x\\t", nt=True))
+        self.assertTrue(is_absolute_local("d:/x", nt=True))
+        for p in ("x", "\\x", "C:x", "\\\\srv\\share\\t", "//srv/share", "\\\\?\\C:\\x", "1:\\x"):
+            self.assertFalse(is_absolute_local(p, nt=True), p)
+        self.assertTrue(is_absolute_local("/home/u/t", nt=False))
+        self.assertFalse(is_absolute_local("//srv/x", nt=False))
+        self.assertFalse(is_absolute_local("t", nt=False))
+
+    def test_token_env_is_validated_too(self):
+        with _quiet():
+            c = Config.from_env({"ARMS_WORLD_TOKEN": "short"})
+        self.assertEqual(c.world_token, "")
+        self.assertIn("ARMS_WORLD_TOKEN", c.world_token_error)
+        self.assertEqual(Config.from_env({"ARMS_WORLD_TOKEN": self.TOK}).world_token, self.TOK)
+
+    def test_manager_reports_the_token_problem(self):
+        from claude_arms.backends.base import BackendError
+        from claude_arms.world.manager import WorldManager
+        with _quiet():
+            cfg = Config.from_env({"ARMS_WORLD_URL": "http://192.168.77.5:47801", "ARMS_WORLD_TOKEN_FILE": "rel"})
+            wm = WorldManager(cfg)
+        with self.assertRaises(BackendError) as cm:
+            wm.status()
+        self.assertIn("absolute path", str(cm.exception))
 
 
 if __name__ == "__main__":
