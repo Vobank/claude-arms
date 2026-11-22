@@ -76,6 +76,12 @@ class PROCESSENTRY32W(ctypes.Structure):
                 ("pcPriClassBase", W.LONG), ("dwFlags", W.DWORD), ("szExeFile", W.WCHAR * 260)]
 
 
+class GUITHREADINFO(ctypes.Structure):
+    _fields_ = [("cbSize", W.DWORD), ("flags", W.DWORD), ("hwndActive", W.HWND), ("hwndFocus", W.HWND),
+                ("hwndCapture", W.HWND), ("hwndMenuOwner", W.HWND), ("hwndMoveSize", W.HWND),
+                ("hwndCaret", W.HWND), ("rcCaret", W.RECT)]
+
+
 MONITORENUMPROC = ctypes.WINFUNCTYPE(W.BOOL, HMONITOR, W.HDC, ctypes.POINTER(W.RECT), W.LPARAM)
 WNDENUMPROC = ctypes.WINFUNCTYPE(W.BOOL, W.HWND, W.LPARAM)
 
@@ -101,6 +107,8 @@ MapVirtualKeyW = _proto(user32, "MapVirtualKeyW", W.UINT, W.UINT, W.UINT)
 GetAsyncKeyState = _proto(user32, "GetAsyncKeyState", W.SHORT, ctypes.c_int)
 GetLastInputInfo = _proto(user32, "GetLastInputInfo", W.BOOL, ctypes.POINTER(LASTINPUTINFO))
 EnumWindows = _proto(user32, "EnumWindows", W.BOOL, WNDENUMPROC, W.LPARAM)
+EnumChildWindows = _proto(user32, "EnumChildWindows", W.BOOL, W.HWND, WNDENUMPROC, W.LPARAM)
+GetGUIThreadInfo = _proto(user32, "GetGUIThreadInfo", W.BOOL, W.DWORD, ctypes.POINTER(GUITHREADINFO))
 IsWindow = _proto(user32, "IsWindow", W.BOOL, W.HWND)
 IsWindowVisible = _proto(user32, "IsWindowVisible", W.BOOL, W.HWND)
 IsIconic = _proto(user32, "IsIconic", W.BOOL, W.HWND)
@@ -174,6 +182,7 @@ DI_NORMAL = 3
 GWL_EXSTYLE = -20
 WS_EX_TOOLWINDOW = 0x00000080
 WS_EX_APPWINDOW = 0x00040000
+GA_PARENT = 1
 GA_ROOT = 2
 GA_ROOTOWNER = 3
 SW_RESTORE = 9

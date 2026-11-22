@@ -113,5 +113,16 @@ class Backend(abc.ABC):
         """Window class of the foreground window, or None if unknown."""
         return None
 
+    def foreground_info(self) -> Optional[Dict]:
+        """The foreground window right now, for the host shell rule (:func:`claude_arms.safety.shell_window`):
+        ``process`` (image name, read fresh - never cached by pid), ``class``, ``title``; ``children`` (child window
+        classes) for dialogs and ``focus`` (classes from the focused control up) where the backend looks. None if
+        there is no foreground window or it cannot be read (the host then refuses keyboard input)."""
+        return None
+
+    def window_info_at(self, x: int, y: int) -> Optional[Dict]:
+        """Like :meth:`foreground_info` for the top-level window under (x, y) (physical); None if unknown."""
+        return None
+
     def close(self) -> None:  # pragma: no cover - optional hook
         """Release resources."""

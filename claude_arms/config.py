@@ -352,6 +352,7 @@ class Config:
     failsafe_hotkey: str = DEFAULT_HOTKEY
     yield_to_human: bool = True
     allow_secrets: bool = False
+    allow_host_shell: bool = False  # ARMS_ALLOW_HOST_SHELL: keyboard input into host shells / launchers (dangerous)
     consent_idle_minutes: int = 30  # host permission lapses after this long without host use
     world_url: str = ""
     world_token: str = ""
@@ -415,6 +416,7 @@ class Config:
             failsafe_hotkey=hotkey,
             yield_to_human=_bool(env, "ARMS_YIELD_TO_HUMAN", True),
             allow_secrets=_bool(env, "ARMS_ALLOW_SECRETS", False),
+            allow_host_shell=_bool(env, "ARMS_ALLOW_HOST_SHELL", False),
             consent_idle_minutes=_int(env, "ARMS_CONSENT_IDLE_MINUTES", 30, 1, 1440),
             world_url=env.get("ARMS_WORLD_URL", "").strip(),
             world_token=token,

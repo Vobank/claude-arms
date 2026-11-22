@@ -33,6 +33,9 @@ class FakeBackend(Backend):
              "rect": [1500, 300, 400, 600], "minimized": True, "maximized": False, "foreground": False},
         ]
         self.fg_class: Optional[str] = "Notepad"
+        # What foreground_info() / window_info_at() report (tests replace it; None = cannot be identified).
+        self.fg_info: Optional[Dict] = {"process": "notepad.exe", "class": "Notepad", "title": "Untitled - Notepad"}
+        self.point_info = None  # callable (x, y) -> info for window_info_at; default: the foreground window
         self.after_chunk = None  # tests: called after each typed chunk / key combo / wheel notch
         self._lock = threading.Lock()
 
@@ -117,6 +120,14 @@ class FakeBackend(Backend):
 
     def foreground_class(self) -> Optional[str]:
         return self.fg_class
+
+    def foreground_info(self) -> Optional[Dict]:
+        return dict(self.fg_info) if self.fg_info is not None else None
+
+    def window_info_at(self, x: int, y: int) -> Optional[Dict]:
+        if self.point_info is not None:
+            return self.point_info(x, y)
+        return self.foreground_info()
 
     def list_windows(self) -> List[Dict]:
         return [dict(w) for w in self.windows]

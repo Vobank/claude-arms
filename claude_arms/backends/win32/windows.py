@@ -75,6 +75,77 @@ def foreground_class() -> Optional[str]:
     return _class(fg) or None
 
 
+def process_name_now(pid: int) -> str:
+    """Image name of ``pid`` read now (no cache: a reused pid must never inherit an old name); "" if unreadable."""
+    if not pid:
+        return ""
+    h = api.OpenProcess(api.PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not h:
+        return ""
+    try:
+        buf = ctypes.create_unicode_buffer(1024)
+        size = W.DWORD(len(buf))
+        if api.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)):
+            return ntpath.basename(buf.value)
+        return ""
+    finally:
+        api.CloseHandle(h)
+
+
+def _child_classes(hwnd, limit: int = 128) -> List[str]:
+    out: List[str] = []
+
+    def cb(child, lparam):
+        out.append(_class(child))
+        return len(out) < limit
+
+    proc = api.WNDENUMPROC(cb)
+    api.EnumChildWindows(hwnd, proc, 0)
+    return out
+
+
+def _focus_chain(tid: int, top, limit: int = 16) -> List[str]:
+    """Classes from the thread's focused control up to ``top``."""
+    gti = api.GUITHREADINFO()
+    gti.cbSize = ctypes.sizeof(gti)
+    if not api.GetGUIThreadInfo(tid, ctypes.byref(gti)) or not gti.hwndFocus:
+        return []
+    out: List[str] = []
+    h = gti.hwndFocus
+    while h and len(out) < limit:
+        out.append(_class(h))
+        if h == top:
+            break
+        h = api.GetAncestor(h, api.GA_PARENT)
+    return out
+
+
+def window_info(hwnd) -> Optional[Dict]:
+    """What the host shell rule needs about the top-level window ``hwnd`` (see Backend.foreground_info)."""
+    if not hwnd:
+        return None
+    pid = W.DWORD()
+    tid = api.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    cls = _class(hwnd)
+    info: Dict = {"process": process_name_now(pid.value), "class": cls, "title": _text(hwnd)[:200]}
+    if cls == "#32770":  # a dialog: its controls tell the Run dialog apart (titles are localised)
+        info["children"] = _child_classes(hwnd)
+    if info["process"].lower() == "explorer.exe" and tid:
+        info["focus"] = _focus_chain(tid, hwnd)
+    return info
+
+
+def foreground_info() -> Optional[Dict]:
+    return window_info(api.GetForegroundWindow())
+
+
+def window_info_at(x: int, y: int) -> Optional[Dict]:
+    h = api.WindowFromPoint(W.POINT(x, y))
+    if not h:
+        return None
+    return window_info(api.GetAncestor(h, api.GA_ROOT) or h)
+
+
 def _cloaked(hwnd) -> bool:
     if api.DwmGetWindowAttribute is None:
         return False

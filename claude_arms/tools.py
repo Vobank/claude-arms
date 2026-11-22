@@ -23,8 +23,10 @@ from .backends.base import BUTTONS, Backend, BackendError, BackendUnavailable, I
 from .config import Config, valid_hotkey
 from .geometry import GeometryError, Rect, View, full_view, zoom_view
 from .sanitize import clean
-from .safety import (AuditLog, HostGuard, HostTypingTail, RateLimiter, SafetyError, check_host_combos,
-                     check_target_point, has_alt_f4, secret_guard, spell_keys, summarize_args)
+from .safety import (HOST_SHELL_HINT, AuditLog, HostGuard, HostTypingTail, RateLimiter, SafetyError,
+                     check_host_combos, check_host_shell_keys, check_host_shell_pointer, check_host_shell_text,
+                     check_target_point, has_alt_f4, host_shell_refusal, only_leave_combos, secret_guard, spell_keys,
+                     summarize_args)
 
 log = logging.getLogger("claude_arms")
 
@@ -460,9 +462,44 @@ class Session:
                           "args": summarize_args(tool, args, self.target)})
         return ToolError(str(e))
 
+    # --- host shells and launchers (the primary host rule, safety.shell_window) ---
+    def _shell_rule(self) -> bool:
+        return self.target == "host" and not self.cfg.allow_host_shell
+
+    @staticmethod
+    def _foreground(be: Backend) -> Optional[Dict]:
+        try:
+            return be.foreground_info()
+        except Exception:
+            return None  # unknown: refused
+
+    @staticmethod
+    def _window_at(be: Backend, x: int, y: int) -> Optional[Dict]:
+        try:
+            return be.window_info_at(x, y)
+        except Exception:
+            return None
+
+    def _shell_watch(self, be: Backend, abort, stopped: List[str]):
+        """The abort check for host keyboard input: the guard's watcher plus the shell rule, before every combo /
+        text chunk - so input stops as soon as a shell or launcher comes to the front (or the window in front can no
+        longer be identified), e.g. after the rate limiter waited or a key opened one."""
+        def check() -> Optional[str]:
+            reason = abort() if abort is not None else None
+            if reason:
+                return reason
+            if host_shell_refusal(self._foreground(be)):
+                stopped.append("x")
+                return ("a command shell or launcher came to the front (or the window in front could not be "
+                        "identified)")
+            return None
+        return check
+
     # --- the action pipeline ---
-    def _act(self, tool: str, args: Dict, fn: Callable[..., str], keyboard: bool = False) -> List[Dict]:
-        """Run ``fn(backend, abort)``; ``abort`` is the host guard's watcher (None in the world)."""
+    def _act(self, tool: str, args: Dict, fn: Callable[..., str], keyboard: bool = False,
+             shell_watch: bool = False) -> List[Dict]:
+        """Run ``fn(backend, abort)``; ``abort`` is the host guard's watcher (None in the world). ``shell_watch``:
+        keyboard input that the host shell rule applies to (checked again before every combo / chunk)."""
         be = self.backend()
         guard = self.guard if self.target == "host" else None
         try:
@@ -477,13 +514,22 @@ class Session:
                 raise self._refuse(tool, args, e)
         entry = {"tool": tool, "target": self.target, "args": summarize_args(tool, args, self.target)}
         aborted: Optional[str] = None
+        abort = guard.watcher(keyboard) if guard is not None else None
+        shell_stopped: List[str] = []
+        if guard is not None and shell_watch and self._shell_rule():
+            abort = self._shell_watch(be, abort, shell_stopped)
         try:
-            summary = fn(be, guard.watcher(keyboard) if guard is not None else None)
+            summary = fn(be, abort)
         except InputAborted as e:
-            aborted = e.reason
+            if not shell_stopped:
+                aborted = e.reason  # human activity / fail-safe: the next action is refused once
             self.audit.write(dict(entry, result="aborted", done=e.done, total=e.total, reason=e.reason[:200]))
-            hint = (" Stop and tell the user." if guard is not None and guard.tripped else
-                    " Take a screenshot to see the current state; if the user is working, stop and ask them.")
+            if shell_stopped:
+                hint = " Take a screenshot to see what is in front." + HOST_SHELL_HINT
+            elif guard is not None and guard.tripped:
+                hint = " Stop and tell the user."
+            else:
+                hint = " Take a screenshot to see the current state; if the user is working, stop and ask them."
             raise ToolError(str(e) + hint)
         except ToolError as e:
             self.audit.write(dict(entry, result="error", error=str(e)[:300]))
@@ -561,8 +607,18 @@ class Session:
             raise ToolError("modifiers may only contain ctrl, alt, shift, win")
 
         host = self.target == "host"
+        # A right / middle click pastes into consoles and terminals: the shell rule applies to it.
+        pointer_rule = self._shell_rule() and button in ("right", "middle")
+        what = "a %s-click" % button
+        if pointer_rule:
+            try:
+                check_host_shell_pointer(self._window_at(self.backend(), px, py), what)
+            except SafetyError as e:
+                raise self._refuse("click", args, e)
 
         def do(be: Backend, abort) -> str:
+            if pointer_rule:  # again after the rate limiter: the window under the pointer may have changed
+                check_host_shell_pointer(self._window_at(be, px, py), what)
             if host:
                 self.host_tail.mark()  # the caret may move: later text counts in any order (denylist)
             be.click(px, py, button, count, mods)
@@ -590,8 +646,18 @@ class Session:
             raise ToolError("button must be left, right or middle")
 
         host = self.target == "host"
+        # Dropping onto a console / terminal inserts the dragged text: the shell rule applies to the drop point.
+        pointer_rule = self._shell_rule()
+        what = "a drag that drops"
+        if pointer_rule:
+            try:
+                check_host_shell_pointer(self._window_at(self.backend(), p2[0], p2[1]), what)
+            except SafetyError as e:
+                raise self._refuse("drag", args, e)
 
         def do(be: Backend, abort) -> str:
+            if pointer_rule:
+                check_host_shell_pointer(self._window_at(be, p2[0], p2[1]), what)
             if host:
                 self.host_tail.mark()
             be.drag(p1[0], p1[1], p2[0], p2[1], button, abort=abort)
@@ -627,8 +693,10 @@ class Session:
             raise self._refuse("type_text", args, e)
         host = self.target == "host"
         if host:
-            self.backend()  # fail-safe first
+            be = self.backend()  # fail-safe first
             try:
+                if self._shell_rule():
+                    check_host_shell_text(self._foreground(be))
                 self.host_tail.check_text(text)
             except SafetyError as e:
                 raise self._refuse("type_text", args, e)
@@ -638,7 +706,7 @@ class Session:
                 self.host_tail.add_text(text)  # also when stopped part-way: stricter, never weaker
             be.type_text(text, abort=abort)
             return "Typed %d characters." % len(text)
-        return self._act("type_text", args, do, keyboard=True)
+        return self._act("type_text", args, do, keyboard=True, shell_watch=True)
 
     def t_press_keys(self, args: Dict) -> List[Dict]:
         keys = args.get("keys")
@@ -659,11 +727,14 @@ class Session:
                 fg = None  # unknown counts as the desktop for alt+f4
             try:
                 check_host_combos(combos, fg)
+                if self._shell_rule():
+                    check_host_shell_keys(combos, self._foreground(be))
                 tail = self.host_tail.check_keys(combos)
             except SafetyError as e:
                 raise self._refuse("press_keys", args, e)
 
         recheck = self.target == "host" and has_alt_f4(combos)
+        watch = not only_leave_combos(combos)  # alt+tab, esc ... may leave a shell window
 
         def do(be: Backend, abort) -> str:
             if recheck:  # the foreground may have changed while the rate limiter waited
@@ -676,7 +747,7 @@ class Session:
                 self.host_tail.add(tail)
             be.press_keys(combos, abort=abort)
             return "Pressed %s." % " ".join("+".join(c) for c in combos)
-        return self._act("press_keys", args, do, keyboard=True)
+        return self._act("press_keys", args, do, keyboard=True, shell_watch=watch)
 
     def t_list_windows(self, args: Dict) -> List[Dict]:
         be = self.backend()
@@ -811,6 +882,12 @@ class Session:
                     % consent.stop_hint(self.cfg.failsafe_corner, valid_hotkey(self.cfg.failsafe_hotkey)[0]))
             if not self.cfg.yield_to_human:
                 msg += " ARMS_YIELD_TO_HUMAN=0: you will NOT be stopped when the user touches the mouse/keyboard."
+            if self.cfg.allow_host_shell:
+                msg += (" ARMS_ALLOW_HOST_SHELL=1: you may type into host shells - be extremely careful, commands "
+                        "there act on the user's real computer.")
+            else:
+                msg += (" Keyboard input into command shells, terminals and launchers (cmd, PowerShell, the Run "
+                        "dialog, Task Manager, Start/search) is refused on the host.")
         return [text_block(msg)]
 
     def call(self, name: str, args: Dict) -> List[Dict]:

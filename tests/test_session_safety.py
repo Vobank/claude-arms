@@ -710,6 +710,159 @@ class DenylistTest(Base):
         self.assertIn("shutdown", self.world.be.typed)
 
 
+CMD = {"process": "cmd.exe", "class": "ConsoleWindowClass", "title": "Command Prompt"}
+NOTEPAD = {"process": "notepad.exe", "class": "Notepad", "title": "Untitled - Notepad"}
+RUN_DIALOG = {"process": "explorer.exe", "class": "#32770", "title": "Выполнить",
+              "children": ["Static", "Static", "ComboBox", "Edit", "Button", "Button", "Button"]}
+
+
+class HostShellRuleTest(Base):
+    """The primary host rule: no keyboard input while a command shell or launcher is in front."""
+
+    SHELLS = ("cmd.exe", "powershell.exe", "pwsh.exe", "powershell_ise.exe", "WindowsTerminal.exe", "wt.exe",
+              "OpenConsole.exe", "conhost.exe", "bash.exe", "wsl.exe", "wslhost.exe", "mintty.exe", "alacritty.exe",
+              "wezterm-gui.exe", "putty.exe", "kitty.exe", "mmc.exe", "Taskmgr.exe", "SearchHost.exe",
+              "StartMenuExperienceHost.exe", "PowerToys.PowerLauncher.exe")
+
+    def refused(self, s, tool, args, needle="ARMS_ALLOW_HOST_SHELL=1"):
+        with self.assertRaises(ToolError, msg=(tool, args)) as cm:
+            s.call(tool, dict(args, screenshot=False))
+        self.assertIn(needle, str(cm.exception))
+        return str(cm.exception)
+
+    def sent(self):
+        return [e for e in self.host.log if e["op"] in ("keys", "type", "click", "drag")]
+
+    def test_keyboard_input_into_shells_and_launchers_is_refused(self):
+        s = self.host_session()
+        for proc in self.SHELLS:
+            self.host.fg_info = {"process": proc, "class": "Whatever", "title": "x"}
+            for tool, args in (("type_text", {"text": "dir\n"}), ("press_keys", {"keys": "d i r enter"}),
+                               ("press_keys", {"keys": "ctrl+v"}), ("press_keys", {"keys": "shift+insert"}),
+                               ("press_keys", {"keys": "up enter"}), ("press_keys", {"keys": "ctrl+c"})):
+                msg = self.refused(s, tool, args)
+                self.assertIn("off-limits", msg)
+                self.assertIn(proc.lower(), msg)
+        self.assertEqual(self.sent(), [])
+        self.assertTrue(all(e["result"] == "refused" for e in self.audit() if e.get("tool") in ("type_text",
+                                                                                                "press_keys")))
+
+    def test_console_classes_the_run_dialog_and_the_explorer_address_bar(self):
+        s = self.host_session()
+        for info in ({"process": "python.exe", "class": "ConsoleWindowClass", "title": "py"},
+                     {"process": "foo.exe", "class": "CASCADIA_HOSTING_WINDOW_CLASS", "title": "t"},
+                     RUN_DIALOG,
+                     dict(RUN_DIALOG, process="Taskmgr.exe", title="Create new task"),
+                     dict(RUN_DIALOG, process="rundll32.exe", title="Something localised"),
+                     {"process": "explorer.exe", "class": "#32770", "title": "Run", "children": []},
+                     {"process": "explorer.exe", "class": "CabinetWClass", "title": "Downloads",
+                      "focus": ["Edit", "ComboBox", "ComboBoxEx32", "Address Band Root", "ReBarWindow32"]}):
+            self.host.fg_info = info
+            self.refused(s, "type_text", {"text": "notepad"})
+        # ordinary dialogs and Explorer's file list are fine
+        for info in ({"process": "explorer.exe", "class": "#32770", "title": "Delete File",
+                      "children": ["Button", "Button", "Static", "DirectUIHWND"]},
+                     {"process": "explorer.exe", "class": "CabinetWClass", "title": "Downloads",
+                      "focus": ["DirectUIHWND", "SHELLDLL_DefView", "CabinetWClass"]},
+                     {"process": "notepad.exe", "class": "#32770", "title": "Save As", "children": ["ComboBox"]}):
+            self.host.fg_info = info
+            s.call("type_text", {"text": "report.txt", "screenshot": False})
+
+    def test_an_unidentified_window_is_refused(self):
+        s = self.host_session()
+        for info in (None, {"process": "", "class": "X", "title": ""}):
+            self.host.fg_info = info
+            self.refused(s, "type_text", {"text": "hello"}, "cannot be identified")
+            self.refused(s, "press_keys", {"keys": "a"}, "cannot be identified")
+        self.assertEqual(self.sent(), [])
+
+    def test_launcher_keys(self):
+        s = self.host_session()
+        self.refused(s, "press_keys", {"keys": "win+r"}, "Run dialog")
+        for keys in ("win c m d enter", "ctrl+shift+esc t", "alt+tab d i r", "win+1 d i r enter", "ctrl+esc a"):
+            self.refused(s, "press_keys", {"keys": keys}, "LAST key")
+        for keys in ("win", "ctrl+shift+esc", "alt+tab", "win+e", "a b win+d"):
+            s.call("press_keys", {"keys": keys, "screenshot": False})
+        self.host.fg_info = {"process": "explorer.exe", "class": "CabinetWClass", "title": "Downloads"}
+        for keys in ("alt+d", "ctrl+l", "f4"):
+            self.refused(s, "press_keys", {"keys": keys}, "address bar")
+        s.call("press_keys", {"keys": "ctrl+f", "screenshot": False})  # the search box is fine
+        self.host.fg_info = dict(NOTEPAD, process="chrome.exe")
+        s.call("press_keys", {"keys": "ctrl+l", "screenshot": False})  # a browser's address bar is not a shell
+
+    def test_keys_that_only_leave_a_shell_are_allowed(self):
+        s = self.host_session()
+        self.host.fg_info = CMD
+        for keys in ("alt+tab", "esc", "win+d", "alt+shift+tab", "alt+esc"):
+            s.call("press_keys", {"keys": keys, "screenshot": False})
+        self.refused(s, "press_keys", {"keys": "esc enter"})
+
+    def test_a_shell_coming_to_the_front_mid_call_stops_the_input(self):
+        s = self.host_session()
+        text = "abcdefghij" * 10
+        chunks = []
+
+        def launch():
+            chunks.append(1)
+            if len(chunks) == 2:
+                self.host.fg_info = CMD
+        self.host.after_chunk = launch
+        msg = self.refused(s, "type_text", {"text": text}, "STOPPED")
+        self.assertIn("ARMS_ALLOW_HOST_SHELL", msg)
+        self.assertEqual(len(self.host.typed), 40)
+        self.host.after_chunk = None
+        # the stop was not human activity: once Notepad is back, the next step works without a forced look
+        self.host.fg_info = NOTEPAD
+        s.call("type_text", {"text": "ok", "screenshot": False})
+        chunks.clear()
+        self.host.after_chunk = launch
+        self.refused(s, "press_keys", {"keys": "a b c d e"}, "STOPPED")
+        self.assertEqual(self.host.log[-1]["combos"], [["a"], ["b"]])
+
+    def test_the_foreground_is_checked_again_after_the_rate_limit_wait(self):
+        s = self.host_session()
+        real = s.rate.acquire
+
+        def acquire():
+            real()
+            self.host.fg_info = CMD  # the window changed while the rate limiter waited
+        s.rate.acquire = acquire
+        self.refused(s, "type_text", {"text": "dir\n"}, "STOPPED")
+        self.assertEqual(self.host.typed, "")
+
+    def test_right_and_middle_clicks_and_drops_on_a_shell(self):
+        s = self.host_session()
+        self.host.point_info = lambda x, y: CMD if x < 1000 else NOTEPAD
+        for button in ("right", "middle"):
+            self.refused(s, "click", {"x": 100, "y": 100, "button": button}, "-click on cmd.exe")
+        self.refused(s, "drag", {"x": 1200, "y": 300, "to_x": 100, "to_y": 100}, "drops on cmd.exe")
+        self.assertEqual(self.sent(), [])
+        s.call("click", {"x": 100, "y": 100, "screenshot": False})  # a left click only focuses / selects
+        s.call("click", {"x": 1200, "y": 300, "button": "right", "screenshot": False})
+        s.call("drag", {"x": 100, "y": 100, "to_x": 1200, "to_y": 300, "screenshot": False})
+        self.host.point_info = lambda x, y: None
+        self.refused(s, "click", {"x": 100, "y": 100, "button": "right"}, "cannot be identified")
+
+    def test_opt_in_lifts_the_rule_but_keeps_the_denylist_and_is_listed(self):
+        from claude_arms import consent
+        s = self.host_session(ARMS_ALLOW_HOST_SHELL="1")
+        self.host.fg_info = CMD
+        s.call("type_text", {"text": "dir\n", "screenshot": False})
+        s.call("press_keys", {"keys": "win+r", "screenshot": False})
+        self.refused(s, "type_text", {"text": "shutdown /s /t 0\n"}, "shuts down")
+        self.assertIn("ARMS_ALLOW_HOST_SHELL=1", s.call("set_target", {"target": "host"})[0]["text"])
+        weak = consent.weakened_settings(Config.from_env({"ARMS_ALLOW_HOST_SHELL": "1"}))
+        self.assertTrue(any(w.startswith("ARMS_ALLOW_HOST_SHELL=1") and "DANGEROUS" in w for w in weak), weak)
+        self.assertFalse(any("ALLOW_HOST_SHELL" in w for w in consent.weakened_settings(Config.from_env({}))))
+
+    def test_the_world_is_unaffected(self):
+        s = self.session()
+        self.world.be.fg_info = CMD
+        s.call("type_text", {"text": "dir\n", "screenshot": False})
+        s.call("press_keys", {"keys": "win+r c m d enter", "screenshot": False})
+        self.assertEqual(self.world.be.typed, "dir\n")
+
+
 class RateAndAuditTest(Base):
     def test_rate_limit_is_wired(self):
         s = self.session(ARMS_RATE_LIMIT="1", ARMS_RATE_BURST="1")

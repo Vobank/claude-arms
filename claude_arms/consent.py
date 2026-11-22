@@ -97,6 +97,10 @@ def weakened_settings(cfg) -> List[str]:
     the human must see them before clicking Allow."""
     from .config import DEFAULT_HOTKEY, is_default_hotkey, valid_hotkey
     out = []
+    if getattr(cfg, "allow_host_shell", False):
+        out.append("ARMS_ALLOW_HOST_SHELL=1 (DANGEROUS): Claude may type into command prompts, PowerShell, terminals, "
+                   "the Run dialog and Task Manager on this PC - commands there run with your rights, and only a "
+                   "weak text filter stands in the way.")
     if not getattr(cfg, "failsafe_corner", True):
         out.append("ARMS_FAILSAFE_CORNER=0: moving the mouse into a screen corner does NOT stop Claude (only the "
                    "hotkey does).")

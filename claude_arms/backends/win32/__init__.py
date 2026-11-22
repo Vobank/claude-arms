@@ -65,6 +65,12 @@ class Win32Backend(Backend):
     def foreground_class(self) -> Optional[str]:
         return self._windows.foreground_class()
 
+    def foreground_info(self) -> Optional[Dict]:
+        return self._windows.foreground_info()
+
+    def window_info_at(self, x: int, y: int) -> Optional[Dict]:
+        return self._windows.window_info_at(x, y)
+
     # --- host-only probes used by the safety guard ---
     def last_input_tick(self) -> int:
         info = self._api.LASTINPUTINFO()

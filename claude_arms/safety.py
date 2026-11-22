@@ -301,6 +301,148 @@ def check_host_keys(combos: Sequence[Sequence[str]], foreground_class: Optional[
         check_host_text(spelled)
 
 
+# --- host shells and launchers: the primary rule -------------------------------------------------
+#
+# Whatever reaches a command shell or launcher on the real desktop runs as the user, and no string check can tell
+# every command that shuts down, wipes or leaks something. So on the host, keyboard input is refused while one of
+# them is in front (unless the user set ARMS_ALLOW_HOST_SHELL=1). The foreground window is identified at the
+# moment of each input call and again before every combo / text chunk (backends call the abort check), by its
+# program (GetWindowThreadProcessId + QueryFullProcessImageNameW), its class and, for dialogs, its structure.
+
+SHELL_PROCESSES = frozenset({
+    # shells, consoles and terminals
+    "cmd.exe", "powershell.exe", "pwsh.exe", "powershell_ise.exe", "windowsterminal.exe", "wt.exe",
+    "openconsole.exe", "conhost.exe", "bash.exe", "sh.exe", "zsh.exe", "fish.exe", "nu.exe", "git-bash.exe",
+    "wsl.exe", "wslhost.exe", "ubuntu.exe", "debian.exe", "kali.exe", "mintty.exe", "alacritty.exe",
+    "wezterm.exe", "wezterm-gui.exe", "putty.exe", "kitty.exe", "conemu.exe", "conemu64.exe", "cmder.exe",
+    "hyper.exe", "tabby.exe", "warp.exe", "mobaxterm.exe", "fluentterminal.app.exe",
+    # launchers: Task Manager (Run new task), MMC consoles, Start / search, PowerToys Run and similar
+    "taskmgr.exe", "mmc.exe", "searchhost.exe", "searchapp.exe", "searchui.exe", "startmenuexperiencehost.exe",
+    "powertoys.powerlauncher.exe", "flow.launcher.exe", "keypirinha.exe", "keypirinha-x64.exe",
+})
+# Window classes of console / terminal windows, whatever process owns them.
+SHELL_WINDOW_CLASSES = frozenset({"consolewindowclass", "cascadia_hosting_window_class", "pseudoconsolewindow",
+                                  "mintty", "virtualconsoleclass", "putty", "kitty"})
+# The Run dialog (win+r, Task Manager's "Run new task", rundll32 shell32.dll,#61) is a #32770 dialog with an edit
+# combo box in one of these processes; its title is localised, so the structure decides (titles are a fallback).
+RUN_DIALOG_HOSTS = frozenset({"explorer.exe", "taskmgr.exe", "rundll32.exe"})
+RUN_DIALOG_TITLES = frozenset({"run", "create new task", "выполнить", "создать задачу", "ausführen",
+                               "neuen task erstellen", "exécuter", "créer une tâche", "ejecutar", "esegui"})
+# File Explorer's address bar runs what is typed into it (cmd, shutdown /s ...).
+EXPLORER_ADDRESS_CLASSES = frozenset({"address band root"})
+_EXPLORER_ADDRESS_KEYS = (frozenset({"alt", "d"}), frozenset({"ctrl", "l"}), frozenset({"f4"}))
+# Keys that bring another window to the front or open a launcher: on the host they must be the last key of a
+# press_keys call, so the next call is checked against the window they bring up.
+_SWITCH_COMBOS = (frozenset({"alt", "tab"}), frozenset({"alt", "esc"}), frozenset({"ctrl", "esc"}),
+                  frozenset({"ctrl", "shift", "esc"}))
+# Keys that only leave a shell window (allowed while one is in front).
+_LEAVE_COMBOS = (frozenset({"alt", "tab"}), frozenset({"alt", "shift", "tab"}), frozenset({"alt", "esc"}),
+                 frozenset({"win", "d"}), frozenset({"win", "tab"}), frozenset({"esc"}))
+_LAUNCHER_COMBOS = ((frozenset({"win", "r"}), "win+r opens the Run dialog, a command launcher"),)
+
+HOST_SHELL_HINT = (
+    " Command shells, terminals and launchers (cmd, PowerShell, Windows Terminal, WSL, the Run dialog, Task Manager, "
+    "MMC, Start/search) are off-limits for keyboard input on the user's real desktop by default: whatever is typed "
+    "there runs as the user. Do shell work in the parallel world (world_start), or ask the user to run the command "
+    "themselves. Only the user can lift this, by starting Claude Code with ARMS_ALLOW_HOST_SHELL=1 (dangerous).")
+
+
+def _proc(info: Dict) -> str:
+    return str(info.get("process") or "").strip().lower()
+
+
+def shell_window(info: Optional[Dict]) -> Optional[str]:
+    """What makes the window ``info`` describes a shell or launcher (a short label), else None.
+
+    ``info`` comes from :meth:`Backend.foreground_info` / :meth:`Backend.window_info_at`: ``process`` (image name),
+    ``class``, ``title`` and, where the backend looked, ``children`` (classes of child windows, for dialogs) and
+    ``focus`` (classes from the focused control up to the window, for File Explorer). None or a window whose program
+    cannot be identified counts as unknown and is refused by the callers.
+    """
+    if not info:
+        return None
+    proc, cls = _proc(info), str(info.get("class") or "").lower()
+    if proc in SHELL_PROCESSES:
+        return proc
+    if cls in SHELL_WINDOW_CLASSES:
+        return "a console window (%s)" % (proc or cls)
+    if cls == "#32770":
+        children = {str(c).lower() for c in info.get("children") or ()}
+        title = str(info.get("title") or "").strip().lower().rstrip(".:")
+        if (proc in RUN_DIALOG_HOSTS and "combobox" in children) or title in RUN_DIALOG_TITLES:
+            return "the Run dialog"
+    if proc == "explorer.exe" and any(str(c).lower() in EXPLORER_ADDRESS_CLASSES for c in info.get("focus") or ()):
+        return "the File Explorer address bar"
+    return None
+
+
+def _unknown(info: Optional[Dict]) -> bool:
+    return not info or not _proc(info)
+
+
+def host_shell_refusal(info: Optional[Dict], what: str = "keyboard input", pointer: bool = False) -> Optional[str]:
+    """The refusal message for ``what`` going to the window ``info`` (the foreground window, or with ``pointer`` the
+    window under the pointer), or None if that window is fine."""
+    if _unknown(info):
+        where = "the window under the pointer" if pointer else "the window in front"
+        return ("refused on the user's real desktop: %s while the program of %s cannot be identified (switching "
+                "windows, a secure desktop, or a protected process). Take a screenshot and try again once an "
+                "ordinary app window is there." % (what, where)) + HOST_SHELL_HINT
+    label = shell_window(info)
+    if label:
+        where = ("on %s" % label) if pointer else ("while %s is in front" % label)
+        return "refused on the user's real desktop: %s %s." % (what, where) + HOST_SHELL_HINT
+    return None
+
+
+def check_host_shell_text(info: Optional[Dict]) -> None:
+    """type_text on the host: refused while a shell / launcher (or an unidentified window) is in front."""
+    msg = host_shell_refusal(info)
+    if msg:
+        raise SafetyError(msg)
+
+
+def only_leave_combos(combos: Sequence[Sequence[str]]) -> bool:
+    """True if every combo only leaves the window in front (alt+tab, win+d, esc ...)."""
+    return all(any(_family(c) == keys for keys in _LEAVE_COMBOS) for c in combos)
+
+
+def check_host_shell_keys(combos: Sequence[Sequence[str]], info: Optional[Dict]) -> None:
+    """press_keys on the host, the shell rule: no win+r; keys that switch windows or open a launcher only as the
+    last key of the call; while a shell / launcher is in front only keys that leave it; no File Explorer
+    address-bar shortcuts."""
+    fams = [_family(c) for c in combos]
+    for fam in fams:
+        for keys, why in _LAUNCHER_COMBOS:
+            if keys <= fam:
+                raise SafetyError("refused on the user's real desktop: %s." % why + HOST_SHELL_HINT)
+    for fam in fams[:-1]:
+        if "win" in fam or any(keys <= fam for keys in _SWITCH_COMBOS):
+            raise SafetyError(
+                "refused on the user's real desktop: %s brings another window (or a launcher) to the front; send it "
+                "as the LAST key of a press_keys call, take a screenshot, and continue in the next call (which is "
+                "checked against the new window)." % "+".join(sorted(fam)))
+    if only_leave_combos(combos):
+        return  # only leaving the window: fine wherever the focus is
+    msg = host_shell_refusal(info)
+    if msg:
+        raise SafetyError(msg)
+    if info and _proc(info) == "explorer.exe":
+        for fam in fams:
+            if any(fam == keys for keys in _EXPLORER_ADDRESS_KEYS):
+                raise SafetyError("refused on the user's real desktop: %s focuses the File Explorer address bar, "
+                                  "which runs what is typed into it. Click into the file list or the search box "
+                                  "instead." % "+".join(sorted(fam)) + HOST_SHELL_HINT)
+
+
+def check_host_shell_pointer(info: Optional[Dict], what: str) -> None:
+    """A right / middle click or the end of a drag on a shell window pastes or drops text into it (consoles paste
+    the clipboard on right-click, X-style terminals on middle-click): refused like keyboard input."""
+    msg = host_shell_refusal(info, what, pointer=True)
+    if msg:
+        raise SafetyError(msg)
+
+
 # Commands that shut down, restart, sign out, lock or disconnect Windows (and a few Unix ones for WSL).
 # Pattern based - a heuristic against accidents and simple tricks, not a sandbox: a determined
 # obfuscation (variables, encoded commands, scripts written to disk) gets past it.
