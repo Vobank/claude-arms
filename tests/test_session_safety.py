@@ -736,6 +736,15 @@ class DenylistTest(Base):
 
 
 CMD = {"process": "cmd.exe", "class": "ConsoleWindowClass", "title": "Command Prompt"}
+EXPLORER_FILES = {"process": "explorer.exe", "class": "CabinetWClass", "title": "Downloads",
+                  "focus": ["DirectUIHWND", "SHELLDLL_DefView", "DUIViewWndClassName", "DirectUIHWND",
+                            "ShellTabWindowClass", "CabinetWClass"]}
+SAVE_AS = {"process": "notepad.exe", "class": "#32770", "title": "Save as",
+           "children": ["DUIViewWndClassName", "DirectUIHWND", "SHELLDLL_DefView", "WorkerW", "ReBarWindow32",
+                        "Address Band Root", "ComboBoxEx32", "ComboBox", "Edit", "Button"],
+           "controls": [["ComboBoxEx32", 1148], ["ComboBox", 1148], ["Edit", 1001], ["Button", 1]],
+           "focus": ["Edit", "ComboBox", "ComboBoxEx32", "DUIViewWndClassName", "#32770"], "filename": "notes.txt",
+           "focus_text": "notes.txt"}
 NOTEPAD = {"process": "notepad.exe", "class": "Notepad", "title": "Untitled - Notepad"}
 RUN_DIALOG = {"process": "explorer.exe", "class": "#32770", "title": "Выполнить",
               "children": ["Static", "Static", "ComboBox", "Edit", "Button", "Button", "Button"],
@@ -852,6 +861,58 @@ class HostShellRuleTest(Base):
             self.refused(s, "click", {"x": 300, "y": 300})
         self.assertEqual(self.sent(), [])
 
+    def test_file_explorer_takes_keys_only_in_its_file_list_tree_and_search_box(self):
+        s = self.host_session()
+        xaml = dict(EXPLORER_FILES, focus=["Windows.UI.Input.InputSite.WindowClass",
+                                          "Microsoft.UI.Content.DesktopChildSiteBridge", "CabinetWClass"])
+        address = dict(EXPLORER_FILES, focus=["Edit", "ComboBox", "ComboBoxEx32", "Address Band Root",
+                                              "msctls_progress32", "Breadcrumb Parent", "CabinetWClass"])
+        for info, needle in ((xaml, "cannot be told apart"), (address, "address bar of File Explorer"),
+                             (dict(EXPLORER_FILES, focus=[]), "outside its file list"),
+                             (dict(EXPLORER_FILES, focus=["ToolbarWindow32", "CabinetWClass"]), "outside its file"),
+                             (dict(EXPLORER_FILES, focus=None), "outside its file list")):
+            self.host.fg_info = info
+            for tool, args in (("type_text", {"text": "cmd"}), ("press_keys", {"keys": "c m d enter"}),
+                               ("press_keys", {"keys": "ctrl+v"}), ("press_keys", {"keys": "tab"})):
+                self.refused(s, tool, args, needle)
+            s.call("press_keys", {"keys": "esc", "screenshot": False})  # leaving is fine
+            s.call("click", {"x": 300, "y": 300, "screenshot": False})  # and so is clicking into the file list
+        self.assertEqual([e["op"] for e in self.sent()], ["keys", "click"] * 5)
+        for focus in (EXPLORER_FILES["focus"],
+                      ["Edit", "DirectUIHWND", "SHELLDLL_DefView", "CabinetWClass"],  # renaming a file
+                      ["SysTreeView32", "NamespaceTreeControl", "CtrlNotifySink", "CabinetWClass"],
+                      ["DirectUIHWND", "SearchEditBoxWrapperClass", "UniversalSearchBand", "CabinetWClass"]):
+            self.host.fg_info = dict(EXPLORER_FILES, focus=focus)
+            s.call("type_text", {"text": "report", "screenshot": False})
+            s.call("press_keys", {"keys": "down enter", "screenshot": False})
+
+    def test_focus_moving_into_the_explorer_address_bar_mid_call_stops_the_input(self):
+        s = self.host_session()
+        self.host.fg_info = EXPLORER_FILES
+
+        def to_xaml():
+            self.host.fg_info = dict(EXPLORER_FILES, focus=["Windows.UI.Input.InputSite.WindowClass",
+                                                            "Microsoft.UI.Content.DesktopChildSiteBridge"])
+        self.host.after_chunk = to_xaml
+        self.refused(s, "press_keys", {"keys": "ctrl+f c m d enter"}, "STOPPED")
+        self.assertEqual(self.host.log[-1]["combos"], [["ctrl", "f"]])
+
+    def test_file_dialog_address_bars_in_any_program(self):
+        s = self.host_session()
+        self.host.fg_info = SAVE_AS
+        s.call("type_text", {"text": "report.txt", "screenshot": False})  # the file name box is fine
+        for keys in ("alt+d", "ctrl+l", "f4"):
+            self.refused(s, "press_keys", {"keys": keys}, "address bar of a file dialog")
+        for proc in ("notepad.exe", "chrome.exe", "WINWORD.EXE", "explorer.exe"):
+            self.host.fg_info = dict(SAVE_AS, process=proc, focus=["Edit", "ComboBox", "ComboBoxEx32",
+                                                                   "Address Band Root", "ReBarWindow32", "#32770"])
+            self.refused(s, "type_text", {"text": "cmd"}, "address bar of a file dialog")
+            self.refused(s, "press_keys", {"keys": "c m d enter"}, "address bar of a file dialog")
+        # an ordinary dialog is not a file dialog: its shortcuts are its own
+        self.host.fg_info = {"process": "app.exe", "class": "#32770", "title": "Options",
+                             "children": ["Button", "Edit"], "focus": ["Edit", "#32770"]}
+        s.call("press_keys", {"keys": "alt+d", "screenshot": False})
+
     def test_an_unidentified_window_is_refused(self):
         s = self.host_session()
         for info in (None, {"process": "", "class": "X", "title": ""}):
@@ -867,10 +928,10 @@ class HostShellRuleTest(Base):
             self.refused(s, "press_keys", {"keys": keys}, "LAST key")
         for keys in ("win", "ctrl+shift+esc", "alt+tab", "win+e", "a b win+d"):
             s.call("press_keys", {"keys": keys, "screenshot": False})
-        self.host.fg_info = {"process": "explorer.exe", "class": "CabinetWClass", "title": "Downloads"}
+        self.host.fg_info = EXPLORER_FILES
         for keys in ("alt+d", "ctrl+l", "f4"):
-            self.refused(s, "press_keys", {"keys": keys}, "address bar")
-        s.call("press_keys", {"keys": "ctrl+f", "screenshot": False})  # the search box is fine
+            self.refused(s, "press_keys", {"keys": keys}, "address bar of File Explorer")
+        s.call("press_keys", {"keys": "ctrl+f", "screenshot": False})  # moving to the search box is fine
         self.host.fg_info = dict(NOTEPAD, process="chrome.exe")
         s.call("press_keys", {"keys": "ctrl+l", "screenshot": False})  # a browser's address bar is not a shell
 

@@ -355,8 +355,19 @@ _RUN_DIALOG_COMMAND = re.compile(r"(?i)shell32(?:\.dll)?\W*,\W*(?:#61|runfiledlg
 _CREATE_SHORTCUT_COMMAND = re.compile(r"(?i)\bnewlinkhere\b")
 CREATE_SHORTCUT_TITLES = frozenset({"create shortcut", "создать ярлык", "verknüpfung erstellen", "créer un raccourci",
                                     "crear acceso directo", "crea collegamento"})
-# File Explorer's address bar runs what is typed into it (cmd, shutdown /s ...).
-EXPLORER_ADDRESS_CLASSES = frozenset({"address band root"})
+# File Explorer's address bar runs what is typed into it (cmd, shutdown /s ...); so does the address bar of the
+# common file dialogs. Classes seen in the focus chain (focused control up to the window):
+EXPLORER_ADDRESS_CLASSES = frozenset({"address band root", "breadcrumb parent"})
+# Windows 11 File Explorer: address bar and search box are one XAML island - not distinguishable.
+EXPLORER_XAML_CLASSES = frozenset({"microsoft.ui.content.desktopchildsitebridge",
+                                   "windows.ui.input.inputsite.windowclass",
+                                   "windows.ui.composition.desktopwindowcontentbridge"})
+# In File Explorer keyboard input is allowed only with the focus in one of these: the file list (and its rename box),
+# the folder tree, the Windows 10 search box.
+EXPLORER_SAFE_FOCUS = frozenset({"shelldll_defview", "systreeview32", "namespacetreecontrol",
+                                 "searcheditboxwrapperclass"})
+# Children that make a #32770 dialog a common file dialog (Open / Save As / Browse).
+FILE_DIALOG_MARKERS = frozenset({"shelldll_defview", "duiviewwndclassname", "address band root", "breadcrumb parent"})
 _EXPLORER_ADDRESS_KEYS = (frozenset({"alt", "d"}), frozenset({"ctrl", "l"}), frozenset({"f4"}))
 # Keys that bring another window to the front or open a launcher: on the host they must be the last key of a
 # press_keys call, so the next call is checked against the window they bring up.
@@ -438,11 +449,43 @@ def shell_window(info: Optional[Dict]) -> Optional[str]:
             return "a Tk window of %s whose command line cannot be read (it may be IDLE, the Python shell)" % proc
     if (proc == "rundll32.exe" and _CREATE_SHORTCUT_COMMAND.search(cmd)) or title in CREATE_SHORTCUT_TITLES:
         return "the Create Shortcut wizard (its first page is a command line)"
-    run = _run_dialog(info, proc, cls, cmd, title)
-    if run:
-        return run
-    if proc == "explorer.exe" and any(str(c).lower() in EXPLORER_ADDRESS_CLASSES for c in info.get("focus") or ()):
-        return "the File Explorer address bar"
+    return _run_dialog(info, proc, cls, cmd, title)
+
+
+def _lower(items) -> List[str]:
+    return [str(c).lower() for c in items or ()]
+
+
+def file_dialog(info: Optional[Dict]) -> bool:
+    """A common file dialog (Open / Save As / Browse, any program): a #32770 dialog with a shell view or an
+    address bar in it."""
+    if not info or str(info.get("class") or "").lower() != "#32770":
+        return False
+    return any(c in FILE_DIALOG_MARKERS for c in _lower(info.get("children")))
+
+
+def explorer_window(info: Optional[Dict]) -> bool:
+    return bool(info) and _proc(info) == "explorer.exe" and str(info.get("class") or "").lower() == "cabinetwclass"
+
+
+def keyboard_window(info: Optional[Dict]) -> Optional[str]:
+    """Where the mouse may go but the keyboard may not (a label), else None: the address bar of File Explorer or of
+    a file dialog (it runs what is typed into it), and File Explorer whenever its focus is not in a control known to
+    be harmless (file list, folder tree, Windows 10 search box) - on Windows 11 the address bar and the search box
+    are one XAML island that cannot be told apart."""
+    if not info:
+        return None
+    focus = _lower(info.get("focus"))
+    if any(c in EXPLORER_ADDRESS_CLASSES for c in focus) and (_proc(info) == "explorer.exe" or file_dialog(info)):
+        return "the address bar of %s (it runs what is typed into it)" % (
+            "a file dialog" if file_dialog(info) else "File Explorer")
+    if explorer_window(info):
+        if any(c in EXPLORER_XAML_CLASSES for c in focus):
+            return ("File Explorer with the focus in its address / search bar (on Windows 11 the two cannot be told "
+                    "apart, and the address bar runs what is typed into it)")
+        if not any(c in EXPLORER_SAFE_FOCUS for c in focus):
+            return ("File Explorer with the focus outside its file list, folder tree and search box (it may be the "
+                    "address bar, which runs what is typed into it)")
     return None
 
 
@@ -465,9 +508,24 @@ def host_shell_refusal(info: Optional[Dict], what: str = "keyboard input", point
     return None
 
 
-def check_host_shell_text(info: Optional[Dict]) -> None:
-    """type_text on the host: refused while a shell / launcher (or an unidentified window) is in front."""
+def host_keyboard_refusal(info: Optional[Dict]) -> Optional[str]:
+    """:func:`host_shell_refusal` for keyboard input, plus the windows only the keyboard must avoid
+    (:func:`keyboard_window`). Also the check before every key combo / text chunk."""
     msg = host_shell_refusal(info)
+    if msg:
+        return msg
+    label = keyboard_window(info)
+    if label:
+        return ("refused on the user's real desktop: keyboard input while %s is in front. Click into an ordinary "
+                "app window first (in File Explorer: into the file list) and take a screenshot." % label
+                + HOST_SHELL_HINT)
+    return None
+
+
+def check_host_shell_text(info: Optional[Dict]) -> None:
+    """type_text on the host: refused while a shell / launcher, an address bar (or an unidentified window) is in
+    front."""
+    msg = host_keyboard_refusal(info)
     if msg:
         raise SafetyError(msg)
 
@@ -479,8 +537,8 @@ def only_leave_combos(combos: Sequence[Sequence[str]]) -> bool:
 
 def check_host_shell_keys(combos: Sequence[Sequence[str]], info: Optional[Dict]) -> None:
     """press_keys on the host, the shell rule: no win+r; keys that switch windows or open a launcher only as the
-    last key of the call; while a shell / launcher is in front only keys that leave it; no File Explorer
-    address-bar shortcuts."""
+    last key of the call; while a shell / launcher / address bar is in front only keys that leave it; no address-bar
+    shortcuts (alt+d, ctrl+l, f4) in File Explorer or file dialogs."""
     fams = [_family(c) for c in combos]
     for fam in fams:
         for keys, why in _LAUNCHER_COMBOS:
@@ -497,12 +555,16 @@ def check_host_shell_keys(combos: Sequence[Sequence[str]], info: Optional[Dict])
     msg = host_shell_refusal(info)
     if msg:
         raise SafetyError(msg)
-    if info and _proc(info) == "explorer.exe":
+    if info and (_proc(info) == "explorer.exe" or file_dialog(info)):
         for fam in fams:
             if any(fam == keys for keys in _EXPLORER_ADDRESS_KEYS):
-                raise SafetyError("refused on the user's real desktop: %s focuses the File Explorer address bar, "
-                                  "which runs what is typed into it. Click into the file list or the search box "
-                                  "instead." % "+".join(sorted(fam)) + HOST_SHELL_HINT)
+                raise SafetyError("refused on the user's real desktop: %s focuses the address bar of %s, which runs "
+                                  "what is typed into it. Click into the file list or the file name box instead."
+                                  % ("+".join(sorted(fam)), "a file dialog" if file_dialog(info) else "File Explorer")
+                                  + HOST_SHELL_HINT)
+    msg = host_keyboard_refusal(info)
+    if msg:
+        raise SafetyError(msg)
 
 
 def check_host_shell_pointer(info: Optional[Dict], what: str) -> None:

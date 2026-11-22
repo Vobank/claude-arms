@@ -25,7 +25,7 @@ from .geometry import GeometryError, Rect, View, full_view, zoom_view
 from .sanitize import clean
 from .safety import (HOST_SHELL_HINT, AuditLog, HostGuard, HostTypingTail, RateLimiter, SafetyError,
                      check_host_combos, check_host_focus_target, check_host_shell_keys, check_host_shell_pointer,
-                     check_host_shell_text, check_target_point, has_alt_f4, host_shell_refusal, only_leave_combos,
+                     check_host_shell_text, check_target_point, has_alt_f4, host_keyboard_refusal, only_leave_combos,
                      secret_guard, spell_keys, summarize_args)
 
 log = logging.getLogger("claude_arms")
@@ -513,7 +513,7 @@ class Session:
             reason = abort() if abort is not None else None
             if reason:
                 return reason
-            if host_shell_refusal(self._foreground(be)):
+            if host_keyboard_refusal(self._foreground(be)):
                 stopped.append("x")
                 return ("a command shell or launcher came to the front (or the window in front could not be "
                         "identified)")
