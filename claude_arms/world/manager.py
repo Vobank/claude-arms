@@ -55,9 +55,23 @@ def plausible_sandbox_ip(ip: "ipaddress._BaseAddress") -> bool:
         ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_unspecified or ip.is_reserved)
 
 
+# Private networks a remote world (ARMS_WORLD_URL) may use without ARMS_WORLD_ALLOW_PUBLIC: RFC 1918 IPv4 and
+# IPv6 unique-local addresses (fc00::/7).
+PRIVATE_NETWORKS = SANDBOX_NETWORKS + (ipaddress.ip_network("fc00::/7"),)
+
+
+def _own_ip(a: str) -> Optional["ipaddress._BaseAddress"]:
+    try:
+        ip = ipaddress.ip_address(a.split("%", 1)[0])  # drop an IPv6 zone id (fe80::1%12)
+    except ValueError:
+        return None
+    return None if ip.is_unspecified else ip
+
+
 def host_addresses() -> FrozenSet:
-    """This PC's own IPv4 addresses: everything its host name resolves to (on Windows that includes the
-    vEthernet / Hyper-V adapters) plus the default-route address. Cached for a few seconds."""
+    """This PC's own IPv4 and IPv6 addresses: everything its host name resolves to (on Windows that includes the
+    vEthernet / Hyper-V adapters and the IPv6 addresses of every adapter) plus the default-route address of
+    each family. Cached for a few seconds."""
     global _host_addr_cache
     now = time.monotonic()
     if now - _host_addr_cache[0] < _HOST_ADDR_TTL:
@@ -68,42 +82,45 @@ def host_addresses() -> FrozenSet:
     except OSError:
         name = ""
     if name:
-        try:
-            found.update(info[4][0] for info in socket.getaddrinfo(name, None, socket.AF_INET))
-        except OSError:
-            pass
+        for family in (socket.AF_INET, socket.AF_INET6):
+            try:
+                found.update(info[4][0] for info in socket.getaddrinfo(name, None, family))
+            except (OSError, UnicodeError):
+                pass
         try:
             found.update(socket.gethostbyname_ex(name)[2])
+        except (OSError, UnicodeError):
+            pass
+    # TEST-NET-1 / the IPv6 documentation prefix: connecting a UDP socket selects the default route and sends
+    # nothing.
+    for family, probe in ((socket.AF_INET, ("192.0.2.1", 9)), (socket.AF_INET6, ("2001:db8::1", 9))):
+        try:
+            s = socket.socket(family, socket.SOCK_DGRAM)
+        except OSError:
+            continue
+        try:
+            s.connect(probe)
+            found.add(s.getsockname()[0])
         except OSError:
             pass
-    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    try:
-        s.connect(("192.0.2.1", 9))  # TEST-NET-1: selects the default route, sends nothing
-        found.add(s.getsockname()[0])
-    except OSError:
-        pass
-    finally:
-        s.close()
-    addrs = set()
-    for a in found:
-        try:
-            ip = ipaddress.ip_address(a)
-        except ValueError:
-            continue
-        if ip.version == 4 and not ip.is_unspecified:
-            addrs.add(ip)
+        finally:
+            s.close()
+    addrs = {ip for ip in (_own_ip(a) for a in found) if ip is not None}
     _host_addr_cache = (now, frozenset(addrs))
     return _host_addr_cache[1]
 
 
-def world_url_problem(url: str, allow_loopback: bool = False) -> Optional[str]:
+def world_url_problem(url: str, allow_loopback: bool = False, allow_public: bool = False) -> Optional[str]:
     """Why ``ARMS_WORLD_URL`` must not be used, or None if it is acceptable.
 
     The world is a different machine (VM, other PC). A URL that points at this PC itself - loopback, an
-    unspecified address or one of the host's own addresses - would make "the world" the real desktop (or a
-    local service that only pretends to be an agent), bypassing the host-consent dialog. The guest agent
-    checks that the Host header is exactly its bound ``ip:port``, so only IP literals can work anyway; host
-    names are refused (they could also resolve to this PC later). ``allow_loopback`` is for the tests only.
+    unspecified address or one of the host's own IPv4/IPv6 addresses - would make "the world" the real desktop
+    (or a local service that only pretends to be an agent), bypassing the host-consent dialog. Link-local
+    addresses (169.254.x.x - cloud metadata services live there - and fe80::/10) are always refused. The token
+    is sent to this address, so it must be on a private network (RFC 1918 IPv4 or IPv6 fc00::/7) unless the
+    user also set ``ARMS_WORLD_ALLOW_PUBLIC=1`` (``allow_public``). The guest agent checks that the Host header
+    is exactly its bound ``ip:port``, so only IP literals can work anyway; host names are refused (they could
+    also resolve to this PC later). ``allow_loopback`` is for the tests only.
     """
     try:
         host, _port = parse_url(url)
@@ -123,6 +140,17 @@ def world_url_problem(url: str, allow_loopback: bool = False) -> Optional[str]:
         return ("ARMS_WORLD_URL points at this PC itself (%s). The parallel world must be a different machine "
                 "(a VM or another PC); controlling this PC's own desktop is host control, which needs "
                 "ARMS_ALLOW_HOST=1, ARMS_TARGET=host and the user's click in the consent dialog." % ip)
+    if ip.is_link_local:
+        return ("ARMS_WORLD_URL is a link-local address (%s), which is refused (cloud metadata services and other "
+                "local-link services live there). Give the VM a private address (10.x, 172.16-31.x, 192.168.x "
+                "or IPv6 fc00::/7), e.g. through the Hyper-V Default Switch." % ip)
+    if ip.is_reserved:
+        return "ARMS_WORLD_URL is a reserved address (%s)." % ip
+    if not any(ip in n for n in PRIVATE_NETWORKS) and not allow_public:
+        return ("ARMS_WORLD_URL is not a private-network address (%s). The world token is sent to it, so only "
+                "10.x, 172.16-31.x, 192.168.x and IPv6 fc00::/7 are accepted. If the guest agent really is "
+                "reachable only through such an address and you understand that the token then travels over "
+                "networks you do not control, set ARMS_WORLD_ALLOW_PUBLIC=1 yourself (dangerous)." % ip)
     return None
 
 
@@ -132,10 +160,14 @@ def untrusted_tail(path: str, limit: int = LOG_TAIL_CHARS) -> str:
     return clean_tail(SB.tail(path, limit * 4), limit)
 
 
-def read_handshake(exchange_dir: str, allow_loopback: bool = False) -> Optional[Tuple[str, str]]:
+def read_handshake(exchange_dir: str, allow_loopback: bool = False,
+                   port: Optional[int] = None) -> Optional[Tuple[str, str]]:
     """(url, token) from guest.json, validated; None if absent or malformed.
 
-    ``allow_loopback`` exists for the tests (a fake guest on 127.0.0.1); production never sets it.
+    ``port``: the port claude-arms told the sandbox's agent to use (``ARMS_GUEST_PORT``); a handshake naming any
+    other port is refused, so a compromised guest cannot steer the host to another service on its subnet.
+    ``allow_loopback`` exists for the tests (a fake guest on 127.0.0.1 with a random port); production never
+    sets it.
     """
     path = os.path.join(exchange_dir, "guest.json")
     try:
@@ -148,9 +180,11 @@ def read_handshake(exchange_dir: str, allow_loopback: bool = False) -> Optional[
     try:
         data = json.loads(raw.decode("utf-8"))
         url, token = str(data["url"]), str(data["token"])
-        host, _port = parse_url(url)
+        host, hs_port = parse_url(url)
         ip = ipaddress.ip_address(host)
     except (ValueError, KeyError, TypeError, BackendError):
+        return None
+    if port is not None and hs_port != port:
         return None
     if token_problem(token):
         return None  # wrong length or not Bearer-token characters (would also break the HTTP header)
@@ -178,7 +212,7 @@ class WorldManager:
         self._proc = None
         self._allow_loopback = allow_loopback  # tests only: the fake guest listens on 127.0.0.1
         if self.mode == "remote":
-            problem = world_url_problem(config.world_url, allow_loopback)
+            problem = world_url_problem(config.world_url, allow_loopback, config.world_allow_public)
             if problem:
                 log.warning("%s", problem)
         # world_stop asks the sandbox's agent to power its OS off (that closes Windows Sandbox). Tests run the
@@ -186,14 +220,18 @@ class WorldManager:
         self._stop_os = stop_os
 
     # --- helpers ---
+    def _handshake_port(self) -> Optional[int]:
+        # The tests' fake guest listens on loopback with a random port; the real sandbox agent uses guest_port.
+        return None if self._allow_loopback else self.cfg.guest_port
+
     def _resolver(self) -> Optional[Tuple[str, str]]:
         if self.mode == "remote":
             return None
-        return read_handshake(self.layout.exchange_dir, self._allow_loopback)
+        return read_handshake(self.layout.exchange_dir, self._allow_loopback, self._handshake_port())
 
     def _connect(self) -> Optional[RemoteBackend]:
         if self.mode == "remote":
-            problem = world_url_problem(self.cfg.world_url, self._allow_loopback)
+            problem = world_url_problem(self.cfg.world_url, self._allow_loopback, self.cfg.world_allow_public)
             if problem:
                 raise BackendError(problem)
             if self.cfg.world_token_error:
@@ -203,7 +241,7 @@ class WorldManager:
             return RemoteBackend(self.cfg.world_url, self.cfg.world_token)
         if self._starting_since is None and not self._sandbox_procs():
             return None  # no sandbox at all: do not wait on a dead address from an old guest.json
-        hs = read_handshake(self.layout.exchange_dir, self._allow_loopback)
+        hs = read_handshake(self.layout.exchange_dir, self._allow_loopback, self._handshake_port())
         if hs is None:
             return None
         return RemoteBackend(hs[0], hs[1], resolver=self._resolver)

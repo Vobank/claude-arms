@@ -5,6 +5,7 @@ import ipaddress
 import json
 import os
 import shutil
+import socket
 import tempfile
 import unittest
 from unittest import mock
@@ -139,12 +140,27 @@ class OwnAddressTest(unittest.TestCase):
             self.write(d, "172.25.1.9")
             self.assertIsNotNone(M.read_handshake(d))
 
-    def test_host_addresses_are_real_ipv4(self):
+    def test_host_addresses_include_ipv6(self):
+        infos = {socket.AF_INET: [(socket.AF_INET, 2, 17, "", ("192.168.1.20", 0))],
+                 socket.AF_INET6: [(socket.AF_INET6, 2, 17, "", ("2a01:db8:1::20", 0, 0, 0)),
+                                   (socket.AF_INET6, 2, 17, "", ("fe80::20%12", 0, 0, 12)),
+                                   (socket.AF_INET6, 2, 17, "", ("::", 0, 0, 0))]}
+
+        def no_socket(*a, **k):
+            raise OSError("no default route in this test")
+        with mock.patch.object(M, "_host_addr_cache", (-1e9, frozenset())),                 mock.patch.object(M.socket, "gethostname", return_value="pc"),                 mock.patch.object(M.socket, "getaddrinfo", lambda name, port, family: infos[family]),                 mock.patch.object(M.socket, "gethostbyname_ex", return_value=("pc", [], ["172.25.1.1"])),                 mock.patch.object(M.socket, "socket", no_socket):
+            addrs = M.host_addresses()
+            self.assertEqual(addrs, {ipaddress.ip_address(a) for a in
+                                     ("192.168.1.20", "172.25.1.1", "2a01:db8:1::20", "fe80::20")})
+            # ... so ARMS_WORLD_URL cannot name this PC by its global IPv6 address either
+            self.assertIn("this PC itself", M.world_url_problem("http://[2a01:db8:1::20]:47801",
+                                                                allow_public=True))
+
+    def test_host_addresses_are_real_addresses(self):
         addrs = M.host_addresses()
         self.assertIsInstance(addrs, frozenset)
-        self.assertTrue(all(a.version == 4 for a in addrs))
+        self.assertTrue(all(a.version in (4, 6) and not a.is_unspecified for a in addrs))
         try:
-            import socket
             mine = socket.gethostbyname(socket.gethostname())
         except OSError:
             return

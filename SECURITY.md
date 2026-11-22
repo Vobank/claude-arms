@@ -119,9 +119,15 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
   JSON-RPC error, non-finite numbers are refused, and no single message can stop the server.
 - **`ARMS_WORLD_URL`** (`world.manager.world_url_problem`): the remote world must be a different machine. A
   host name (the guest only answers to its bound `ip:port` anyway, and a name could resolve to this PC later),
-  loopback, an unspecified or multicast address, an IPv4-mapped form of those, or one of this PC's own IPv4
-  addresses (`host_addresses`) is refused with a clear error and a startup warning, because a "world" on this PC
-  would be the real desktop (or a local service posing as the agent) without the consent dialog.
+  loopback, an unspecified or multicast address, an IPv4-mapped form of those, or one of this PC's own IPv4 or
+  IPv6 addresses (`host_addresses`) is refused with a clear error and a startup warning, because a "world" on this
+  PC would be the real desktop (or a local service posing as the agent) without the consent dialog. Link-local
+  (`169.254.0.0/16` - where cloud metadata services answer - and `fe80::/10`) and reserved addresses are always
+  refused. The world token travels to this address, so it must be private (RFC 1918 or IPv6 `fc00::/7`); a
+  public address (also CGNAT `100.64.0.0/10`) needs the separate opt-in `ARMS_WORLD_ALLOW_PUBLIC=1`, which logs
+  a warning and is listed in `world_status`. Limit: a repository's settings can set that variable too, and any
+  other machine on your private network is accepted - together with the token-file check this stops sending
+  arbitrary files to arbitrary hosts, not a deliberate configuration of all three variables.
 - **`ARMS_WORLD_TOKEN` / `ARMS_WORLD_TOKEN_FILE`** (`config.read_token_file`, `config.token_problem`): the token
   is sent as a Bearer header to the world URL, so a repository's settings must not be able to name an arbitrary
   file (say `~/.claude/.credentials.json`) and have its content sent away. The file path must be absolute and
@@ -154,10 +160,11 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
   mapped read-only; only the exchange folder is writable; clipboard redirection is disabled; the firewall rule
   lives inside the sandbox and allows the local subnet only.
 - **Handshake validation** (`claude_arms/world/manager.py`): `guest.json` is written by the guest, so the host
-  accepts only RFC 1918 IPv4 addresses (what the Hyper-V NAT hands out) and a bounded token length; loopback,
+  accepts only RFC 1918 IPv4 addresses (what the Hyper-V NAT hands out) on the configured `ARMS_GUEST_PORT` (any
+  other port is refused, so a guest cannot steer the host to another service) and a validated token; loopback,
   link-local, IPv6 and public addresses are refused, and so is every address of the host itself
-  (`host_addresses`: what the host name resolves to - on Windows this includes the vEthernet/Hyper-V adapters -
-  plus the default-route address), so a compromised guest cannot point the host at its own LAN or vEthernet
+  (`host_addresses`: what the host name resolves to in IPv4 and IPv6 - on Windows this includes the
+  vEthernet/Hyper-V adapters - plus the default-route address of each family), so a compromised guest cannot point the host at its own LAN or vEthernet
   services. The sandbox's NAT subnet is chosen by Windows at runtime and the standard library cannot read
   interface prefixes, so it is not pinned: another RFC 1918 machine on your LAN remains a possible target.
 - **Untrusted text from the world** (`claude_arms/sanitize.py`): the guest agent's error messages, window

@@ -69,9 +69,14 @@ The token is 32-512 characters of letters, digits and `- . _ ~ + /` (the agent's
 `ARMS_WORLD_TOKEN_FILE` must be an absolute path on a local drive (no relative or `\\server\share` paths); the
 file may be UTF-8 (with or without BOM) or UTF-16 with BOM (what PowerShell's `>` writes) and must hold only the
 token - anything else (a credentials file, JSON, several lines, over 4 KB) is refused with an error and never
-sent. The agent binds to one interface address, never to all interfaces; keep it on a private network. `ARMS_WORLD_URL` must be the other machine's IP address: a host name, loopback
-(`127.x`, `::1`, `localhost`) or one of this PC's own addresses is refused, because a "world" on this PC would be
-your real desktop without the consent dialog.
+sent. The agent binds to one interface address, never to all interfaces; keep it on a private network.
+
+`ARMS_WORLD_URL` must be the other machine's IP address on a private network (`10.x`, `172.16-31.x`,
+`192.168.x` or IPv6 `fc00::/7`). A host name, loopback (`127.x`, `::1`, `localhost`) or one of this PC's own IPv4
+or IPv6 addresses is refused, because a "world" on this PC would be your real desktop without the consent dialog;
+link-local addresses (`169.254.x`, `fe80::`) are always refused. A public address is refused too, because the
+token is sent to it - unless you also set `ARMS_WORLD_ALLOW_PUBLIC=1` (dangerous: the token and every screenshot
+then cross networks you do not control; a project's settings could set it as well, so a startup warning is shown).
 
 ### The real desktop (opt-in)
 
@@ -132,7 +137,8 @@ Environment variables, read when the MCP server starts. Out-of-range numbers are
 | `ARMS_STATE_DIR` | `%LOCALAPPDATA%\claude-arms` | State folder (world files, audit log) |
 | `ARMS_AUDIT_LOG` | `<state dir>\audit.jsonl` | Audit log path |
 | `ARMS_AUDIT_SCREENSHOTS` | `0` | Also save screenshots next to the log |
-| `ARMS_WORLD_URL` | empty | Guest agent URL (VM mode): `http://<vm-ip>:<port>`; host names, loopback and this PC's own addresses are refused |
+| `ARMS_WORLD_URL` | empty | Guest agent URL (VM mode): `http://<vm-ip>:<port>` on a private network; host names, loopback, link-local, public and this PC's own addresses are refused |
+| `ARMS_WORLD_ALLOW_PUBLIC` | `0` | **Dangerous.** Let `ARMS_WORLD_URL` be a public (non-private) address; the token is sent there |
 | `ARMS_WORLD_TOKEN` / `ARMS_WORLD_TOKEN_FILE` | empty | Guest agent token, or the absolute path of a file containing only it (validated, see above) |
 | `ARMS_WORLD_START_TIMEOUT` | `180` | Seconds to wait for the world (10-1800) |
 | `ARMS_SANDBOX_MEMORY_MB` | `4096` | Sandbox memory (1024-65536) |
@@ -167,7 +173,8 @@ Environment variables, read when the MCP server starts. Out-of-range numbers are
   unauthenticated connections per address.
 - Text from the parallel world (agent errors, window titles, logs) is capped, stripped of control characters and
   labelled as untrusted; neither the handshake nor `ARMS_WORLD_URL` can point the host at one of its own
-  addresses.
+  addresses (IPv4 or IPv6) or at a link-local one, the handshake must use `ARMS_GUEST_PORT`, and
+  `ARMS_WORLD_URL` must be private unless `ARMS_WORLD_ALLOW_PUBLIC=1`.
 - The launchers run from the plugin folder with `python -E -s`, so code planted in your project folder, a
   `PYTHONPATH` (or other `PYTHON*` variable) injected by a project's `.claude/settings.json` and your user
   site-packages are never imported.

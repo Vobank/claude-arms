@@ -143,6 +143,7 @@ class Config:
     world_url: str = ""
     world_token: str = ""
     world_token_error: Optional[str] = None  # why ARMS_WORLD_TOKEN(_FILE) was not used
+    world_allow_public: bool = False  # ARMS_WORLD_ALLOW_PUBLIC: ARMS_WORLD_URL may be a non-private address
     world_start_timeout: int = 180
     sandbox_memory_mb: int = 4096
     sandbox_vgpu: bool = False
@@ -168,6 +169,12 @@ class Config:
         if token_error:
             log.warning("%s", token_error)
             warnings.append(token_error)
+        allow_public = _bool(env, "ARMS_WORLD_ALLOW_PUBLIC", False)
+        if allow_public:
+            w = ("ARMS_WORLD_ALLOW_PUBLIC=1: ARMS_WORLD_URL may be a public (non-private) address, and the world "
+                 "token is sent there. Unset it unless you set it yourself on purpose.")
+            log.warning("%s", w)
+            warnings.append(w)
         target = env.get("ARMS_TARGET", "world").strip().lower() or "world"
         hotkey = DEFAULT_HOTKEY
         if "ARMS_FAILSAFE_HOTKEY" in env:
@@ -194,6 +201,7 @@ class Config:
             world_url=env.get("ARMS_WORLD_URL", "").strip(),
             world_token=token,
             world_token_error=token_error,
+            world_allow_public=allow_public,
             world_start_timeout=_int(env, "ARMS_WORLD_START_TIMEOUT", 180, 10, 1800),
             sandbox_memory_mb=_int(env, "ARMS_SANDBOX_MEMORY_MB", 4096, 1024, 65536),
             sandbox_vgpu=_bool(env, "ARMS_SANDBOX_VGPU", False),

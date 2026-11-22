@@ -11,6 +11,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   of letters, digits and `- . _ ~ + /`); any other file (e.g. a credentials JSON named by a repository's
   settings) is refused with a clear error and never sent to the world URL. `ARMS_WORLD_TOKEN` and the
   handshake token are validated the same way.
+- `ARMS_WORLD_URL` must be a private-network address (RFC 1918 or IPv6 `fc00::/7`); public addresses need the
+  explicit, documented-as-dangerous `ARMS_WORLD_ALLOW_PUBLIC=1`; link-local addresses (`169.254.x`, `fe80::`) are
+  always refused; this PC's own IPv6 addresses count as "this PC" too.
+- The sandbox handshake must name the configured `ARMS_GUEST_PORT`; any other port is refused.
 
 - Switching from the world back to the host (`set_target host`) no longer resets the human-activity baseline
   (input made meanwhile still refuses the next action); the old host screenshot is discarded and every host action

@@ -130,6 +130,23 @@ class HandshakeTest(unittest.TestCase):
             self.write(d, {"url": "http://127.0.0.1:47801", "token": tok})
             self.assertIsNotNone(read_handshake(d, allow_loopback=True))  # tests only
 
+    def test_port_is_pinned(self):
+        # A compromised guest must not steer the host to another port (another service) on its subnet.
+        tok = "t" * 43
+        with tempfile.TemporaryDirectory() as d:
+            self.write(d, {"url": "http://172.25.1.9:47801", "token": tok})
+            self.assertIsNotNone(read_handshake(d, port=47801))
+            for url in ("http://172.25.1.9:445", "http://172.25.1.9:80", "http://172.25.1.9"):
+                self.write(d, {"url": url, "token": tok})
+                self.assertIsNone(read_handshake(d, port=47801), url)
+            cfg = Config.from_env({"ARMS_STATE_DIR": d, "ARMS_GUEST_PORT": "47900"})
+            wm = WorldManager(cfg, sandbox_exe=lambda: "x", sandbox_procs=lambda: ["WindowsSandboxClient.exe"])
+            os.makedirs(wm.layout.exchange_dir)
+            self.write(wm.layout.exchange_dir, {"url": "http://172.25.1.9:47801", "token": tok})
+            self.assertIsNone(wm._connect())
+            self.write(wm.layout.exchange_dir, {"url": "http://172.25.1.9:47900", "token": tok})
+            self.assertEqual(wm._connect().url, "http://172.25.1.9:47900")
+
     def test_log_tails_are_sanitized_and_labelled(self):
         with tempfile.TemporaryDirectory() as d:
             p = os.path.join(d, "guest.log")
@@ -293,6 +310,40 @@ class WorldUrlTest(unittest.TestCase):
         for url in ("http://192.168.1.60:47801", "http://172.20.0.2:47801", "http://10.0.0.5:47801",
                     "http://[fd00::5]:47801"):
             self.assertIsNone(self.problem(url), url)
+
+    def test_public_addresses_need_the_explicit_opt_in(self):
+        # The token is sent there: a repository's settings must not be able to ship it to the internet.
+        for url in ("http://203.0.113.7:80", "http://8.8.8.8:47801", "http://100.64.0.1:47801",
+                    "http://[2001:db8::1]:47801", "http://[::ffff:8.8.8.8]:47801"):
+            self.assertIn("not a private-network address", self.problem(url) or "", url)
+            self.assertIn("ARMS_WORLD_ALLOW_PUBLIC", self.problem(url))
+            self.assertIsNone(self.problem(url, allow_public=True), url)
+
+    def test_link_local_is_always_refused(self):
+        for url in ("http://169.254.169.254:80", "http://169.254.10.10:47801", "http://[fe80::1]:47801",
+                    "http://[::ffff:169.254.169.254]:80"):
+            for allow_public in (False, True):
+                self.assertIn("link-local", self.problem(url, allow_public=allow_public) or "", url)
+        self.assertIn("this PC itself", self.problem("http://127.0.0.1:9", allow_public=True))
+
+    def test_config_opt_in_and_warning(self):
+        with self.assertLogs("claude_arms", "WARNING"):
+            cfg = Config.from_env({"ARMS_WORLD_ALLOW_PUBLIC": "1"})
+        self.assertTrue(cfg.world_allow_public)
+        self.assertTrue(any("ARMS_WORLD_ALLOW_PUBLIC" in w for w in cfg.warnings))
+        self.assertFalse(Config.from_env({}).world_allow_public)
+        tok = "t" * 43
+        for env, ok in (({}, False), ({"ARMS_WORLD_ALLOW_PUBLIC": "1"}, True)):
+            e = dict(env, ARMS_WORLD_URL="http://203.0.113.7:47801", ARMS_WORLD_TOKEN=tok)
+            with self.assertLogs("claude_arms", "WARNING"):
+                cfg = Config.from_env(e)
+                wm = WorldManager(cfg)
+            if ok:
+                self.assertIsNotNone(wm._connect())
+            else:
+                with self.assertRaises(BackendError) as cm:
+                    wm._connect()
+                self.assertIn("private-network", str(cm.exception))
 
     def test_loopback_only_for_the_tests(self):
         self.assertIsNone(self.problem("http://127.0.0.1:9", allow_loopback=True))
