@@ -209,19 +209,26 @@ Environment variables, read when the MCP server starts. Out-of-range numbers are
     .wsh .hta .lnk .reg .scr .msc .com .exe .pif .cpl .msi .appref-ms .py .pyw .pyz .pyzw .url .website .psc1 .msp
     .application .settingcontent-ms .jar`, everything in the machine's `PATHEXT` (read from the registry), and any
     extension whose file association runs an interpreter or launcher (Python, PowerShell, cmd, wscript, mshta,
-    rundll32, msiexec, Java, Node ...; certificates and themes, which rundll32 opens in a viewer, are exempt). A Save dialog's file name box that shows one (read wherever the focus
-    is - in Save As it is the `Edit` 1001 inside a `ComboBox`) or a rename box that shows one (or cannot be read - a hung
-    dialog fails closed) - also when it got there mid-call by
-    `ctrl+v` or autocomplete (checked again before every key / text chunk) - takes only keys that edit it (or
-    esc); while Explorer's rename box shows one, clicks anywhere, scrolling, `focus_window` and `alt+tab` / `win+d`
-    are refused too (losing the focus would commit the rename).
+    rundll32, msiexec, Java, Node ...; a rundll32 handler that only opens a Windows viewer - Windows Photo Viewer,
+    the certificate viewer / import wizard, the theme switcher - is exempt, judged by the DLL and entry point it
+    calls). A Save dialog's file name box that shows one (read wherever the focus is - in Save As it is the `Edit`
+    1001 inside a `ComboBox`) or a rename box that shows one (or cannot be read - a hung dialog - or, in a Save
+    dialog, cannot be found: both fail closed) - also when it got there mid-call by `ctrl+v` or autocomplete
+    (checked again before every key / text chunk) - takes only keys that edit it (or esc); while Explorer's rename
+    box shows one, clicks anywhere, scrolling, `focus_window` and `alt+tab` / `win+d` are refused too (losing the
+    focus would commit the rename). A **double-click** in a Save dialog or File Explorer sends its first click,
+    reads the name box again about 30 ms later and holds the second click back if it now shows a script name or
+    cannot be read (a double-click on `run.bat` in a Save As list would select it and save over it); in the
+    **"Replace?" prompt** of a Save dialog whose name box shows one only esc (= No) is allowed.
   - **Launchers and switching**: `win+r` is refused; keys that bring up another window (`win...`, `alt+tab`,
     `ctrl+esc`, `ctrl+shift+esc` - opening Task Manager is fine) must be the last key of a call, and the next
     keyboard call needs a fresh screenshot first (Start takes keystrokes as soon as it opens) - also after a click
     on the taskbar or the desktop; no keys while the taskbar, the desktop or the task switcher is in front.
   - **Taskbar**: no right / middle clicks on the taskbar (the Start button's context menu is the power-user menu:
     Terminal, Run, Shut down), and no clicks into a taskbar / Start menu of Explorer - except right-clicks on the
-    icons of the notification area (next to the clock) and clicks into the menu such a right-click opened.
+    icons of the notification area (next to the clock), and clicks into the menu that a left or right click on a
+    notification-area icon (also in the hidden-icons overflow) opened; a click on the Start button unlocks
+    nothing.
   - **What the guards cannot see** (SECURITY.md has the full list): an Explorer context menu ("Open with",
     "Run with PowerShell"), a double-click on a script that is already on disk (or Enter after typing the start of its name in
     the file list), dragging any file onto an

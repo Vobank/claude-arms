@@ -7,6 +7,31 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ## [Unreleased]
 
 ### Security
+- Host guards fixed after review #10:
+  - **Double-clicks are checked between their clicks**: a double-click on `run.bat` in a Save As file list
+    selects it (the name box then shows `run.bat`) and presses Save over it - the check ran only before the first
+    click. A double-click on a Save dialog, File Explorer or a rename box now sends its first click, reads the
+    window in front and under the pointer again about 30 ms later (inside the double-click time) and holds the
+    second click back if a name box now shows a script name or cannot be read or found, the window cannot be
+    identified, or it is a shell (`Backend.click` takes a `between` check).
+  - **Replace prompts of Save dialogs**: the "Confirm Save As - x already exists. Replace?" prompt (a dialog
+    without a name box owned by a Save dialog; `window_info` reports the owner via `GW_OWNER`) counts as showing
+    the owner's name box: while it shows a script name or cannot be read only esc is allowed there - no clicks, no
+    Enter, no letters (`y` presses Yes), no text.
+  - **A Save dialog whose name box is not found fails closed** like an unreadable one (only esc and editing keys,
+    no clicks, Enter or tab), with its own message.
+  - **Tray menus after left clicks and in the overflow**: a left click on a notification-area icon (Safely Remove
+    Hardware opens its menu on a left click) and left / right clicks on icons in the hidden-icons overflow
+    (`TopLevelWindowForOverflowXamlIsland`, `NotifyIconOverflowWindow`) also unlock a click into the
+    `explorer.exe` menu they open; the Start button still unlocks nothing. Tested on Windows 10 and vertical
+    taskbar layouts too.
+  - **rundll32 viewers by DLL and entry point**: the exemption no longer goes by extension but by what `rundll32`
+    calls - Windows Photo Viewer (`PhotoViewer.dll` / `shimgvw.dll` `ImageView_Fullscreen`), the certificate
+    viewer / import wizard (`cryptext.dll` `CryptExtOpen*` / `CryptExtAdd*`) and the theme switcher
+    (`themecpl.dll` / `themeui.dll` `OpenThemeAction`), on the file and nothing else, with the DLL bare or in
+    `System32` / `SysWOW64` / Photo Viewer's folder (`safety.RUNDLL32_VIEWERS` replaces
+    `RUNDLL32_VIEWER_EXTENSIONS`). `.png` with Photo Viewer as its default no longer counts as a script; every
+    other `rundll32` handler still counts.
 - Host guards fixed after review #9:
   - **The Save As name box is found**: the real Vista-style Save As (`IFileSaveDialog`, `GetSaveFileName`) has no
     control 1148 / 1152 - its file name box is an `Edit` with id 1001 inside a `ComboBox` (id 0). It was not read,

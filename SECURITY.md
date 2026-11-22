@@ -154,7 +154,9 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
     dialog's file name box, whatever has the focus (`WM_GETTEXT` via `SendMessageTimeoutW`, 200 ms, abort if
     hung; the name box is the `Edit` with id 1001 inside a `ComboBox` in the Vista-style Save As - not the
     address bar's `ToolbarWindow32`, which also has id 1001, nor an `Edit` under `Address Band Root` - and the
-    `ComboBoxEx32` 1148 in Open and old-style dialogs, 1152 in the pre-Explorer one), and for rundll32 and
+    `ComboBoxEx32` 1148 in Open and old-style dialogs, 1152 in the pre-Explorer one; for a dialog without a name
+    box that is owned by another dialog - `GetWindow(GW_OWNER)`, the "Confirm Save As ... Replace?" prompt - the
+    owning dialog's controls and name box as `owner`), and for rundll32 and
     Python their command line (`NtQueryInformationProcess`, `ProcessCommandLineInformation`). All of these are
     read-only queries. A window whose program cannot be identified (no foreground window, a secure desktop, a
     protected process) is refused too.
@@ -199,13 +201,19 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
     power-user menu (the same as `win+x`: Terminal, Run, Task Manager, Shut down / sign out) and app buttons open
     jump lists. Exception: right-clicks (not drags, not middle clicks) inside the notification area - the visible
     `TrayNotifyWnd` child of the taskbar, outside its `Start` child (on Windows 11 the Start button is XAML over an
-    invisible `Start` child that keeps its rectangle; checked on a real Windows 11 taskbar, `window_info_at`
-    reports `tray_area`) - are allowed, so tray icons' menus can be used. A click into a popup menu (`#32768`) of
-    `explorer.exe` is refused unless File Explorer (`CabinetWClass`), the desktop (`Progman` / `WorkerW`) or an
-    Explorer dialog is in front - with the taskbar, another program or an unidentified window in front it is a
-    taskbar / Start menu - or the previous pointer actions were such a tray right-click and clicks into that menu
-    (`Session.tray_menu`; moving the mouse keeps it, any other action ends it): the volume / network icons' menus
-    belong to `explorer.exe`. Limit: a right-click on an empty spot of the notification area may open the
+    invisible `Start` child that keeps its rectangle; checked on a real Windows 11 taskbar and on Windows 10 and
+    vertical taskbar layouts, where the Start child is visible and the clock and Show desktop strip sit inside
+    `TrayNotifyWnd`; `window_info_at` reports `tray_area`) - are allowed, so tray icons' menus can be used. A click
+    into a popup menu (`#32768`) of `explorer.exe` is refused unless File Explorer (`CabinetWClass`), the desktop
+    (`Progman` / `WorkerW`) or an Explorer dialog is in front - with the taskbar, another program or an
+    unidentified window in front it is a taskbar / Start menu - or the previous pointer actions were a **left or
+    right click on a notification-area icon** and clicks into the menu it opened (`Session.tray_menu`,
+    `safety.tray_click`: a left / right click with `tray_area`, or a left / right click in the hidden-icons
+    overflow of `explorer.exe` - `TopLevelWindowForOverflowXamlIsland` on Windows 11, `NotifyIconOverflowWindow`
+    on Windows 10; moving the mouse keeps it, any other action ends it): the volume / network icons' menus belong
+    to `explorer.exe`, and Safely Remove Hardware opens its menu on a left click. A left click on the Start button
+    (`tray_area` false) or on app buttons, a middle click, or a window of another program with an overflow class
+    unlocks nothing, so the Start button's menu stays refused. Limit: a right-click on an empty spot of the notification area may open the
     taskbar's own menu (Task Manager, Taskbar settings) - Task Manager itself is a launcher where nothing may be
     typed or clicked. Left clicks on the taskbar stay allowed, but a click or drag end on the taskbar, the
     desktop, the task switcher or the notification overflow (`KEYBOARD_ONLY_CLASSES`) means the next keyboard call
@@ -229,22 +237,38 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
     double-click runs, `AssocQueryStringW` with `ASSOCSTR_EXECUTABLE` and `ASSOCSTR_COMMAND` - is an interpreter
     or launcher (`python`, `py`, `pyw`, `powershell`, `pwsh`, `cmd`, `wscript`, `cscript`, `mshta`, `rundll32`,
     `regsvr32`, `msiexec`, `java(w)`, `node`, `perl`, `ruby`, `php`, `bash`, `wsl`, `hh`, `msdt`, `mmc`, `regedit`,
-    `control`, AutoHotkey, AutoIt ...) or the file itself (`"%1"`). Exception, a deliberate decision:
-    certificates and themes (`.cer .crt .der .pfx .p12 .p7b .p7c .p7r .p7s .spc .sst .stl .crl .cat .theme
-    .themepack .deskthemepack`, `safety.RUNDLL32_VIEWER_EXTENSIONS`) open through `rundll32` into Windows' own
-    certificate viewer / import wizard (`cryptext.dll`) or theme switcher (`themecpl.dll`) - a dialog the user
-    clicks through, not code the file brings along - so for them a `rundll32` handler does not count (any other
-    interpreter as their handler still does, and so do `PATHEXT` and the fixed list). The lookups are read-only and cached for the
+    `control`, AutoHotkey, AutoIt ...) or the file itself (`"%1"`). Exception, a deliberate decision, decided by
+    what `rundll32` calls, not by the extension (`safety.RUNDLL32_VIEWERS`): a `rundll32` handler that opens one of
+    Windows' own viewers or a wizard the user clicks through - Windows Photo Viewer (`PhotoViewer.dll` /
+    `shimgvw.dll`, `ImageView_Fullscreen`: `.png .jpg .tif` when it is the default), the certificate viewer /
+    import wizard (`cryptext.dll`, `CryptExtOpen*` / `CryptExtAdd*`: `.cer .crt .der .pfx .p12 .p7b .sst .crl
+    .cat`) and the theme switcher (`themecpl.dll` / `themeui.dll`, `OpenThemeAction`: `.theme .themepack
+    .deskthemepack`) - does not count, if it calls that entry point on the file and nothing else and the DLL is
+    named bare or lives in `System32` / `SysWOW64` / Windows Photo Viewer's folder. Every other `rundll32` handler
+    (`shell32.dll,Control_RunDLL`, `dfshim.dll`, `ieframe.dll,OpenURL`, `msrating.dll`, `dsquery.dll`,
+    `oledb32.dll` ...), another entry point of those DLLs, a DLL elsewhere or extra arguments still count, and so
+    do another interpreter among the handlers, `PATHEXT` and the fixed list. The lookups are read-only and cached for the
     life of the server process (`claude_arms/_exts_win32.py`). While the file name box of a Save dialog (`Edit` 1001
     in a `ComboBox`; old style: 1148; 1152) - read whatever has the focus - or a focused rename box (an `Edit`
     inside `SHELLDLL_DefView`) shows such a name - or cannot be read (`WM_GETTEXT` timed out or failed: a hung
-    dialog fails closed and counts as showing one, with a message saying so) - only keys that edit it (or esc) are
-    allowed; this is checked before the call
+    dialog fails closed and counts as showing one, with a message saying so; so does a Save dialog whose name box
+    is not found - any file dialog not recognised as an Open dialog and laid out differently from Windows' own)
+    - only keys that edit it (or esc) are allowed; this is checked before the call
     **and again before every key combo / text chunk** (Enter and tab always start a new chunk, and before one in a
     file dialog the check waits 50 ms for autocomplete), so `ctrl+a ctrl+v enter` with `x.bat` on the clipboard, or
     `x` + Enter completed by the dialog to `x.bat`, stop before the Enter. While the foreground window's Save name box or
     rename box shows such a name, clicks and drags **anywhere**, scrolling, `focus_window` and keys that
-    leave the window (`alt+tab`, `win+d` ...) are refused too - losing the focus commits a rename.
+    leave the window (`alt+tab`, `win+d` ...) are refused too - losing the focus commits a rename. **Double-clicks**:
+    a double-click on `run.bat` in a Save As file list selects it (the name box then shows `run.bat`) and presses
+    Save over it, in one call - so a double-click on a Save dialog, File Explorer or a rename box (under the
+    pointer or in front, `safety.file_name_view`) sends its first click, waits about 30 ms (inside the
+    double-click time), reads the window in front and under the pointer again and holds the second click back
+    (`STOPPED after 1 of 2 clicks`) if a name box now shows a script name or cannot be read or found, the window
+    cannot be identified, or it is a shell. **Replace prompts**: a dialog without a name box owned by a Save dialog
+    (the "Confirm Save As - run.bat already exists. Do you want to replace it?" task dialog, or the old-style
+    message box) counts as showing that Save dialog's name box: while it shows a script name or cannot be read or
+    found, only esc (= No) is allowed there - no clicks (not even on No), no Enter, no letters (`y` presses Yes),
+    no text.
   - **Launchers and switching.** `win+r` is refused; keys that bring up another window (any `win` combo,
     `alt+tab`, `alt+esc`, `ctrl+esc`, `ctrl+shift+esc`) must be the last key of a `press_keys` call, and after
     them the next keyboard call needs a fresh screenshot (`HostGuard.keys_look_required`; the automatic follow-up
@@ -277,7 +301,9 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
     (Settings, Control Panel) are not checked; a key sent in the same call as the `enter` that starts a program
     can land in it before the foreground check between combos sees it (programs take far longer to appear than
     the 50 ms between combos, so this is unlikely), and the same holds for a file name box that is filled in
-    later than the check before the next combo (autocomplete gets 50 ms before an Enter in a typed text); an
+    later than the check before the next combo (autocomplete gets 50 ms before an Enter in a typed text) or later
+    than about 30 ms after the first click of a double-click; a replace prompt is recognised only through its owner
+    (`GW_OWNER`) - one a program shows without the Save dialog as its owner is not; an
     elevated shell does not receive claude-arms' input anyway (UIPI).
 - **Host denylist - a second, heuristic layer** (`safety.check_host_combos`, `safety.check_host_text`,
   `safety.HostTypingTail`; host only, the sandbox may do anything): `win+l`, `win+x`, `ctrl+alt+delete`, and
