@@ -453,8 +453,16 @@ class KnownFolderMapTest(unittest.TestCase):
         self.assertEqual(E.name_map(entries), {
             "desktop": ("C:\\Users\\u\\Desktop", "C:\\Users\\Public\\Desktop"),
             "libraries\\documents": "C:\\Users\\u\\Documents"})
-        # a name for a merged view and for one of its folders alone is ambiguous
-        self.assertEqual(E.name_map([(["Desktop"], ("C:\\D", "C:\\P")), (["Desktop"], "C:\\D")]), {})
+        # a name for a merged view and for its save folder alone means the union (review #14: the Documents folder
+        # and a Documents library that also shows D:\Docs) - more folders can only add refusals
+        self.assertEqual(E.name_map([(["Desktop"], ("C:\\D", "C:\\P")), (["Desktop"], "C:\\D")]),
+                         {"desktop": ("C:\\D", "C:\\P")})
+        self.assertEqual(E.name_map([(["Documents"], "C:\\U\\Documents"),
+                                     (["Libraries\\Documents", "Documents"], ("C:\\U\\Documents", "D:\\Docs"))]),
+                         {"documents": ("C:\\U\\Documents", "D:\\Docs"),
+                          "libraries\\documents": ("C:\\U\\Documents", "D:\\Docs")})
+        # two different save folders under one name stay ambiguous
+        self.assertEqual(E.name_map([(["Docs"], "C:\\A"), (["Docs"], "C:\\B")]), {})
 
     def test_library_folders(self):
         """Review #13: a library view merges the files of every location in it - all are read (the default save

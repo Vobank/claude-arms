@@ -385,7 +385,16 @@ def name_map(entries: Iterable[Tuple[Sequence[str], object]]) -> Dict[str, Folde
                 continue
             key = n.strip().casefold()
             if key in seen and seen[key] != folded:
-                clash.add(key)
+                if seen[key][0] == folded[0]:
+                    # Same save location (the Documents folder and a Documents library that also shows D:\Docs):
+                    # look into the union. More folders can only add refusals, never remove one.
+                    prev = out.get(key)
+                    prev_paths = (prev,) if isinstance(prev, str) else tuple(prev or ())
+                    merged = prev_paths + tuple(p for p in paths if p.casefold() not in seen[key])
+                    seen[key] = seen[key] + tuple(p.casefold() for p in paths if p.casefold() not in seen[key])
+                    out[key] = merged[0] if len(merged) == 1 else merged
+                else:
+                    clash.add(key)
             if key not in seen:
                 seen[key] = folded
                 out[key] = paths[0] if len(paths) == 1 else paths

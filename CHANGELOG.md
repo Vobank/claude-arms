@@ -7,6 +7,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ## [Unreleased]
 
 ### Security
+- Review #14: a folder name that a Documents/Pictures/Music/Videos library and the plain folder share (same save location) maps to the union of their folders, so saving a bare name in "Address: Documents" works again when the library has extra locations.
 - Host guard fixed after review #13:
   - **Libraries and Desktop merge several folders**: a library view shows the files of every location in it and
     Desktop also the Public Desktop's items, but only the default save location / the user's Desktop was looked
