@@ -1081,6 +1081,30 @@ class HostShellRuleTest(Base):
         self.refused(s, "type_text", {"text": "\n"}, "file name box of")
         self.assertEqual(self.sent(), [])
 
+    def test_an_unreadable_save_name_box_counts_as_a_script_name(self):
+        """Review #9: WM_GETTEXT timing out (a hung dialog) used to fail open; now only esc and editing keys."""
+        s = self.host_session(ARMS_RATE_LIMIT="6000", ARMS_RATE_BURST="1000")
+        rename = dict(EXPLORER_FILES, focus=L.EXPLORER_RENAME, focus_text=None)
+        for fg in (L.save_as(None, focus=L.FILE_LIST_SAVE), L.save_as(None), rename,
+                   L.open_dialog("a.txt", focus=L.rename_chain(L.VISTA_OPEN), focus_text=None)):
+            self.host.fg_info = fg
+            self.host.point_info = lambda x, y: NOTEPAD
+            for keys in ("enter", "alt+s", "tab", "alt+tab"):
+                self.refused(s, "press_keys", {"keys": keys}, "cannot be read")
+            self.refused(s, "type_text", {"text": "a\n"}, "cannot be read")
+            self.refused(s, "click", {"x": 300, "y": 300}, "cannot be read")
+            self.refused(s, "scroll", {"x": 300, "y": 300, "direction": "down"}, "cannot be read")
+            s.call("press_keys", {"keys": "ctrl+a backspace n esc", "screenshot": False})
+        self.assertFalse(any(e["op"] in ("click", "scroll") for e in self.host.log))
+        # an Open dialog's name box is not checked, readable or not
+        self.host.fg_info = L.open_dialog(None)
+        s.call("press_keys", {"keys": "enter", "screenshot": False})
+        # the box becomes unreadable mid-call: the Enter is held back
+        self.host.fg_info = L.save_as("x")
+        self.host.after_chunk = lambda: self.host.fg_info.update(filename=None, focus_text=None)
+        self.refused(s, "press_keys", {"keys": "a enter"}, "STOPPED")
+        self.host.after_chunk = None
+
     def test_open_dialogs_may_open_scripts(self):
         """Review #9: an Open dialog only hands a path to its program (an editor opening tool.py, an upload of
         setup.exe) - typed names, a name box showing one and clicks on Open are fine there, in the real Vista-style

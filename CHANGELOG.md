@@ -20,6 +20,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
     `SHELLDLL_DefView`, in File Explorer or any file dialog) and to File Explorer's file list - not to Open
     dialogs, which only hand a path to their program (an editor opening `tool.py`, an upload of `setup.exe`), and
     not to search boxes (`*.exe` only searches).
+  - **An unreadable name box fails closed**: if `WM_GETTEXT` on a Save dialog's name box or a focused rename box
+    times out or fails (a hung dialog), it counts as showing a script name - only esc and editing keys, no
+    clicks, Enter or focus changes - with a message saying the box cannot be read.
 - **Threat model stated plainly** (README, README.ru, SECURITY, SKILL): host control, once the human allows it,
   lets Claude do what the user could do with mouse and keyboard; the host guards stop accidental damage and
   obvious model mistakes (typing into a shell, saving and launching scripts, power actions), not a determined

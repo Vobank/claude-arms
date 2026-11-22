@@ -225,8 +225,9 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
     `control`, AutoHotkey, AutoIt ...) or the file itself (`"%1"`). The lookups are read-only and cached for the
     life of the server process (`claude_arms/_exts_win32.py`). While the file name box of a Save dialog (`Edit` 1001
     in a `ComboBox`; old style: 1148; 1152) - read whatever has the focus - or a focused rename box (an `Edit`
-    inside `SHELLDLL_DefView`) shows such a name, only keys that edit it (or esc) are allowed; this is checked
-    before the call
+    inside `SHELLDLL_DefView`) shows such a name - or cannot be read (`WM_GETTEXT` timed out or failed: a hung
+    dialog fails closed and counts as showing one, with a message saying so) - only keys that edit it (or esc) are
+    allowed; this is checked before the call
     **and again before every key combo / text chunk** (Enter and tab always start a new chunk, and before one in a
     file dialog the check waits 50 ms for autocomplete), so `ctrl+a ctrl+v enter` with `x.bat` on the clipboard, or
     `x` + Enter completed by the dialog to `x.bat`, stop before the Enter. While the foreground window's Save name box or

@@ -210,8 +210,8 @@ Environment variables, read when the MCP server starts. Out-of-range numbers are
     .application .settingcontent-ms .jar`, everything in the machine's `PATHEXT` (read from the registry), and any
     extension whose file association runs an interpreter or launcher (Python, PowerShell, cmd, wscript, mshta,
     rundll32, msiexec, Java, Node ...). A Save dialog's file name box that shows one (read wherever the focus
-    is - in Save As it is the `Edit` 1001 inside a `ComboBox`) or a rename box that shows one - also when it got
-    there mid-call by
+    is - in Save As it is the `Edit` 1001 inside a `ComboBox`) or a rename box that shows one (or cannot be read - a hung
+    dialog fails closed) - also when it got there mid-call by
     `ctrl+v` or autocomplete (checked again before every key / text chunk) - takes only keys that edit it (or
     esc); while Explorer's rename box shows one, clicks anywhere, scrolling, `focus_window` and `alt+tab` / `win+d`
     are refused too (losing the focus would commit the rename).

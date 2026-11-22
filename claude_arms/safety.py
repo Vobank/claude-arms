@@ -698,13 +698,22 @@ def _name_fields(info: Optional[Dict]) -> List[Any]:
     return out
 
 
+# What _script_field returns for a name box whose text cannot be read (WM_GETTEXT timed out: the dialog hangs, or
+# failed): it might show a script name, so it is treated like one - fail closed.
+UNREADABLE_FIELD = "\x00(unreadable)"
+
+
 def _script_field(info: Optional[Dict]) -> Optional[str]:
-    """The text of the file name box of a Save dialog / of a focused rename box if it shows a script name, else
-    None."""
+    """The text of the file name box of a Save dialog / of a focused rename box if it shows a script name,
+    :data:`UNREADABLE_FIELD` if one of them cannot be read, else None."""
+    unreadable = False
     for v in _name_fields(info):
-        if isinstance(v, str) and script_name(v):
-            return v
-    return None
+        if isinstance(v, str):
+            if script_name(v):
+                return v
+        else:
+            unreadable = True
+    return UNREADABLE_FIELD if unreadable else None
 
 
 def _field_where(info: Dict) -> str:
@@ -712,6 +721,12 @@ def _field_where(info: Dict) -> str:
 
 
 def _field_message(info: Dict, field: str, what: str) -> str:
+    if field == UNREADABLE_FIELD:
+        return ("refused on the user's real desktop: %s while the file name box of %s cannot be read (the window did "
+                "not answer within 200 ms) - it might show a script name, which saving or renaming would turn into a "
+                "file that runs commands when it is opened. Until it can be read only esc and keys that edit the name "
+                "are allowed: press esc, or wait a moment and take a screenshot." % (what, _field_where(info))
+                + HOST_SHELL_HINT)
     return ("refused on the user's real desktop: %s while the file name box of %s shows %r - a name ending in %s (a "
             "script, program or shortcut). Saving or renaming it would make a file that runs commands when it is "
             "opened, which gets around the rule that shells are off-limits. Change the name first (ctrl+a, then type "
