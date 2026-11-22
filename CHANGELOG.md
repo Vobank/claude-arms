@@ -7,6 +7,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ## [Unreleased]
 
 ### Security
+- Switching from the world back to the host (`set_target host`) no longer resets the human-activity baseline
+  (input made meanwhile still refuses the next action); the old host screenshot is discarded and every host action
+  is refused until the model takes a fresh one.
 - The host-consent dialog is a custom window instead of `MessageBoxW` (whose "Yes" answered to a stray Y):
   no accelerators, the keyboard can never allow (Esc denies), **Allow** is enabled only 1.5 s after the window
   became active and only a real click passing through the message queue counts, input from before the window
@@ -60,7 +63,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   is executable in git; the `.cmd` launcher checks for Python 3.9+.
 
 ### Changed
-- CI runs on Windows and Ubuntu; 168 tests.
+- CI runs on Windows and Ubuntu; 206 tests.
 - `ARMS_FAILSAFE_HOTKEY=` (empty) no longer disables the hotkey.
 - The launchers set `ARMS_LAUNCH_CWD` (the folder shown in the consent dialog).
 
