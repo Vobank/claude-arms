@@ -854,6 +854,42 @@ def check_host_shell_pointer(info: Optional[Dict], what: str, fg: Optional[Dict]
     check_host_script_field(fg, what)  # a click anywhere else takes the focus away: that commits a rename
 
 
+TASKBAR_CLASSES = frozenset({"shell_traywnd", "shell_secondarytraywnd"})
+# Windows of explorer.exe from which its popup menus (#32768) may be clicked: File Explorer, the desktop, its dialogs.
+# A menu of explorer.exe with anything else in front was opened from the taskbar (the Start button's power-user menu
+# = win+x: Terminal, Run, Shut down; the taskbar menu: Task Manager) - or cannot be placed.
+_EXPLORER_MENU_OWNERS = frozenset({"cabinetwclass", "progman", "workerw", "#32770"})
+
+
+def _cls(info: Optional[Dict]) -> str:
+    return str((info or {}).get("class") or "").lower()
+
+
+def check_host_taskbar_pointer(info: Optional[Dict], button: str, what: str, fg: Optional[Dict] = None) -> None:
+    """Pointer rules for the taskbar on the host: no right / middle click (or drag) on it - the Start button's context
+    menu is the power-user menu (win+x: Terminal, Run, Shut down), app buttons open jump lists, and where the Start
+    button is cannot be told from the window; no click into a popup menu of explorer.exe unless File Explorer, the
+    desktop or one of its dialogs is in front (otherwise it is a taskbar / Start menu)."""
+    if button != "left" and _cls(info) in TASKBAR_CLASSES:
+        raise SafetyError("refused on the user's real desktop: %s on the taskbar - the Start button's context menu is "
+                          "the power-user menu (Terminal, Run, Shut down / sign out) and app buttons open jump lists. "
+                          "Use left clicks on the taskbar." % what + _ASK_USER)
+    if _proc(info or {}) == "explorer.exe" and _cls(info) == "#32768":
+        if _unknown(fg) or _proc(fg) != "explorer.exe" or _cls(fg) not in _EXPLORER_MENU_OWNERS:
+            raise SafetyError("refused on the user's real desktop: %s on a menu of the taskbar / Start button (a menu "
+                              "of explorer.exe while %s is in front) - it offers Terminal, Run, Task Manager and Shut "
+                              "down. Press esc to close it." % (what, "an unidentified window" if _unknown(fg) else
+                                                               "%s (%s)" % (_proc(fg), _cls(fg) or "?"))
+                              + HOST_SHELL_HINT)
+
+
+def pointer_may_open_launcher(info: Optional[Dict]) -> Optional[str]:
+    """A label if a click on the window ``info`` may open Start / search / a launcher (the taskbar, the desktop, the
+    task switcher: :data:`KEYBOARD_ONLY_CLASSES`) - the next keyboard call then needs a fresh screenshot."""
+    label = KEYBOARD_ONLY_CLASSES.get(_cls(info))
+    return label
+
+
 def check_host_focus_target(info: Optional[Dict]) -> None:
     """focus_window on the host: bringing a shell / launcher to the front is refused - nothing may be typed or
     clicked there anyway, so there is no reason to focus one."""

@@ -26,10 +26,10 @@ from .sanitize import clean
 from .safety import (HOST_SHELL_HINT, AuditLog, HostGuard, HostTypingTail, RateLimiter, SafetyError,
                      check_host_combos, check_host_file_name_keys, check_host_file_name_text,
                      check_host_focus_target, check_host_script_field, check_host_script_field_keys,
-                     check_host_shell_keys, check_host_shell_pointer,
+                     check_host_shell_keys, check_host_shell_pointer, check_host_taskbar_pointer,
                      check_host_shell_text, check_target_point, file_name_window, has_alt_f4,
-                     host_file_name_next_refusal, host_keyboard_refusal, only_leave_combos, secret_guard, spell_keys,
-                     summarize_args, switch_combo)
+                     host_file_name_next_refusal, host_keyboard_refusal, only_leave_combos,
+                     pointer_may_open_launcher, secret_guard, spell_keys, summarize_args, switch_combo)
 
 log = logging.getLogger("claude_arms")
 
@@ -71,6 +71,11 @@ HOST_LOOK_AFTER_SWITCH = (
     "Keyboard input NOT performed: the last press_keys (%s) may have brought up another window or a launcher (Start, "
     "search, the task switcher), which takes keystrokes as soon as it opens - before it is even in front. Take a "
     "fresh screenshot (the screenshot tool; the automatic one after the keys does not count), then continue.")
+
+HOST_LOOK_AFTER_POINTER = (
+    "Keyboard input NOT performed: the last click / drag on %s may have opened Start, search or another launcher, "
+    "which takes keystrokes as soon as it opens - before it is even in front. Take a fresh screenshot (the screenshot "
+    "tool; the automatic one after the click does not count), then continue.")
 
 HOST_LOOK_AGAIN = (
     "The target has just been switched back to the user's real desktop. Action NOT performed: take a fresh "
@@ -550,6 +555,14 @@ class Session:
             return None
         return check
 
+    def _look_after_pointer(self, info: Optional[Dict]) -> None:
+        """A click / drag on the taskbar, the desktop or the task switcher may open Start, search or a launcher (which
+        take keystrokes before they are in front): the next keyboard call needs a fresh screenshot. Set before the
+        input is sent."""
+        label = pointer_may_open_launcher(info)
+        if label and self.guard is not None:
+            self.guard.keys_look_required = HOST_LOOK_AFTER_POINTER % label
+
     # --- the action pipeline ---
     def _act(self, tool: str, args: Dict, fn: Callable[..., str], keyboard: bool = False,
              shell_watch: bool = False, watch_items=None) -> List[Dict]:
@@ -666,16 +679,21 @@ class Session:
         # console icon -> Edit -> Paste, PowerShell ISE's Run Script): the shell rule applies to every button.
         pointer_rule = self._shell_rule()
         what = "a %s-click" % button
+
+        def check_point(be: Backend) -> Optional[Dict]:
+            info, fg = self._window_at(be, px, py), self._foreground(be)
+            check_host_shell_pointer(info, what, fg)
+            check_host_taskbar_pointer(info, button, what, fg)
+            return info
         if pointer_rule:
             try:
-                be0 = self.backend()
-                check_host_shell_pointer(self._window_at(be0, px, py), what, self._foreground(be0))
+                check_point(self.backend())
             except SafetyError as e:
                 raise self._refuse("click", args, e)
 
         def do(be: Backend, abort) -> str:
             if pointer_rule:  # again after the rate limiter: the window under the pointer may have changed
-                check_host_shell_pointer(self._window_at(be, px, py), what, self._foreground(be))
+                self._look_after_pointer(check_point(be))
             if host:
                 self.host_tail.mark()  # the caret may move: later text counts in any order (denylist)
             be.click(px, py, button, count, mods)
@@ -709,8 +727,12 @@ class Session:
 
         def check_ends(be: Backend) -> None:
             fg = self._foreground(be)
-            check_host_shell_pointer(self._window_at(be, p1[0], p1[1]), "a drag that starts", fg)
-            check_host_shell_pointer(self._window_at(be, p2[0], p2[1]), "a drag that drops", fg)
+            for (ex, ey), what in ((p1, "a drag that starts"), (p2, "a drag that drops")):
+                info = self._window_at(be, ex, ey)
+                check_host_shell_pointer(info, what, fg)
+                check_host_taskbar_pointer(info, button, what + " (%s button)" % button, fg)
+                ends.append(info)
+        ends: List[Optional[Dict]] = []
         if pointer_rule:
             try:
                 check_ends(self.backend())
@@ -719,7 +741,10 @@ class Session:
 
         def do(be: Backend, abort) -> str:
             if pointer_rule:
+                del ends[:]
                 check_ends(be)  # again after the rate limiter: the windows under the pointer may have changed
+                for info in ends:
+                    self._look_after_pointer(info)
             if host:
                 self.host_tail.mark()
             be.drag(p1[0], p1[1], p2[0], p2[1], button, abort=abort)

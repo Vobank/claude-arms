@@ -1106,6 +1106,64 @@ class HostShellRuleTest(Base):
         self.host.point_info = lambda x, y: {"process": "explorer.exe", "class": "Shell_TrayWnd", "title": ""}
         s.call("click", {"x": 300, "y": 700, "screenshot": False})
 
+    def test_taskbar_right_clicks_and_taskbar_menus_are_refused(self):
+        """Review #8: right-click on the Start button opens the power-user menu (= win+x: Terminal, Run, Shut down);
+        its items are a #32768 menu of explorer.exe."""
+        s = self.host_session(ARMS_RATE_LIMIT="6000", ARMS_RATE_BURST="1000")
+        self.refused(s, "press_keys", {"keys": "win+x"}, "power-user menu")
+        for cls in ("Shell_TrayWnd", "Shell_SecondaryTrayWnd"):
+            self.host.point_info = lambda x, y, c=cls: {"process": "explorer.exe", "class": c, "title": ""}
+            for button in ("right", "middle"):
+                self.refused(s, "click", {"x": 15, "y": 712, "button": button}, "on the taskbar")
+                self.refused(s, "drag", {"x": 15, "y": 712, "to_x": 300, "to_y": 300, "button": button},
+                             "on the taskbar")
+        menu = {"process": "explorer.exe", "class": "#32768", "title": ""}
+        self.host.point_info = lambda x, y: menu
+        for fg in ({"process": "explorer.exe", "class": "Shell_TrayWnd", "title": ""}, NOTEPAD, None,
+                   {"process": "explorer.exe", "class": "SomeHiddenOwner", "title": ""}):
+            self.host.fg_info = fg
+            self.refused(s, "click", {"x": 60, "y": 600}, "menu of the taskbar")
+            self.refused(s, "drag", {"x": 60, "y": 600, "to_x": 300, "to_y": 300}, "menu of the taskbar")
+        self.assertEqual(self.sent(), [])
+        # explorer's own menus (file list, desktop) and other programs' menus are fine; so are left clicks on the
+        # taskbar
+        for fg in (EXPLORER_FILES, {"process": "explorer.exe", "class": "Progman", "title": "Program Manager"}):
+            self.host.fg_info = fg
+            s.call("click", {"x": 60, "y": 600, "screenshot": False})
+        self.host.fg_info = NOTEPAD
+        self.host.point_info = lambda x, y: {"process": "notepad.exe", "class": "#32768", "title": ""}
+        s.call("click", {"x": 60, "y": 600, "screenshot": False})
+        self.host.point_info = lambda x, y: {"process": "explorer.exe", "class": "Shell_TrayWnd", "title": ""}
+        s.call("click", {"x": 15, "y": 712, "screenshot": False})
+        # the opt-in lifts it
+        s2 = self.host_session(ARMS_ALLOW_HOST_SHELL="1")
+        s2.call("click", {"x": 15, "y": 712, "button": "right", "screenshot": False})
+
+    def test_a_click_on_the_taskbar_or_desktop_needs_a_look_before_keys(self):
+        """Review #8: a click on the Start / search button opens a launcher asynchronously - 'cmd\\n' typed right
+        after would land in it while the old window is still reported in front."""
+        s = self.host_session(ARMS_RATE_LIMIT="6000", ARMS_RATE_BURST="1000")
+        for cls in ("Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Progman", "WorkerW", "MultitaskingViewFrame",
+                    "NotifyIconOverflowWindow"):
+            self.host.point_info = lambda x, y, c=cls: {"process": "explorer.exe", "class": c, "title": ""}
+            s.call("click", {"x": 15, "y": 712})  # with the automatic screenshot: it does not count
+            self.refused(s, "type_text", {"text": "cmd\n"}, "fresh screenshot")
+            self.refused(s, "press_keys", {"keys": "c m d enter"}, "fresh screenshot")
+            s.call("click", {"x": 300, "y": 300, "screenshot": False})  # the mouse is not held up
+            s.call("screenshot", {})
+            s.call("type_text", {"text": "ok", "screenshot": False})
+        self.host.point_info = lambda x, y: NOTEPAD
+        s.call("drag", {"x": 300, "y": 300, "to_x": 15, "to_y": 712, "screenshot": False})
+        self.host.point_info = lambda x, y: ({"process": "explorer.exe", "class": "Shell_TrayWnd", "title": ""}
+                                             if y > 700 else NOTEPAD)
+        s.call("drag", {"x": 300, "y": 300, "to_x": 15, "to_y": 712, "screenshot": False})
+        self.refused(s, "type_text", {"text": "x"}, "fresh screenshot")
+        s.call("screenshot", {})
+        # an ordinary click does not need it
+        self.host.point_info = lambda x, y: NOTEPAD
+        s.call("click", {"x": 300, "y": 300, "screenshot": False})
+        s.call("type_text", {"text": "y", "screenshot": False})
+
     def test_an_unidentified_window_is_refused(self):
         s = self.host_session()
         for info in (None, {"process": "", "class": "X", "title": ""}):
