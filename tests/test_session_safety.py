@@ -1261,6 +1261,31 @@ class HostShellRuleTest(Base):
         self.host.point_info = lambda x, y: open_no_box
         self.refused(s, "click", {"x": 400, "y": 300}, "cannot be found")
 
+    def test_images_opened_by_windows_photo_viewer_may_be_saved(self):
+        """Review #10: with Windows Photo Viewer as the default for .png (rundll32 PhotoViewer.dll,ImageView_Fullscreen)
+        Paint may still save screenshot.png; a rundll32 handler that runs something (Control_RunDLL) still counts."""
+        import tests
+        from claude_arms import safety as S
+        pv = [r"C:\Program Files\Windows Photo Viewer\PhotoViewer.dll",
+              r'C:\WINDOWS\System32\rundll32.exe "C:\Program Files\Windows Photo Viewer\PhotoViewer.dll", '
+              r'ImageView_Fullscreen %1']
+        cpl = [r"C:\WINDOWS\system32\rundll32.exe shell32.dll,Control_RunDLL %1"]
+        assoc = {"png": pv, "jpg": pv, "tif": pv, "cpl2": cpl}
+        old = S.set_extension_lookups(lambda: tests.FAKE_PATHEXT,
+                                      lambda e: assoc.get(e) or tests.FAKE_HANDLERS.get(e, []))
+        try:
+            s = self.host_session(ARMS_RATE_LIMIT="6000", ARMS_RATE_BURST="1000")
+            paint = dict(L.save_as("Untitled.png"), process="mspaint.exe")
+            self.host.fg_info = paint
+            self.host.point_info = lambda x, y: self.host.fg_info
+            s.call("type_text", {"text": "screenshot.png\n", "screenshot": False})
+            self.host.fg_info = dict(paint, filename="photo.jpg", focus_text="photo.jpg")
+            s.call("click", {"x": 400, "y": 300, "screenshot": False})
+            self.host.fg_info = paint
+            self.refused(s, "type_text", {"text": "x.cpl2"}, "file name ending in .cpl2")
+        finally:
+            S.EXECUTABLES = old
+
     def test_the_rename_box_of_an_open_dialog_is_still_checked(self):
         """Renaming a file in an Open dialog's file list makes a file like Explorer's rename does."""
         s = self.host_session(ARMS_RATE_LIMIT="6000", ARMS_RATE_BURST="1000")

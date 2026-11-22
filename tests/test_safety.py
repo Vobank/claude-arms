@@ -785,13 +785,56 @@ class ExecutableExtensionsTest(unittest.TestCase):
         handlers = {"cer": [r"C:\WINDOWS\system32\rundll32.exe cryptext.dll,CryptExtOpenCER %1"],
                     "theme": [r"C:\WINDOWS\system32\wscript.exe //e:vbscript %1"],  # re-associated: still counts
                     "crt": ['"%1"'],
-                    "foo": [r"C:\WINDOWS\system32\rundll32.exe cryptext.dll,CryptExtOpenCER %1"]}
+                    "crl": [r"C:\WINDOWS\system32\rundll32.exe cryptext.dll,CryptExtOpenCRL %1"]}
         x = S.ExecutableExtensions(lambda: [".CRL"], lambda e: handlers.get(e, []))
         self.assertIsNone(x.reason("cer"))
         self.assertEqual(x.reason("theme"), "opened by wscript")
         self.assertEqual(x.reason("crt"), "the file runs itself")
-        self.assertEqual(x.reason("foo"), "opened by rundll32")  # only the listed extensions are exempt
-        self.assertEqual(x.reason("crl"), "in PATHEXT")
+        self.assertEqual(x.reason("crl"), "in PATHEXT")  # PATHEXT and the fixed list still count
+
+    def test_rundll32_handlers_are_exempt_by_dll_and_entry_point(self):
+        """Review #10: the exemption goes by what rundll32 calls (Windows Photo Viewer, the certificate viewer /
+        wizard, the theme switcher), not by extension: .png with Windows Photo Viewer as its default is an image;
+        other rundll32 handlers, other entry points of those DLLs, DLLs elsewhere and extra arguments still count."""
+        pv = [r"C:\Program Files\Windows Photo Viewer\PhotoViewer.dll",
+              r'C:\WINDOWS\System32\rundll32.exe "C:\Program Files\Windows Photo Viewer\PhotoViewer.dll", '
+              r'ImageView_Fullscreen %1']
+        handlers = {
+            "png": pv, "jpg": pv,
+            "tif": [r'"%SystemRoot%\System32\rundll32.exe" "%ProgramFiles%\Windows Photo Viewer\PhotoViewer.dll", '
+                    r'ImageView_Fullscreen %1'],
+            "gif": [r"C:\Windows\System32\rundll32.exe C:\Windows\System32\shimgvw.dll,ImageView_Fullscreen %1"],
+            "foo": [r"C:\WINDOWS\system32\rundll32.exe cryptext.dll,CryptExtOpenCER %1"],  # any extension
+            "p7s": [r"C:\WINDOWS\system32\\rundll32.exe cryptext.dll,CryptExtOpenPKCS7 %1"],  # the real double \\
+            "theme": [r"C:\WINDOWS\system32\rundll32.exe C:\WINDOWS\system32\themecpl.dll,OpenThemeAction %1"],
+            "oldtheme": [r"C:\WINDOWS\system32\rundll32.exe C:\WINDOWS\SysWOW64\themeui.dll,OpenThemeAction %1"],
+            # still counted
+            "cpl2": [r"C:\WINDOWS\system32\rundll32.exe shell32.dll,Control_RunDLL %1"],
+            "msstyles": [r"C:\WINDOWS\system32\rundll32.exe C:\WINDOWS\system32\shell32.dll,Control_RunDLL "
+                         r'C:\WINDOWS\system32\desk.cpl desk,@Appearance /Action:OpenMSTheme /file:"%1"'],
+            "app": [r'"C:\Windows\System32\rundll32.exe" "C:\Windows\System32\dfshim.dll",ShOpenVerbApplication %1'],
+            "pv2": [r'rundll32.exe "C:\Users\u\Downloads\PhotoViewer.dll", ImageView_Fullscreen %1'],  # elsewhere
+            "pv3": [r'rundll32.exe "\\server\share\PhotoViewer.dll", ImageView_Fullscreen %1'],
+            "pv4": [r"rundll32.exe PhotoViewer.dll,ImageView_PrintTo %1"],  # another entry point
+            "pv5": [r"rundll32.exe shimgvw.dll,ImageView_Fullscreen %1 & calc"],  # more after the file
+            "pv6": [r"rundll32.exe shimgvw.dll,#100 %1"],  # by ordinal
+            "both": [r"rundll32.exe shimgvw.dll,ImageView_Fullscreen %1",
+                     r"C:\Python\python.exe %1"],  # any other interpreter among the handlers still counts
+        }
+        x = S.ExecutableExtensions(lambda: [], lambda e: handlers.get(e, []))
+        for ext in ("png", "jpg", "tif", "gif", "foo", "p7s", "theme", "oldtheme"):
+            self.assertIsNone(x.reason(ext), ext)
+        for ext in ("cpl2", "msstyles", "app", "pv2", "pv3", "pv4", "pv5", "pv6"):
+            self.assertEqual(x.reason(ext), "opened by rundll32", ext)
+        self.assertEqual(x.reason("both"), "opened by python")
+        self.assertTrue(S.rundll32_viewer(" cryptext.dll,CryptExtAddPFX %1"))
+        self.assertFalse(S.rundll32_viewer(" cryptext.dll,CryptExtAddPFX"))  # no file: not a viewer call
+        old = S.set_extension_lookups(lambda: [], lambda e: handlers.get(e, []))
+        try:
+            self.assertIsNone(S.script_name("screenshot.png"))
+            self.assertEqual(S.script_name("x.cpl2"), ".cpl2")
+        finally:
+            S.EXECUTABLES = old
 
     @unittest.skipUnless(os.name == "nt", "Windows lookups")
     def test_real_lookups_only_read_and_never_fail(self):

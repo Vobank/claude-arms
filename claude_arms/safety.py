@@ -411,11 +411,39 @@ _INTERPRETER = re.compile(
     r"wish[\d.]*|lua[\d.]*|forfiles|pcalua|dotnet)$")
 _HANDLER_EXE = re.compile(r"(?i)([^\\/\"]+?)\.(?:exe|com)(?=[\"\s,]|$)")
 _SELF_RUN = re.compile(r"^\s*\"?%1\"?(?:\s|$)")  # "%1" %*: the file runs itself (.exe, .bat ...)
-# Certificates and themes open through rundll32 (cryptext.dll's certificate viewer / import wizard, themecpl.dll's
-# theme switcher) - a viewer or a wizard the user clicks through, not code the file brings along. For these
-# extensions a rundll32 handler does not count (any other interpreter as their handler still does).
-RUNDLL32_VIEWER_EXTENSIONS = frozenset({"cer", "crt", "der", "pfx", "p12", "p7b", "p7c", "p7r", "p7s", "spc", "sst",
-                                        "stl", "crl", "cat", "theme", "themepack", "deskthemepack"})
+# rundll32 handlers that only open one of Windows' own viewers or a wizard the user clicks through - not code the file
+# brings along: DLL file name -> entry points. An extension whose handler is one of them (rundll32 <dll>,<entry> %1,
+# nothing else on the command line, the DLL named bare or in System32 / SysWOW64 / Windows Photo Viewer's folder)
+# does not count for that handler; any other rundll32 handler still does (shell32.dll,Control_RunDLL loads a .cpl,
+# dfshim.dll starts ClickOnce apps, ieframe.dll,OpenURL follows an Internet shortcut ...).
+RUNDLL32_VIEWERS = {
+    "photoviewer.dll": frozenset({"imageview_fullscreen"}),  # Windows Photo Viewer (.png .jpg .tif ... if chosen)
+    "shimgvw.dll": frozenset({"imageview_fullscreen"}),  # Windows Picture and Fax Viewer (older Windows)
+    "cryptext.dll": frozenset({  # the certificate viewer / import wizard (.cer .crt .der .pfx .p12 .p7b .sst .crl .cat)
+        "cryptextopencer", "cryptextopencat", "cryptextopencrl", "cryptextopenctl", "cryptextopenpkcs7",
+        "cryptextopenp7r", "cryptextopenp10", "cryptextopenstr", "cryptextaddpfx", "cryptextaddcer", "cryptextaddcrl",
+        "cryptextaddctl", "cryptextaddp7r", "cryptextaddspc"}),
+    "themecpl.dll": frozenset({"openthemeaction"}),  # the theme switcher (.theme .themepack .deskthemepack)
+    "themeui.dll": frozenset({"openthemeaction"}),  # the same on older Windows
+}
+# What follows "rundll32.exe" in a handler command line: <dll>,<entry> and the file (%1 / %L), nothing more.
+_RUNDLL32_CALL = re.compile(r'^"?\s+"?([^",]+?)"?\s*,\s*([A-Za-z_]\w*)\s+"?%[1lL]"?\s*$')
+_RUNDLL32_VIEWER_DIR = re.compile(
+    r"(?i)^(?:(?:[a-z]:\\windows|%systemroot%|%windir%)\\(?:system32|syswow64)|"
+    r"(?:[a-z]:\\program files(?: \(x86\))?|%programfiles(?:\(x86\))?%|%programw6432%)\\windows photo viewer)$")
+
+
+def rundll32_viewer(rest: str) -> bool:
+    """Whether ``rest`` - what follows ``rundll32.exe`` in a handler command line - calls one of
+    :data:`RUNDLL32_VIEWERS` on the file and nothing else."""
+    m = _RUNDLL32_CALL.match(rest or "")
+    if not m:
+        return False
+    path = re.sub(r"[\\/]+", lambda _: "\\", m.group(1).strip())
+    folder, _, dll = path.rpartition("\\")
+    if m.group(2).lower() not in RUNDLL32_VIEWERS.get(dll.lower(), ()):
+        return False
+    return not folder or bool(_RUNDLL32_VIEWER_DIR.match(folder))
 
 
 class ExecutableExtensions:
@@ -460,7 +488,7 @@ class ExecutableExtensions:
                 return "the file runs itself"
             for m in _HANDLER_EXE.finditer(h):
                 name = m.group(1).strip().lower()
-                if name == "rundll32" and ext in RUNDLL32_VIEWER_EXTENSIONS:
+                if name == "rundll32" and rundll32_viewer(h[m.end():]):
                     continue
                 if _INTERPRETER.match(name):
                     return "opened by %s" % name
