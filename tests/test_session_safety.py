@@ -738,7 +738,9 @@ class DenylistTest(Base):
 CMD = {"process": "cmd.exe", "class": "ConsoleWindowClass", "title": "Command Prompt"}
 NOTEPAD = {"process": "notepad.exe", "class": "Notepad", "title": "Untitled - Notepad"}
 RUN_DIALOG = {"process": "explorer.exe", "class": "#32770", "title": "Выполнить",
-              "children": ["Static", "Static", "ComboBox", "Edit", "Button", "Button", "Button"]}
+              "children": ["Static", "Static", "ComboBox", "Edit", "Button", "Button", "Button"],
+              "controls": [["Static", 12297], ["Static", 12289], ["ComboBox", 12298], ["Edit", 1001], ["Button", 1],
+                           ["Button", 2], ["Button", 12288]]}
 
 
 class HostShellRuleTest(Base):
@@ -779,6 +781,7 @@ class HostShellRuleTest(Base):
                      RUN_DIALOG,
                      dict(RUN_DIALOG, process="Taskmgr.exe", title="Create new task"),
                      dict(RUN_DIALOG, process="rundll32.exe", title="Something localised"),
+                     dict(RUN_DIALOG, process="other.exe", title="Something localised"),  # has the Browse id too
                      {"process": "explorer.exe", "class": "#32770", "title": "Run", "children": []},
                      {"process": "explorer.exe", "class": "CabinetWClass", "title": "Downloads",
                       "focus": ["Edit", "ComboBox", "ComboBoxEx32", "Address Band Root", "ReBarWindow32"]}):
@@ -792,6 +795,62 @@ class HostShellRuleTest(Base):
                      {"process": "notepad.exe", "class": "#32770", "title": "Save As", "children": ["ComboBox"]}):
             self.host.fg_info = info
             s.call("type_text", {"text": "report.txt", "screenshot": False})
+
+    def test_run_dialog_detection_names_what_it_saw_and_spares_look_alikes(self):
+        from claude_arms.safety import shell_window
+        self.assertIn("control 12298", shell_window(dict(RUN_DIALOG, title="Lauf")))
+        self.assertIn("by its title 'run'", shell_window({"process": "explorer.exe", "class": "#32770",
+                                                          "title": "Run", "controls": []}))
+        self.assertIn("shell32.dll,#61", shell_window({"process": "rundll32.exe", "class": "#32770", "title": "x",
+                                                       "cmdline": "rundll32.exe shell32.dll,#61"}))
+        self.assertIn("shell32.dll,#61", shell_window({"process": "rundll32.exe", "class": "#32770", "title": "x",
+                                                       "cmdline": 'rundll32 "SHELL32.DLL", RunFileDlg'}))
+        # dialogs with a combo box that are not the Run dialog (were false positives)
+        s = self.host_session()
+        for info in ({"process": "explorer.exe", "class": "#32770", "title": "Folder Options",
+                      "children": ["SysTabControl32", "#32770", "ComboBox", "Button"],
+                      "controls": [["SysTabControl32", 12320], ["#32770", 0], ["ComboBox", 30], ["Button", 1]]},
+                     {"process": "rundll32.exe", "class": "#32770", "title": "Mouse Properties",
+                      "children": ["SysTabControl32", "#32770", "ComboBox"],
+                      "controls": [["SysTabControl32", 12320], ["ComboBox", 1101]],
+                      "cmdline": "rundll32.exe shell32.dll,Control_RunDLL main.cpl"},
+                     {"process": "explorer.exe", "class": "#32770", "title": "notes.lnk Properties",
+                      "children": ["SysTabControl32", "#32770", "Edit", "Button", "ComboBox"],
+                      "controls": [["Edit", 12298], ["ComboBox", 1], ["Button", 12345]]}):
+            self.assertIsNone(shell_window(info), info)
+            self.host.fg_info = info
+            s.call("type_text", {"text": "abc", "screenshot": False})
+
+    def test_known_launchers_idle_and_the_create_shortcut_wizard(self):
+        from claude_arms.safety import shell_window, wants_command_line
+        for proc in ("Microsoft.CmdPal.UI.exe", "PowerToys.PowerLauncher.exe", "msrdc.exe", "Wox.exe",
+                     "FluentSearch.exe", "Flow.Launcher.exe", "Raycast.exe", "TOTALCMD64.EXE", "totalcmd.exe"):
+            self.assertTrue(shell_window({"process": proc, "class": "X", "title": "x"}), proc)
+        self.assertIn("console window", shell_window({"process": "x.exe", "class": "RAIL_WINDOW", "title": "xterm"}))
+        idle = {"process": "pythonw.exe", "class": "TkTopLevel", "title": "untitled",
+                "cmdline": r'"C:\Python312\pythonw.exe" -m idlelib'}
+        self.assertIn("IDLE", shell_window(idle))
+        self.assertIn("IDLE", shell_window(dict(idle, process="python3.12.exe",
+                                                cmdline="python3.12.exe C:/Python/Lib/idlelib/idle.pyw")))
+        self.assertIn("IDLE", shell_window(dict(idle, cmdline="pythonw.exe app.py", title="IDLE Shell 3.12.1")))
+        self.assertIn("may be IDLE", shell_window(dict(idle, cmdline=None)))
+        self.assertIsNone(shell_window(dict(idle, cmdline="pythonw.exe -m mytkapp", title="My app")))
+        self.assertIsNone(shell_window({"process": "pythonw.exe", "class": "TkTopLevel", "title": "x"}))  # not read
+        self.assertTrue(wants_command_line("rundll32.exe") and wants_command_line("PythonW.exe")
+                        and wants_command_line("python3.13.exe") and not wants_command_line("notepad.exe"))
+        wizard = {"process": "rundll32.exe", "class": "NativeHWNDHost", "title": "x",
+                  "cmdline": r"rundll32.exe C:\Windows\System32\appwiz.cpl,NewLinkHere C:\Users\u\Desktop"}
+        self.assertIn("Create Shortcut", shell_window(wizard))
+        self.assertIn("Create Shortcut", shell_window({"process": "rundll32.exe", "class": "#32770",
+                                                        "title": "Создать ярлык"}))
+        s = self.host_session()
+        for info in (wizard, idle, {"process": "Microsoft.CmdPal.UI.exe", "class": "WinUIDesktopWin32WindowClass",
+                                    "title": "Command Palette"}):
+            self.host.fg_info = info
+            self.host.point_info = lambda x, y, i=info: i
+            self.refused(s, "type_text", {"text": "notepad"})
+            self.refused(s, "click", {"x": 300, "y": 300})
+        self.assertEqual(self.sent(), [])
 
     def test_an_unidentified_window_is_refused(self):
         s = self.host_session()

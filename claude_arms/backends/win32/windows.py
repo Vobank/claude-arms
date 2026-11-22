@@ -6,11 +6,12 @@ import ctypes
 import ntpath
 import time
 from ctypes import wintypes as W
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 from . import api
 from .inputs import nudge_foreground_lock
 from ..base import BackendError
+from ...safety import wants_command_line
 
 _SKIP_CLASSES = {"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"}
 
@@ -92,11 +93,41 @@ def process_name_now(pid: int) -> str:
         api.CloseHandle(h)
 
 
-def _child_classes(hwnd, limit: int = 128) -> List[str]:
-    out: List[str] = []
+def process_command_line(pid: int) -> Optional[str]:
+    """The command line of ``pid`` read now (NtQueryInformationProcess, ProcessCommandLineInformation); None if it
+    cannot be read. Only for telling launchers apart (rundll32 shell32.dll,#61 / appwiz.cpl,NewLinkHere, IDLE)."""
+    if not pid or api.NtQueryInformationProcess is None:
+        return None
+    h = api.OpenProcess(api.PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not h:
+        return None
+    try:
+        size = 4096
+        for _ in range(3):
+            buf = ctypes.create_string_buffer(size)
+            need = W.ULONG()
+            status = api.NtQueryInformationProcess(h, api.PROCESS_COMMAND_LINE_INFORMATION, buf, size,
+                                                   ctypes.byref(need))
+            if status == api.STATUS_INFO_LENGTH_MISMATCH and 0 < need.value <= 1 << 20:
+                size = need.value
+                continue
+            if status != 0:
+                return None
+            us = api.UNICODE_STRING.from_buffer(buf)
+            if not us.Buffer or us.Length == 0:
+                return ""
+            return ctypes.wstring_at(us.Buffer, us.Length // 2)
+        return None
+    finally:
+        api.CloseHandle(h)
+
+
+def _controls(hwnd, limit: int = 160) -> List[Tuple[int, str, int]]:
+    """(handle, class, control id) of the descendants of a dialog."""
+    out: List[Tuple[int, str, int]] = []
 
     def cb(child, lparam):
-        out.append(_class(child))
+        out.append((child, _class(child), int(api.GetDlgCtrlID(child))))
         return len(out) < limit
 
     proc = api.WNDENUMPROC(cb)
@@ -104,34 +135,67 @@ def _child_classes(hwnd, limit: int = 128) -> List[str]:
     return out
 
 
-def _focus_chain(tid: int, top, limit: int = 16) -> List[str]:
-    """Classes from the thread's focused control up to ``top``."""
+def _control_text(hwnd, limit: int = 520) -> Optional[str]:
+    """Text of another program's edit / combo box (WM_GETTEXT with a timeout); None if it cannot be read."""
+    buf = ctypes.create_unicode_buffer(limit)
+    res = ctypes.c_size_t()
+    ok = api.SendMessageTimeoutW(hwnd, api.WM_GETTEXT, limit, ctypes.cast(buf, ctypes.c_void_p).value,
+                                 api.SMTO_ABORTIFHUNG | api.SMTO_BLOCK, 200, ctypes.byref(res))
+    if not ok:
+        return None
+    return buf.value
+
+
+def _focus_chain(tid: int, top, limit: int = 16) -> Tuple[List[str], Optional[int]]:
+    """Classes from the thread's focused control up to ``top``, and the focused control; ([], None) if the focus is
+    not inside ``top`` (another window of the same thread) or there is none."""
     gti = api.GUITHREADINFO()
     gti.cbSize = ctypes.sizeof(gti)
     if not api.GetGUIThreadInfo(tid, ctypes.byref(gti)) or not gti.hwndFocus:
-        return []
+        return [], None
     out: List[str] = []
     h = gti.hwndFocus
     while h and len(out) < limit:
         out.append(_class(h))
         if h == top:
-            break
+            return out, gti.hwndFocus
         h = api.GetAncestor(h, api.GA_PARENT)
-    return out
+    return [], None
+
+
+_TEXT_CLASSES = frozenset({"edit", "combobox", "comboboxex32"})
+_FILE_NAME_IDS = (1148, 1152)  # common file dialogs: the "File name" combo box (1148) / edit (1152)
 
 
 def window_info(hwnd) -> Optional[Dict]:
-    """What the host shell rule needs about the top-level window ``hwnd`` (see Backend.foreground_info)."""
+    """What the host shell rule needs about the top-level window ``hwnd`` (see Backend.foreground_info).
+
+    Read-only queries: program, class, title; for dialogs their controls (class and id) and the text of the file
+    name box of file dialogs; for File Explorer and dialogs the focus chain and the text of a focused edit box; for
+    rundll32 and Python the command line."""
     if not hwnd:
         return None
     pid = W.DWORD()
     tid = api.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
     cls = _class(hwnd)
-    info: Dict = {"process": process_name_now(pid.value), "class": cls, "title": _text(hwnd)[:200]}
-    if cls == "#32770":  # a dialog: its controls tell the Run dialog apart (titles are localised)
-        info["children"] = _child_classes(hwnd)
-    if info["process"].lower() == "explorer.exe" and tid:
-        info["focus"] = _focus_chain(tid, hwnd)
+    proc = process_name_now(pid.value)
+    info: Dict = {"process": proc, "class": cls, "title": _text(hwnd)[:200]}
+    if cls == "#32770":  # a dialog: its controls tell the Run dialog and file dialogs apart (titles are localised)
+        controls = _controls(hwnd)
+        info["children"] = [c for _, c, _ in controls]
+        info["controls"] = [[c, i] for _, c, i in controls]
+        for want in _FILE_NAME_IDS:
+            box = next((h for h, c, i in controls if i == want and c.lower() in _TEXT_CLASSES), None)
+            if box:
+                info["filename"] = _control_text(box)
+                break
+    if wants_command_line(proc):
+        info["cmdline"] = process_command_line(pid.value)  # None: could not be read
+    if tid and (proc.lower() == "explorer.exe" or cls == "#32770"):
+        chain, focused = _focus_chain(tid, hwnd)
+        info["focus"] = chain
+        if focused and chain and chain[0].lower() in _TEXT_CLASSES:
+            info["focus_text"] = _control_text(focused)
     return info
 
 

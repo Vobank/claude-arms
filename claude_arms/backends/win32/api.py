@@ -127,6 +127,10 @@ BringWindowToTop = _proto(user32, "BringWindowToTop", W.BOOL, W.HWND)
 ShowWindow = _proto(user32, "ShowWindow", W.BOOL, W.HWND, ctypes.c_int)
 AttachThreadInput = _proto(user32, "AttachThreadInput", W.BOOL, W.DWORD, W.DWORD, W.BOOL)
 WindowFromPoint = _proto(user32, "WindowFromPoint", W.HWND, W.POINT)
+GetDlgCtrlID = _proto(user32, "GetDlgCtrlID", ctypes.c_int, W.HWND)
+# Read-only queries of other programs' controls (WM_GETTEXT), with a timeout so a hung program cannot stall us.
+SendMessageTimeoutW = _proto(user32, "SendMessageTimeoutW", W.LPARAM, W.HWND, W.UINT, W.WPARAM, W.LPARAM, W.UINT,
+                             W.UINT, ctypes.POINTER(ctypes.c_size_t))
 
 # --- gdi32 ----------------------------------------------------------------------------
 CreateCompatibleDC = _proto(gdi32, "CreateCompatibleDC", W.HDC, W.HDC)
@@ -154,6 +158,20 @@ QueryFullProcessImageNameW = _proto(kernel32, "QueryFullProcessImageNameW", W.BO
 CreateToolhelp32Snapshot = _proto(kernel32, "CreateToolhelp32Snapshot", W.HANDLE, W.DWORD, W.DWORD)
 Process32FirstW = _proto(kernel32, "Process32FirstW", W.BOOL, W.HANDLE, ctypes.POINTER(PROCESSENTRY32W))
 Process32NextW = _proto(kernel32, "Process32NextW", W.BOOL, W.HANDLE, ctypes.POINTER(PROCESSENTRY32W))
+
+# --- ntdll (optional): a process's command line (ProcessCommandLineInformation, Windows 8.1+) ---------------
+NtQueryInformationProcess = None
+try:
+    ntdll = ctypes.WinDLL("ntdll")
+    NtQueryInformationProcess = _proto(ntdll, "NtQueryInformationProcess", ctypes.c_long, W.HANDLE, W.ULONG,
+                                       ctypes.c_void_p, W.ULONG, ctypes.POINTER(W.ULONG))
+except (OSError, AttributeError):  # pragma: no cover
+    pass
+
+
+class UNICODE_STRING(ctypes.Structure):
+    _fields_ = [("Length", W.USHORT), ("MaximumLength", W.USHORT), ("Buffer", ctypes.c_void_p)]
+
 
 # --- shcore / dwmapi (optional) -------------------------------------------------------
 SetProcessDpiAwareness = GetDpiForMonitor = None
@@ -193,6 +211,11 @@ TH32CS_SNAPPROCESS = 0x00000002
 INVALID_HANDLE_VALUE = W.HANDLE(-1).value
 MAPVK_VK_TO_VSC = 0
 ERROR_ACCESS_DENIED = 5
+WM_GETTEXT = 0x000D
+SMTO_BLOCK = 0x0001
+SMTO_ABORTIFHUNG = 0x0002
+PROCESS_COMMAND_LINE_INFORMATION = 60
+STATUS_INFO_LENGTH_MISMATCH = -1073741820  # 0xC0000004 as a signed NTSTATUS
 
 _dpi_mode = None
 

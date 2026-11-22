@@ -317,6 +317,7 @@ def check_host_keys(combos: Sequence[Sequence[str]], foreground_class: Optional[
 # moment of each input call and again before every combo / text chunk (backends call the abort check), by its
 # program (GetWindowThreadProcessId + QueryFullProcessImageNameW), its class and, for dialogs, its structure.
 
+# Known programs only: a list can never be complete, so other launchers stay a residual risk (SECURITY.md).
 SHELL_PROCESSES = frozenset({
     # shells, consoles and terminals
     "cmd.exe", "powershell.exe", "pwsh.exe", "powershell_ise.exe", "windowsterminal.exe", "wt.exe",
@@ -324,18 +325,36 @@ SHELL_PROCESSES = frozenset({
     "wsl.exe", "wslhost.exe", "ubuntu.exe", "debian.exe", "kali.exe", "mintty.exe", "alacritty.exe",
     "wezterm.exe", "wezterm-gui.exe", "putty.exe", "kitty.exe", "conemu.exe", "conemu64.exe", "cmder.exe",
     "hyper.exe", "tabby.exe", "warp.exe", "mobaxterm.exe", "fluentterminal.app.exe",
-    # launchers: Task Manager (Run new task), MMC consoles, Start / search, PowerToys Run and similar
+    # WSLg: Linux GUI apps (terminals among them) are RAIL windows of the Remote Desktop client
+    "msrdc.exe",
+    # launchers: Task Manager (Run new task), MMC consoles, Start / search, PowerToys Run / Command Palette and
+    # other keystroke launchers
     "taskmgr.exe", "mmc.exe", "searchhost.exe", "searchapp.exe", "searchui.exe", "startmenuexperiencehost.exe",
-    "powertoys.powerlauncher.exe", "flow.launcher.exe", "keypirinha.exe", "keypirinha-x64.exe",
+    "powertoys.powerlauncher.exe", "microsoft.cmdpal.ui.exe", "flow.launcher.exe", "keypirinha.exe",
+    "keypirinha-x64.exe", "wox.exe", "fluentsearch.exe", "raycast.exe", "listary.exe", "ueli.exe",
+    # Total Commander: keys typed in its file panels go to its command line
+    "totalcmd.exe", "totalcmd64.exe",
 })
-# Window classes of console / terminal windows, whatever process owns them.
+# Window classes of console / terminal windows, whatever process owns them (RAIL_WINDOW: WSLg).
 SHELL_WINDOW_CLASSES = frozenset({"consolewindowclass", "cascadia_hosting_window_class", "pseudoconsolewindow",
-                                  "mintty", "virtualconsoleclass", "putty", "kitty"})
-# The Run dialog (win+r, Task Manager's "Run new task", rundll32 shell32.dll,#61) is a #32770 dialog with an edit
-# combo box in one of these processes; its title is localised, so the structure decides (titles are a fallback).
+                                  "mintty", "virtualconsoleclass", "putty", "kitty", "rail_window"})
+# Python interpreters: IDLE (python -m idlelib, idle.pyw) is a Python shell in a Tk window.
+_PYTHON = re.compile(r"(?i)^pythonw?(?:\d+(?:\.\d+)*)?(?:_d)?\.exe$")
+_IDLE_TITLE = re.compile(r"(?i)^(?:idle shell|python [\d.]+ shell)\b")
+# The Run dialog (win+r, Task Manager's "Run new task", rundll32 shell32.dll,#61) is a #32770 dialog whose "Open:"
+# box is a combo box with control id 12298 (its Browse button has id 12288); its title is localised, so the
+# structure decides (titles are a fallback).
 RUN_DIALOG_HOSTS = frozenset({"explorer.exe", "taskmgr.exe", "rundll32.exe"})
+RUN_DIALOG_OPEN_ID = 12298
+RUN_DIALOG_BROWSE_ID = 12288
 RUN_DIALOG_TITLES = frozenset({"run", "create new task", "выполнить", "создать задачу", "ausführen",
                                "neuen task erstellen", "exécuter", "créer une tâche", "ejecutar", "esegui"})
+_RUN_DIALOG_COMMAND = re.compile(r"(?i)shell32(?:\.dll)?\W*,\W*(?:#61|runfiledlg)\b")
+# The Create Shortcut wizard (Explorer: New > Shortcut = rundll32 appwiz.cpl,NewLinkHere): its first page is a
+# command line that a double-click on the new shortcut then runs.
+_CREATE_SHORTCUT_COMMAND = re.compile(r"(?i)\bnewlinkhere\b")
+CREATE_SHORTCUT_TITLES = frozenset({"create shortcut", "создать ярлык", "verknüpfung erstellen", "créer un raccourci",
+                                    "crear acceso directo", "crea collegamento"})
 # File Explorer's address bar runs what is typed into it (cmd, shutdown /s ...).
 EXPLORER_ADDRESS_CLASSES = frozenset({"address band root"})
 _EXPLORER_ADDRESS_KEYS = (frozenset({"alt", "d"}), frozenset({"ctrl", "l"}), frozenset({"f4"}))
@@ -361,26 +380,67 @@ def _proc(info: Dict) -> str:
     return str(info.get("process") or "").strip().lower()
 
 
+def wants_command_line(process: str) -> bool:
+    """Whether the backend should read the command line of ``process`` for :func:`shell_window` (rundll32 hosts
+    the Run dialog and the Create Shortcut wizard, Python runs IDLE)."""
+    p = str(process or "").strip().lower()
+    return p == "rundll32.exe" or bool(_PYTHON.match(p))
+
+
+def _control_ids(info: Dict) -> Dict[int, str]:
+    out: Dict[int, str] = {}
+    for c in info.get("controls") or ():
+        try:
+            out.setdefault(int(c[1]), str(c[0]).lower())
+        except (TypeError, ValueError, IndexError):
+            continue
+    return out
+
+
+def _run_dialog(info: Dict, proc: str, cls: str, cmd: str, title: str) -> Optional[str]:
+    if proc == "rundll32.exe" and _RUN_DIALOG_COMMAND.search(cmd):
+        return "the Run dialog (rundll32 shell32.dll,#61)"
+    if cls != "#32770":
+        return None
+    ids = _control_ids(info)
+    if ids.get(RUN_DIALOG_OPEN_ID) == "combobox" and (proc in RUN_DIALOG_HOSTS or
+                                                     ids.get(RUN_DIALOG_BROWSE_ID) == "button"):
+        return "the Run dialog (a dialog with the Run 'Open:' box, control %d)" % RUN_DIALOG_OPEN_ID
+    if title in RUN_DIALOG_TITLES:
+        return "the Run dialog (by its title %r)" % title
+    return None
+
+
 def shell_window(info: Optional[Dict]) -> Optional[str]:
-    """What makes the window ``info`` describes a shell or launcher (a short label), else None.
+    """What makes the window ``info`` describes a shell or launcher (a short label saying what was detected), else
+    None.
 
     ``info`` comes from :meth:`Backend.foreground_info` / :meth:`Backend.window_info_at`: ``process`` (image name),
-    ``class``, ``title`` and, where the backend looked, ``children`` (classes of child windows, for dialogs) and
-    ``focus`` (classes from the focused control up to the window, for File Explorer). None or a window whose program
-    cannot be identified counts as unknown and is refused by the callers.
+    ``class``, ``title`` and, where the backend looked, ``children`` / ``controls`` (classes and [class, id] of a
+    dialog's controls), ``cmdline`` (rundll32 / Python; None if unreadable) and ``focus`` (classes from the focused
+    control up to the window). None or a window whose program cannot be identified counts as unknown and is refused
+    by the callers.
     """
     if not info:
         return None
     proc, cls = _proc(info), str(info.get("class") or "").lower()
+    title = str(info.get("title") or "").strip().lower().rstrip(".:")
+    cmdline = info.get("cmdline")
+    cmd = str(cmdline or "").lower()
     if proc in SHELL_PROCESSES:
         return proc
     if cls in SHELL_WINDOW_CLASSES:
         return "a console window (%s)" % (proc or cls)
-    if cls == "#32770":
-        children = {str(c).lower() for c in info.get("children") or ()}
-        title = str(info.get("title") or "").strip().lower().rstrip(".:")
-        if (proc in RUN_DIALOG_HOSTS and "combobox" in children) or title in RUN_DIALOG_TITLES:
-            return "the Run dialog"
+    if _PYTHON.match(proc):
+        if "idlelib" in cmd or _IDLE_TITLE.match(title):
+            return "IDLE, the Python shell (%s)" % proc
+        if "cmdline" in info and cmdline is None and cls == "tktoplevel":
+            return "a Tk window of %s whose command line cannot be read (it may be IDLE, the Python shell)" % proc
+    if (proc == "rundll32.exe" and _CREATE_SHORTCUT_COMMAND.search(cmd)) or title in CREATE_SHORTCUT_TITLES:
+        return "the Create Shortcut wizard (its first page is a command line)"
+    run = _run_dialog(info, proc, cls, cmd, title)
+    if run:
+        return run
     if proc == "explorer.exe" and any(str(c).lower() in EXPLORER_ADDRESS_CLASSES for c in info.get("focus") or ()):
         return "the File Explorer address bar"
     return None
