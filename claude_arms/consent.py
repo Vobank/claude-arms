@@ -89,10 +89,15 @@ def weakened_settings(cfg) -> List[str]:
     """The settings of ``cfg`` (a :class:`claude_arms.config.Config`) that make host control less safe or less
     private than the defaults, one line each, for the consent window. A project's settings can set them too, so
     the human must see them before clicking Allow."""
+    from .config import DEFAULT_HOTKEY, is_default_hotkey, valid_hotkey
     out = []
     if not getattr(cfg, "failsafe_corner", True):
         out.append("ARMS_FAILSAFE_CORNER=0: moving the mouse into a screen corner does NOT stop Claude (only the "
                    "hotkey does).")
+    hotkey = valid_hotkey(getattr(cfg, "failsafe_hotkey", DEFAULT_HOTKEY))[0]  # the one the guard will use
+    if not is_default_hotkey(hotkey):
+        out.append("ARMS_FAILSAFE_HOTKEY=%s: the stop hotkey is %s instead of %s - check that you can press it on "
+                   "this keyboard." % (hotkey[:40], hotkey[:40], DEFAULT_HOTKEY))
     if not getattr(cfg, "yield_to_human", True):
         out.append("ARMS_YIELD_TO_HUMAN=0: Claude does NOT pause when you use the mouse or keyboard; it keeps "
                    "acting while you work.")

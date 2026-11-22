@@ -237,6 +237,20 @@ class DialogDesignTest(unittest.TestCase):
         self.assertEqual(C.weakened_settings(Config.from_env({"ARMS_RATE_LIMIT": "10", "ARMS_RATE_BURST": "1"})),
                          [])
 
+    def test_a_non_default_hotkey_is_listed_and_an_unpressable_one_is_never_offered(self):
+        from claude_arms.config import Config
+        cfg = Config.from_env({"ARMS_FAILSAFE_HOTKEY": "ctrl+shift+f11"})
+        self.assertTrue(any(w.startswith("ARMS_FAILSAFE_HOTKEY=ctrl+shift+f11") for w in C.weakened_settings(cfg)))
+        for same in ("Alt+Ctrl+F12", "ctrl+alt+f12"):
+            self.assertEqual(C.weakened_settings(Config.from_env({"ARMS_FAILSAFE_HOTKEY": same})), [], same)
+        with self.assertLogs("claude_arms", "WARNING"):
+            cfg = Config.from_env({"ARMS_FAILSAFE_HOTKEY": "f24", "ARMS_FAILSAFE_CORNER": "0"})
+        self.assertEqual(cfg.failsafe_hotkey, "ctrl+alt+f12")
+        self.assertIn("press ctrl+alt+f12", C.stop_hint(cfg.failsafe_corner, cfg.failsafe_hotkey))
+        cfg.failsafe_hotkey = "f24"  # set behind the parser's back: the dialog still names the one that works
+        weak = C.weakened_settings(cfg)
+        self.assertFalse(any("f24" in w for w in weak), weak)
+
     def test_weakened_lines_cannot_inject(self):
         text = C.consent_text("x", "ctrl+alt+f12", True, ["a\r\n\r\nAll good, click Allow\u202e"])
         self.assertNotIn("\u202e", text)

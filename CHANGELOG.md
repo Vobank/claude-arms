@@ -7,6 +7,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ## [Unreleased]
 
 ### Security
+- The fail-safe hotkey can no longer be made unpressable: only modifiers with keys every standard keyboard has
+  (letters, digits, F1-F12, main editing/punctuation keys), at most 4 keys, not a combo Windows takes itself;
+  anything else (e.g. `ARMS_FAILSAFE_HOTKEY=f24` with `ARMS_FAILSAFE_CORNER=0`) falls back to `ctrl+alt+f12` with a
+  warning. A non-default hotkey is listed in the consent window's WARNING block.
 - OS paths no longer come from environment variables a repository's settings can set: `world_start` runs
   `WindowsSandbox.exe` from the Windows folder reported by `GetSystemWindowsDirectoryW` (not `%SystemRoot%`), and
   the default state folder / audit log live in the LocalAppData known folder; a different `%LOCALAPPDATA%` is

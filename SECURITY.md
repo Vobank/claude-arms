@@ -46,7 +46,8 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
   working directory is shown). Everything in the text that depends on the configuration is built from it
   (`consent.consent_text`, `consent.weakened_settings`): how to stop host control (the corner is not offered
   when `ARMS_FAILSAFE_CORNER=0`), and a WARNING block listing each setting that weakens the defaults -
-  `ARMS_FAILSAFE_CORNER=0`, `ARMS_YIELD_TO_HUMAN=0`, `ARMS_ALLOW_SECRETS=1`, a rate limit or burst above 120/20,
+  `ARMS_FAILSAFE_CORNER=0`, a non-default `ARMS_FAILSAFE_HOTKEY`, `ARMS_YIELD_TO_HUMAN=0`, `ARMS_ALLOW_SECRETS=1`,
+  a rate limit or burst above 120/20,
   `ARMS_AUDIT_SCREENSHOTS=1`, `ARMS_AUTO_SCREENSHOT=0` - since a repository's settings can set those too; the
   window grows with the text. `set_target host` tells the model the same. It is a custom Win32 window (`claude_arms/_consent_win32.py`; the rules are in
   `consent.ConsentState` and unit-tested) rather than `MessageBoxW`, whose "Yes" has the accelerator Y: no label
@@ -96,8 +97,13 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
   so a long action stops mid-way and reports how much was sent (`backends.base.InputAborted`). While tripped,
   every host call (actions, screenshots, window lists, `set_target host`) is refused until the MCP server is
   restarted; there is no tool to re-arm it. Screenshots check it before and after capturing, so a trip during
-  the settle delay or the capture itself means no image of the real desktop is returned. An empty or invalid
-  `ARMS_FAILSAFE_HOTKEY` falls back to `ctrl+alt+f12` with a warning; the hotkey cannot be turned off.
+  the settle delay or the capture itself means no image of the real desktop is returned. The hotkey cannot be
+  turned off or made unpressable (`config.valid_hotkey`, `config.hotkey_problem`): only modifiers with keys every
+  standard keyboard has (letters, digits, F1-F12, Esc, Tab, Space, Enter, Backspace, Delete, Home/End, Page
+  Up/Down, arrows, US punctuation), at most 4 keys, and not `win+l`, `win+x` or `ctrl+alt+delete`; an empty,
+  invalid or other value (F13-F24, numpad, media keys, Insert, Pause, ...) falls back to `ctrl+alt+f12` with a
+  warning. So even with `ARMS_FAILSAFE_CORNER=0` one fail-safe always works, and a non-default hotkey is listed in
+  the consent window's WARNING block.
 - **Yield to human** (`safety.HostGuard`): input not produced by claude-arms since the last screenshot or action
   makes the next host action fail once; the baseline is taken right after the consent dialog, and the check
   runs after the rate limiter's wait, immediately before the action. Switching to the world and back

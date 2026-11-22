@@ -281,7 +281,7 @@ class Session:
                               if cfg.audit_screenshots else None)
 
     def _ask_human(self) -> bool:
-        return consent.ask_host_consent(consent.project_folder(), self.cfg.failsafe_hotkey,
+        return consent.ask_host_consent(consent.project_folder(), valid_hotkey(self.cfg.failsafe_hotkey)[0],
                                         self.cfg.failsafe_corner, consent.weakened_settings(self.cfg),
                                         self.cfg.consent_idle_minutes)
 
@@ -808,7 +808,7 @@ class Session:
         if target == "host":
             msg += (" This is the user's REAL desktop: they may be using it right now. Take a screenshot first; "
                     "keep actions minimal. To stop you, the user can %s."
-                    % consent.stop_hint(self.cfg.failsafe_corner, self.cfg.failsafe_hotkey))
+                    % consent.stop_hint(self.cfg.failsafe_corner, valid_hotkey(self.cfg.failsafe_hotkey)[0]))
             if not self.cfg.yield_to_human:
                 msg += " ARMS_YIELD_TO_HUMAN=0: you will NOT be stopped when the user touches the mouse/keyboard."
         return [text_block(msg)]

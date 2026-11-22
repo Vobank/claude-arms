@@ -42,17 +42,61 @@ def _int(env: Mapping[str, str], key: str, default: int, lo: int, hi: int) -> in
     return max(lo, min(hi, n))
 
 
+# Keys every standard keyboard (laptops included) has, so the fail-safe hotkey can always be pressed. Not allowed:
+# F13-F24, media/browser/volume keys, the numeric keypad, insert, pause, scroll lock, print screen, the menu key,
+# caps/num lock (laptops often lack them, or a project's settings could pick one nobody can press).
+HOTKEY_MODIFIERS = frozenset({"ctrl", "lctrl", "rctrl", "alt", "lalt", "ralt", "altgr", "shift", "lshift",
+                              "rshift", "win", "rwin"})
+HOTKEY_KEYS = frozenset(
+    set("abcdefghijklmnopqrstuvwxyz0123456789") | {"f%d" % i for i in range(1, 13)}
+    | {"esc", "tab", "space", "enter", "backspace", "delete", "home", "end", "pageup", "pagedown", "up", "down",
+       "left", "right", "semicolon", "equals", "plus", "comma", "minus", "period", "slash", "backquote",
+       "bracketleft", "backslash", "bracketright", "quote"})
+HOTKEY_MAX_KEYS = 4
+# Taken by Windows itself (lock, power-user menu, secure attention sequence): no use as a fail-safe.
+_OS_COMBOS = (frozenset({"win", "l"}), frozenset({"win", "x"}), frozenset({"ctrl", "alt", "delete"}))
+_KEY_FAMILY = {"lctrl": "ctrl", "rctrl": "ctrl", "lalt": "alt", "ralt": "alt", "altgr": "alt", "lshift": "shift",
+               "rshift": "shift", "rwin": "win"}
+
+
+def hotkey_problem(names: Sequence[str]) -> Optional[str]:
+    """Why the parsed combo ``names`` cannot be the fail-safe hotkey, or None."""
+    odd = [n for n in names if n not in HOTKEY_MODIFIERS and n not in HOTKEY_KEYS]
+    if odd:
+        return ("%s is not on every standard keyboard; use modifiers (ctrl, alt, shift, win) with letters, digits, "
+                "f1-f12 or the main editing/punctuation keys" % ", ".join(odd))
+    if len(names) > HOTKEY_MAX_KEYS:
+        return "more than %d keys at once" % HOTKEY_MAX_KEYS
+    fam = frozenset(_KEY_FAMILY.get(n, n) for n in names)
+    for combo in _OS_COMBOS:
+        if combo <= fam:
+            return "%s is taken by Windows itself" % "+".join(sorted(combo))
+    return None
+
+
 def valid_hotkey(value: str) -> Tuple[str, Optional[str]]:
-    """(hotkey, warning): an empty or invalid fail-safe hotkey falls back to the default, never to "off"."""
+    """(hotkey, warning): an empty, invalid or unpressable fail-safe hotkey falls back to the default, never to
+    "off" - so with ``ARMS_FAILSAFE_CORNER=0`` too, one fail-safe always works."""
     v = (value or "").strip()
     if not v:
         return DEFAULT_HOTKEY, ("ARMS_FAILSAFE_HOTKEY is empty; the fail-safe hotkey cannot be turned off, "
                                 "using %s" % DEFAULT_HOTKEY)
     try:
-        K.parse_combo(v)
+        names = K.parse_combo(v)
     except K.KeySpecError as e:
         return DEFAULT_HOTKEY, "ARMS_FAILSAFE_HOTKEY=%r is invalid (%s); using %s" % (v[:40], e, DEFAULT_HOTKEY)
+    problem = hotkey_problem(names)
+    if problem:
+        return DEFAULT_HOTKEY, ("ARMS_FAILSAFE_HOTKEY=%r cannot be used (%s); using %s"
+                                % (v[:40], problem, DEFAULT_HOTKEY))
     return v, None
+
+
+def is_default_hotkey(hotkey: str) -> bool:
+    try:
+        return set(K.parse_combo(hotkey)) == set(K.parse_combo(DEFAULT_HOTKEY))
+    except K.KeySpecError:
+        return False
 
 
 TOKEN_MIN, TOKEN_MAX = 32, 512

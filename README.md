@@ -90,8 +90,8 @@ the user has to restart with those settings.
 Those variables only make host control *possible* - a cloned project's `.claude/settings.json` could set them
 too. The first time Claude actually uses the host, a Windows window (always on top) asks you whether Claude may
 control your real mouse and keyboard, and shows the project folder, how to stop it with your actual settings,
-and a warning listing every setting that weakens the protections (`ARMS_FAILSAFE_CORNER=0`,
-`ARMS_YIELD_TO_HUMAN=0`, `ARMS_ALLOW_SECRETS=1`, a raised rate limit, `ARMS_AUDIT_SCREENSHOTS=1`,
+and a warning listing every setting that weakens the protections (`ARMS_FAILSAFE_CORNER=0`, a non-default
+`ARMS_FAILSAFE_HOTKEY`, `ARMS_YIELD_TO_HUMAN=0`, `ARMS_ALLOW_SECRETS=1`, a raised rate limit, `ARMS_AUDIT_SCREENSHOTS=1`,
 `ARMS_AUTO_SCREENSHOT=0`). Only a mouse click on **Allow** enables it, until the MCP server stops, you lock
 the screen or switch user, or Claude has not used your desktop for 30 minutes (`ARMS_CONSENT_IDLE_MINUTES`);
 after that you are asked again on the next host call (never while the screen is locked). Allow has no keyboard shortcut, the keyboard cannot press it at all, and it becomes
@@ -141,7 +141,7 @@ Environment variables, read when the MCP server starts. Out-of-range numbers are
 | `ARMS_RATE_LIMIT` | `120` | Actions per minute (1-6000) |
 | `ARMS_RATE_BURST` | `20` | Burst size (1-1000) |
 | `ARMS_FAILSAFE_CORNER` | `1` | Any corner of any screen stops host control |
-| `ARMS_FAILSAFE_HOTKEY` | `ctrl+alt+f12` | Hotkey that stops host control (cannot be turned off: an empty or invalid value falls back to `ctrl+alt+f12` with a warning) |
+| `ARMS_FAILSAFE_HOTKEY` | `ctrl+alt+f12` | Hotkey that stops host control. It cannot be turned off or made unpressable: only modifiers (ctrl, alt, shift, win) with letters, digits, F1-F12 and the main editing/punctuation keys, at most 4 keys, not a combo Windows takes itself (`win+l`, `ctrl+alt+delete`); an empty, invalid or other value (F13-F24, numpad, media keys, ...) falls back to `ctrl+alt+f12` with a warning, so with `ARMS_FAILSAFE_CORNER=0` a working fail-safe remains. A non-default hotkey is listed in the consent window |
 | `ARMS_YIELD_TO_HUMAN` | `1` | Stop/refuse host actions when a human uses the PC |
 | `ARMS_ALLOW_SECRETS` | `0` | Allow `type_text` to type secret-looking text |
 | `ARMS_CONSENT_IDLE_MINUTES` | `30` | The host permission lapses after this many minutes without host use (1-1440); asked again on next use |
