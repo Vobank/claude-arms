@@ -870,8 +870,9 @@ def _folder_unknown(info: Dict) -> str:
     if isinstance(address, str) and address.strip():
         return ("its address bar shows %r, which this check does not recognise as a folder it can look into (it "
                 "reads folders on fixed local drives shown by path or by a known folder's name such as Desktop, "
-                "Documents or Downloads - not This PC, network, removable or CD/DVD drives or cloud-only / offline "
-                "folders, nor one that did not answer within half a second)"
+                "Documents or Downloads - not This PC, the OneDrive root, network, removable or CD/DVD drives or "
+                "cloud-only / offline folders, nor a library or Desktop with a location among those, nor one that did "
+                "not answer within half a second)"
                 % address.strip()[:120])
     return "the folder it shows cannot be read (no readable address bar: a dialog laid out differently)"
 
