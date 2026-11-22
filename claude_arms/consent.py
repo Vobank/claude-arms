@@ -82,6 +82,7 @@ def project_folder(env: Optional[Mapping[str, str]] = None, from_launcher: Optio
 
 
 DEFAULT_RATE, DEFAULT_BURST = 120, 20
+DEFAULT_IDLE_MINUTES = 30
 
 
 def weakened_settings(cfg) -> List[str]:
@@ -101,6 +102,10 @@ def weakened_settings(cfg) -> List[str]:
     if rate > DEFAULT_RATE or burst > DEFAULT_BURST:
         out.append("ARMS_RATE_LIMIT / ARMS_RATE_BURST raised: up to %d actions per minute, %d at once (default "
                    "%d / %d)." % (rate, burst, DEFAULT_RATE, DEFAULT_BURST))
+    idle = getattr(cfg, "consent_idle_minutes", DEFAULT_IDLE_MINUTES)
+    if idle > DEFAULT_IDLE_MINUTES:
+        out.append("ARMS_CONSENT_IDLE_MINUTES=%d: this permission lapses only after %d minutes without use "
+                   "(default %d)." % (idle, idle, DEFAULT_IDLE_MINUTES))
     if getattr(cfg, "audit_screenshots", False):
         out.append("ARMS_AUDIT_SCREENSHOTS=1: screenshots of your real desktop are saved to disk.")
     if not getattr(cfg, "auto_screenshot", True):
@@ -115,7 +120,8 @@ def stop_hint(corner: bool, hotkey: str) -> str:
     return "press %s (the screen-corner fail-safe is OFF)" % hotkey
 
 
-def consent_text(folder: str, hotkey: str, corner: bool = True, weakened: Sequence[str] = ()) -> str:
+def consent_text(folder: str, hotkey: str, corner: bool = True, weakened: Sequence[str] = (),
+                 idle_minutes: int = DEFAULT_IDLE_MINUTES) -> str:
     """The dialog text. Everything that depends on the configuration (how to stop it, weakened settings) is
     built from it, so the window never promises a fail-safe that is switched off."""
     warn = ""
@@ -130,12 +136,13 @@ def consent_text(folder: str, hotkey: str, corner: bool = True, weakened: Sequen
         "settings can set these too, so click Allow only if YOU set them and expect Claude to use your desktop "
         "now.\n\n"
         "%s"
-        "Allow = allow it until this MCP server stops. It works only with a mouse click, a moment after this "
+        "Allow = allow it until this MCP server stops, the screen is locked, or Claude has not used your desktop "
+        "for %d minutes (then you are asked again). It works only with a mouse click, a moment after this "
         "window became active.\n"
         "Deny (or Esc, or closing this window) = refuse; Claude keeps working in the parallel world (sandbox) "
         "only. No answer within %d seconds also means Deny.\n\n"
         "You can stop it at any time: %s."
-        % (folder, warn, int(CONSENT_TIMEOUT), stop_hint(corner, hotkey)))
+        % (folder, warn, idle_minutes, int(CONSENT_TIMEOUT), stop_hint(corner, hotkey)))
 
 
 def dialog_height(text: str, chars_per_line: int = 88, line_px: int = 15) -> int:
@@ -282,7 +289,8 @@ def _show_dialog(text: str, title: str, arm_delay: float = ARM_DELAY, timeout: f
     return _consent_win32.run(text, title, ConsentState(arm_delay, timeout))
 
 
-def ask_host_consent(folder: str, hotkey: str, corner: bool = True, weakened: Sequence[str] = ()) -> bool:
+def ask_host_consent(folder: str, hotkey: str, corner: bool = True, weakened: Sequence[str] = (),
+                     idle_minutes: int = DEFAULT_IDLE_MINUTES) -> bool:
     """Ask the human; True only if they clicked "Allow". Blocks until answered or timed out.
 
     Anything else is "Deny" - also a BaseException raised inside the dialog code (KeyboardInterrupt and
@@ -293,7 +301,7 @@ def ask_host_consent(folder: str, hotkey: str, corner: bool = True, weakened: Se
             log.warning("host consent: no interactive desktop (service, locked screen or secure desktop) - "
                         "no dialog can be shown, so host control is denied")
             return False
-        return _show_dialog(consent_text(folder, hotkey, corner, weakened), TITLE) is True
+        return _show_dialog(consent_text(folder, hotkey, corner, weakened, idle_minutes), TITLE) is True
     except (KeyboardInterrupt, SystemExit):
         raise
     except BaseException as e:  # noqa: B036 - never let an odd error turn into anything but "Deny"

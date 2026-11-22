@@ -67,7 +67,16 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
   the process (the window is not shown again, so a looping model cannot nag the user into a click) and move the
   target to the world. No environment variable or argument skips the window and nothing in claude-arms answers
   it; the tests inject a fake, and `tests/__init__.py` replaces the window with a trap that raises a
-  `BaseException` subclass (so no `except Exception` can hide it) and records every hit. MCP elicitation was considered
+  `BaseException` subclass (so no `except Exception` can hide it) and records every hit. **The "Allow" lapses**
+  (`tools.Session._lapse_reason`): after `ARMS_CONSENT_IDLE_MINUTES` (default 30, 1-1440; a value above 30 is
+  listed in the window as a weakened setting) without a host call, and when the workstation is locked or the
+  session is switched away - `consent.interactive_session` (no input desktop) is polled about once a second by
+  the fail-safe thread and checked at every host call, so a lock that has already ended still counts. Then the
+  guard stops, the host backend, the host screenshot and the typing tail are dropped, the lapse is audited, and
+  the next host call shows the window again; while the screen is still locked no window is shown and the call is
+  refused (a locked screen must not turn into a permanent Deny). A tripped fail-safe never lapses into a new
+  window. Limit: the lock check samples the input desktop, so a lock shorter than about a second between two
+  calls can be missed. MCP elicitation was considered
   instead but not used: it needs a server-to-client request in the middle of a tool call, which this
   synchronous server does not do robustly, and the answer would pass through the client the model runs in.
   **What it does not do:** a model that also has a shell tool (Claude Code's Bash) can act on the desktop by

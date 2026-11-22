@@ -53,6 +53,11 @@ HOST_REFUSED = (
     "ask again and do not try to get around this; if the task really needs their desktop, tell the user. The "
     "dialog is shown again only after the user restarts the claude-arms MCP server.")
 
+HOST_PAUSED = (
+    "Host control has lapsed (%s) and the user's screen is locked or another session is in front, so nobody can "
+    "be asked now. Action NOT performed. Wait for the user or continue in the parallel world (world_start); the "
+    "next host call after the user is back shows the confirmation dialog again.")
+
 HOST_LOOK_FIRST = (
     "The user has just allowed host control in the confirmation dialog. Action NOT performed: take a "
     "screenshot first - the dialog may have changed which window is in front.")
@@ -240,8 +245,15 @@ def _default_host_factory() -> Backend:
 class Session:
     def __init__(self, cfg: Config, world=None, host_factory: Optional[Callable[[], Backend]] = None,
                  sleep: Callable[[float], None] = time.sleep,
-                 confirm_host: Optional[Callable[[], bool]] = None) -> None:
+                 confirm_host: Optional[Callable[[], bool]] = None,
+                 clock: Callable[[], float] = time.monotonic,
+                 session_check: Optional[Callable[[], bool]] = None) -> None:
         self.cfg = cfg
+        self.clock = clock
+        # True while the human's interactive desktop is in front (not locked / switched away); tests inject one.
+        self._session_check = session_check or consent.interactive_session
+        self._host_used_at: Optional[float] = None  # last host use, for the idle lapse of the permission
+        self.consent_lapsed: Optional[str] = None  # why the last "Allow" lapsed (asked again on next use)
         if world is None:
             from .world.manager import WorldManager
             world = WorldManager(cfg)
@@ -270,7 +282,8 @@ class Session:
 
     def _ask_human(self) -> bool:
         return consent.ask_host_consent(consent.project_folder(), self.cfg.failsafe_hotkey,
-                                        self.cfg.failsafe_corner, consent.weakened_settings(self.cfg))
+                                        self.cfg.failsafe_corner, consent.weakened_settings(self.cfg),
+                                        self.cfg.consent_idle_minutes)
 
     # --- targets ---
     def _activate_host(self) -> None:
@@ -305,11 +318,36 @@ class Session:
             log.warning(warning)
             self.notes.append(warning)
         guard = HostGuard(be, corner=self.cfg.failsafe_corner, hotkey=hotkey,
-                          yield_to_human=self.cfg.yield_to_human, sleep=self.sleep)
+                          yield_to_human=self.cfg.yield_to_human, sleep=self.sleep,
+                          session_check=self._session_check)
         guard.settle()  # after the dialog: the click on "Allow" is not mistaken for later human activity
         guard.look_required = HOST_LOOK_FIRST
         guard.start()
         self.guard, self._host = guard, be
+        self._host_used_at = self.clock()
+        self.consent_lapsed = None
+
+    def _lapse_reason(self) -> Optional[str]:
+        """Why the user's "Allow" no longer holds (idle too long, screen locked / session switched), or None.
+        A tripped fail-safe never lapses: it stays tripped until the server restarts."""
+        if self._host is None or self.guard is None or self.guard.tripped:
+            return None
+        idle = self.clock() - (self._host_used_at if self._host_used_at is not None else self.clock())
+        if idle >= self.cfg.consent_idle_minutes * 60:
+            return "no host action for %d minutes" % int(idle // 60)
+        return self.guard.session_lost or self.guard.check_session()
+
+    def _lapse(self, reason: str) -> None:
+        """Forget the "Allow": stop the guard, drop the backend; the next host use asks the user again."""
+        log.info("host consent lapsed: %s", reason)
+        self.audit.write({"target": "host", "event": "host consent lapsed", "reason": reason})
+        if self.guard is not None:
+            self.guard.stop()
+        self.guard, self._host = None, None
+        self.host_consent = None
+        self.consent_lapsed = reason
+        self.views.pop("host", None)
+        self.host_tail = HostTypingTail()
 
     def host(self) -> Backend:
         """The host backend; refuses unless enabled at startup and confirmed by the human, and while the
@@ -321,6 +359,16 @@ class Session:
         if self.host_consent is False:
             self.target = "world"
             raise ToolError(HOST_REFUSED)
+        reason = self._lapse_reason()
+        if reason:
+            self._lapse(reason)
+        if self._host is None and self.consent_lapsed is not None:
+            try:
+                present = bool(self._session_check())
+            except Exception:
+                present = False
+            if not present:  # nobody to ask: do not turn a locked screen into a permanent "Deny"
+                raise ToolError(HOST_PAUSED % self.consent_lapsed)
         if self._host is None:
             self._activate_host()
         if self.guard is not None:
@@ -329,6 +377,7 @@ class Session:
             except SafetyError as e:
                 self.audit.write({"target": "host", "result": "refused", "reason": "fail-safe tripped"})
                 raise ToolError(str(e))
+        self._host_used_at = self.clock()
         return self._host
 
     def backend(self) -> Backend:
@@ -697,7 +746,10 @@ class Session:
         st["active_target"] = self.target
         if self.host_enabled:
             st["host_control"] = {
-                None: "enabled at startup; the user must still confirm it in a dialog on first use",
+                None: ("enabled at startup; the user must still confirm it in a dialog on first use"
+                       if self.consent_lapsed is None else
+                       "the user's permission lapsed (%s); they are asked again on the next host call"
+                       % self.consent_lapsed),
                 True: "enabled at startup and confirmed by the user in the dialog",
                 False: "declined by the user in the confirmation dialog (shown again only after a server restart)",
             }[self.host_consent]

@@ -60,6 +60,14 @@ class Base(unittest.TestCase):
         self.sessions = []
         self.confirm_answer = True  # what the (mocked) host-consent dialog answers
         self.confirm_calls = 0
+        self.session_present = True  # the user's desktop is in front (False: locked / switched away)
+        self.now = 1000.0  # the sessions' clock (idle lapse of the host permission)
+
+    def present(self):
+        return self.session_present
+
+    def clock(self):
+        return self.now
 
     def factory(self):
         self.factory_calls += 1
@@ -75,7 +83,7 @@ class Base(unittest.TestCase):
         e = {"ARMS_STATE_DIR": self.tmp}
         e.update(env)
         s = Session(Config.from_env(e), world=self.world, host_factory=self.factory, sleep=lambda t: None,
-                    confirm_host=self.confirm)
+                    confirm_host=self.confirm, session_check=self.present, clock=self.clock)
         self.sessions.append(s)
         self.addCleanup(s.close)
         return s
@@ -266,25 +274,91 @@ class HostConsentTest(Base):
     def test_default_confirmation_is_the_native_dialog(self):
         from claude_arms import consent
         cfg = Config.from_env({"ARMS_STATE_DIR": self.tmp, "ARMS_ALLOW_HOST": "1", "ARMS_TARGET": "host"})
-        s = Session(cfg, world=self.world, host_factory=self.factory, sleep=lambda t: None)
+        s = Session(cfg, world=self.world, host_factory=self.factory, sleep=lambda t: None,
+                    session_check=self.present)
         self.addCleanup(s.close)
         with mock.patch.object(consent, "ask_host_consent", return_value=False) as ask:
             with self.assertRaises(ToolError):
                 s.call("screenshot", {})
         ask.assert_called_once()
         self.assertEqual(ask.call_args[0][1], "ctrl+alt+f12")
-        self.assertEqual(ask.call_args[0][2:], (True, []))  # corner fail-safe on, nothing weakened
+        self.assertEqual(ask.call_args[0][2:], (True, [], 30))  # corner on, nothing weakened, 30 min idle
         self.assertEqual(self.factory_calls, 0)
+
+    def test_permission_lapses_after_idle_minutes(self):
+        s = self.host_session()
+        self.assertEqual(self.confirm_calls, 1)
+        self.now += 29 * 60
+        s.call("screenshot", {})  # still within 30 minutes: no new dialog, and the idle clock restarts
+        self.now += 29 * 60
+        s.call("screenshot", {})
+        self.assertEqual(self.confirm_calls, 1)
+        self.now += 30 * 60 + 1
+        with self.assertRaises(ToolError) as cm:  # asked again; the first action after a new Allow needs a look
+            s.call("click", {"x": 5, "y": 5, "screenshot": False})
+        self.assertEqual(self.confirm_calls, 2)
+        self.assertIn("take a screenshot", str(cm.exception).lower())
+        self.assertTrue([e for e in self.audit() if e.get("event") == "host consent lapsed"])
+        s.call("screenshot", {})
+        s.call("click", {"x": 5, "y": 5, "screenshot": False})
+
+    def test_idle_limit_is_configurable_and_listed_when_raised(self):
+        from claude_arms import consent
+        s = self.host_session(ARMS_CONSENT_IDLE_MINUTES="5")
+        self.now += 5 * 60
+        self.confirm_answer = False  # this time the user says no
+        with self.assertRaises(ToolError) as cm:
+            s.call("screenshot", {})
+        self.assertIn("declined", str(cm.exception))
+        self.assertEqual(s.target, "world")
+        cfg = Config.from_env({"ARMS_CONSENT_IDLE_MINUTES": "240"})
+        self.assertTrue(any("ARMS_CONSENT_IDLE_MINUTES=240" in w for w in consent.weakened_settings(cfg)))
+        self.assertEqual(Config.from_env({"ARMS_CONSENT_IDLE_MINUTES": "0"}).consent_idle_minutes, 1)
+
+    def test_locking_the_screen_lapses_the_permission(self):
+        s = self.host_session()
+        self.session_present = False  # locked (seen by the fail-safe thread or at the next call)
+        with self.assertRaises(ToolError) as cm:
+            s.call("screenshot", {})
+        self.assertIn("locked", str(cm.exception))
+        self.assertEqual(self.confirm_calls, 1)  # nobody to ask while locked: no dialog, and no permanent "Deny"
+        self.assertIsNone(s.host_consent)
+        self.assertIn("lapsed", s.call("world_status", {})[0]["text"])
+        self.session_present = True  # unlocked: asked again
+        s.call("screenshot", {})
+        self.assertEqual(self.confirm_calls, 2)
+        self.assertIs(s.host_consent, True)
+
+    def test_guard_thread_notices_a_lock_in_between(self):
+        s = self.host_session()
+        self.session_present = False
+        self.assertTrue(s.guard.check_session())  # what the fail-safe thread does about once a second
+        self.session_present = True  # unlocked again before the next call: the lock still counts
+        s.call("screenshot", {})
+        self.assertEqual(self.confirm_calls, 2)
+
+    def test_a_tripped_failsafe_never_lapses_into_a_new_dialog(self):
+        s = self.host_session()
+        self.host.cursor = (0, 0)
+        with self.assertRaises(ToolError):
+            s.call("screenshot", {})
+        self.now += 10 * 3600
+        self.session_present = False
+        with self.assertRaises(ToolError) as cm:
+            s.call("screenshot", {})
+        self.assertIn("FAIL-SAFE", str(cm.exception))
+        self.assertEqual(self.confirm_calls, 1)
 
     def test_dialog_and_switch_message_follow_the_configuration(self):
         from claude_arms import consent
         cfg = Config.from_env({"ARMS_STATE_DIR": self.tmp, "ARMS_ALLOW_HOST": "1", "ARMS_TARGET": "host",
                                "ARMS_FAILSAFE_CORNER": "0", "ARMS_YIELD_TO_HUMAN": "0"})
-        s = Session(cfg, world=self.world, host_factory=self.factory, sleep=lambda t: None)
+        s = Session(cfg, world=self.world, host_factory=self.factory, sleep=lambda t: None,
+                    session_check=self.present)
         self.addCleanup(s.close)
         with mock.patch.object(consent, "ask_host_consent", return_value=True) as ask:
             s.call("screenshot", {})
-        corner, weakened = ask.call_args[0][2:]
+        corner, weakened, _idle = ask.call_args[0][2:]
         self.assertFalse(corner)
         self.assertTrue(any("ARMS_FAILSAFE_CORNER=0" in w for w in weakened))
         self.assertTrue(any("ARMS_YIELD_TO_HUMAN=0" in w for w in weakened))
@@ -316,7 +390,7 @@ class StartupRobustnessTest(Base):
         cfg = Config.from_env({"ARMS_STATE_DIR": self.tmp, "ARMS_ALLOW_HOST": "1", "ARMS_TARGET": "host"})
         cfg.failsafe_hotkey = "bogus"
         s = Session(cfg, world=self.world, host_factory=self.factory, sleep=lambda t: None,
-                    confirm_host=self.confirm)
+                    confirm_host=self.confirm, session_check=self.present)
         self.addCleanup(s.close)
         with self.assertLogs("claude_arms", "WARNING"):
             s.call("screenshot", {})
@@ -326,7 +400,8 @@ class StartupRobustnessTest(Base):
         def broken():
             raise OSError(5, "Access is denied")
         cfg = Config.from_env({"ARMS_STATE_DIR": self.tmp, "ARMS_ALLOW_HOST": "1", "ARMS_TARGET": "host"})
-        s = Session(cfg, world=self.world, host_factory=broken, sleep=lambda t: None, confirm_host=self.confirm)
+        s = Session(cfg, world=self.world, host_factory=broken, sleep=lambda t: None, confirm_host=self.confirm,
+                    session_check=self.present)
         self.addCleanup(s.close)
         out = MCPServer(s).handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                                    "params": {"name": "screenshot", "arguments": {}}})

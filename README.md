@@ -90,8 +90,9 @@ too. The first time Claude actually uses the host, a Windows window (always on t
 control your real mouse and keyboard, and shows the project folder, how to stop it with your actual settings,
 and a warning listing every setting that weakens the protections (`ARMS_FAILSAFE_CORNER=0`,
 `ARMS_YIELD_TO_HUMAN=0`, `ARMS_ALLOW_SECRETS=1`, a raised rate limit, `ARMS_AUDIT_SCREENSHOTS=1`,
-`ARMS_AUTO_SCREENSHOT=0`). Only a mouse click on **Allow** enables it,
-until the MCP server stops. Allow has no keyboard shortcut, the keyboard cannot press it at all, and it becomes
+`ARMS_AUTO_SCREENSHOT=0`). Only a mouse click on **Allow** enables it, until the MCP server stops, you lock
+the screen or switch user, or Claude has not used your desktop for 30 minutes (`ARMS_CONSENT_IDLE_MINUTES`);
+after that you are asked again on the next host call (never while the screen is locked). Allow has no keyboard shortcut, the keyboard cannot press it at all, and it becomes
 clickable only about 1.5 s after the window became active, so a key you were typing or a stray click cannot
 answer it. **Deny**, Esc, closing the window or no answer within 2 minutes keep Claude in the parallel world for
 the rest of the session; so does a session without an interactive desktop (locked screen, service), where no
@@ -141,6 +142,7 @@ Environment variables, read when the MCP server starts. Out-of-range numbers are
 | `ARMS_FAILSAFE_HOTKEY` | `ctrl+alt+f12` | Hotkey that stops host control (cannot be turned off: an empty or invalid value falls back to `ctrl+alt+f12` with a warning) |
 | `ARMS_YIELD_TO_HUMAN` | `1` | Stop/refuse host actions when a human uses the PC |
 | `ARMS_ALLOW_SECRETS` | `0` | Allow `type_text` to type secret-looking text |
+| `ARMS_CONSENT_IDLE_MINUTES` | `30` | The host permission lapses after this many minutes without host use (1-1440); asked again on next use |
 | `ARMS_STATE_DIR` | `%LOCALAPPDATA%\claude-arms` | State folder (world files, audit log); absolute local path, not in a Startup/autorun folder |
 | `ARMS_AUDIT_LOG` | `<state dir>\audit.jsonl` | Audit log path; absolute local path ending in `.jsonl`, not in a Startup/autorun folder |
 | `ARMS_AUDIT_SCREENSHOTS` | `0` | Also save screenshots next to the log |

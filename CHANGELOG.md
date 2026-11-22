@@ -15,6 +15,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   explicit, documented-as-dangerous `ARMS_WORLD_ALLOW_PUBLIC=1`; link-local addresses (`169.254.x`, `fe80::`) are
   always refused; this PC's own IPv6 addresses count as "this PC" too.
 - The sandbox handshake must name the configured `ARMS_GUEST_PORT`; any other port is refused.
+- The host permission lapses after `ARMS_CONSENT_IDLE_MINUTES` (default 30) without host use and when the
+  workstation is locked or the session switched; the next host call asks again (not while locked).
 - Consent window: a press on Allow released outside the button no longer leaves a click behind for a later
   `BM_CLICK`/`WM_COMMAND`; a click counts only during the dispatch of its own button-up; posted and
   `SendInput`-injected button messages on Allow are dropped (`GetCurrentInputMessageSource` must report

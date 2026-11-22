@@ -296,6 +296,7 @@ class Config:
     failsafe_hotkey: str = DEFAULT_HOTKEY
     yield_to_human: bool = True
     allow_secrets: bool = False
+    consent_idle_minutes: int = 30  # host permission lapses after this long without host use
     world_url: str = ""
     world_token: str = ""
     world_token_error: Optional[str] = None  # why ARMS_WORLD_TOKEN(_FILE) was not used
@@ -358,6 +359,7 @@ class Config:
             failsafe_hotkey=hotkey,
             yield_to_human=_bool(env, "ARMS_YIELD_TO_HUMAN", True),
             allow_secrets=_bool(env, "ARMS_ALLOW_SECRETS", False),
+            consent_idle_minutes=_int(env, "ARMS_CONSENT_IDLE_MINUTES", 30, 1, 1440),
             world_url=env.get("ARMS_WORLD_URL", "").strip(),
             world_token=token,
             world_token_error=token_error,

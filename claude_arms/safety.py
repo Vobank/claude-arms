@@ -487,8 +487,15 @@ class HostGuard:
 
     def __init__(self, probe: HostProbe, corner: bool = True, hotkey: str = "ctrl+alt+f12",
                  yield_to_human: bool = True, poll: float = 0.05,
-                 clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep) -> None:
+                 clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep,
+                 session_check: Optional[Callable[[], bool]] = None, session_every: float = 1.0) -> None:
         self.probe = probe
+        # True while the human's interactive session is in front (not locked, not switched away). Polled by the
+        # fail-safe thread about every ``session_every`` s; a False is remembered in ``session_lost``.
+        self.session_check = session_check
+        self.session_every = session_every
+        self.session_lost: Optional[str] = None
+        self._session_at = -1e9
         self.corner = corner
         self.hotkey_vks = [K.VK[n][0] for n in K.parse_combo(hotkey)] if hotkey else []
         self.hotkey = hotkey
@@ -525,6 +532,23 @@ class HostGuard:
                 self.check_failsafe()
             except Exception:
                 pass
+            try:
+                if self.clock() - self._session_at >= self.session_every:
+                    self.check_session()
+            except Exception:
+                pass
+
+    def check_session(self) -> Optional[str]:
+        """Record (and return) that the workstation was locked or the session switched away."""
+        self._session_at = self.clock()
+        if self.session_lost is None and self.session_check is not None:
+            try:
+                ok = bool(self.session_check())
+            except Exception:
+                ok = False
+            if not ok:
+                self.session_lost = "the workstation was locked or the session was switched"
+        return self.session_lost
 
     def trip(self, reason: str) -> None:
         with self._lock:
