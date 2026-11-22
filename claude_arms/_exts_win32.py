@@ -289,7 +289,10 @@ KNOWN_FOLDERS: Tuple[Tuple[str, str], ...] = (
     ("Videos", "18989B1D-99B5-455B-841C-AB7C74E4DDFC"),
     ("Profile", "5E6C858F-0E22-4760-9AFE-EA3317B67173"),
     ("UsersFiles", "F3CE0F7C-4901-4ACC-8648-D5D44B04EF8F"),  # the profile folder as shown under Desktop
-    ("SkyDrive", "A52BBA46-E9E1-435F-B3D9-28DAA648C0F6"),  # OneDrive
+    # Not the OneDrive root (FOLDERID_SkyDrive): its names - SHGetNameFromIDList and SHGetKnownFolderItem ->
+    # IShellItem::GetDisplayName, both SIGDNs (checked on Windows 11) - are only "::{018D5C66-...}", nothing an
+    # address bar shows, so it cannot be found by name (unknown: a bare name fails closed). Folders redirected into
+    # OneDrive (Desktop, Documents, Pictures) are found by their own names.
     ("PublicDesktop", "C4AA340D-F20F-4863-AFEF-F87EF2E6BA25"),
     ("PublicDocuments", "ED4824AF-DCE4-45A8-81E2-FC7965083634"),
     ("Public", "DFDF76A2-C82A-4D63-906A-5644AC457385"),
