@@ -6,6 +6,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Documentation
+- Power-button residual (an app's own Restart now / Shut down button is not intercepted) added to README, SECURITY and the skill; the guards are described as covering power keys and typed power commands; the condensed translations now match the English README on the Python launcher and the consent window; regression test that a library's plain display name is not mapped (336 tests).
+
 ### Security
 - Reviews #14–#15: a library is known only by its "Libraries\X" address, not by its plain display name, so "Address: Documents" (Pictures, Music, Videos) means the folder itself again: saving a bare name there works even when the library has extra or unreadable locations. A name shared by two folders with the same save location maps to the union of their folders.
 - Host guard fixed after review #13:

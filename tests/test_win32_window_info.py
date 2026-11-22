@@ -511,6 +511,29 @@ class KnownFolderMapTest(unittest.TestCase):
         del paths[guids["PublicDesktop"]]
         self.assertNotIn("desktop", E.name_map(self._entries(E, paths, names)))
 
+    def test_library_is_known_only_by_its_libraries_address(self):
+        """Review #15: "Documents" is the Documents folder's own address; only "Libraries\\Documents" stands for the
+        library (a fake .library-ms file with an extra location), whatever other display names the shell reports."""
+        import os
+        import tempfile
+        from claude_arms import _exts_win32 as E
+        lib_guid = dict(E.KNOWN_LIBRARIES)["DocumentsLibrary"]
+        xml = ('<?xml version="1.0" encoding="UTF-8"?><libraryDescription '
+               'xmlns="http://schemas.microsoft.com/windows/2009/library"><searchConnectorDescriptionList>'
+               '<searchConnectorDescription><isDefaultSaveLocation>true</isDefaultSaveLocation><simpleLocation>'
+               '<url>C:\\Users\\u\\Documents</url></simpleLocation></searchConnectorDescription>'
+               '<searchConnectorDescription><isDefaultSaveLocation>false</isDefaultSaveLocation><simpleLocation>'
+               '<url>D:\\Docs</url></simpleLocation></searchConnectorDescription>'
+               '</searchConnectorDescriptionList></libraryDescription>')
+        with tempfile.TemporaryDirectory() as tmp:
+            file = os.path.join(tmp, "Documents.library-ms")
+            with open(file, "w", encoding="utf-8") as f:
+                f.write(xml)
+            names = {lib_guid: ["Libraries\\Documents", "Documents"]}
+            got = E.name_map(self._entries(E, {lib_guid: file}, names))
+        self.assertEqual(got, {"libraries\\documents": ("C:\\Users\\u\\Documents", "D:\\Docs")})
+        self.assertNotIn("documents", got)
+
     def _entries(self, E, paths, names):
         """_read_known_folders with fake shell calls: ``paths`` (GUID -> known-folder path), ``names`` (GUID ->
         display names)."""

@@ -10,7 +10,7 @@ dependencies.
 > **Threat model in short.** Host control - Claude on your real desktop - is off by default. Once you allow it,
 > Claude can do there what you could do with your mouse and keyboard. The host guards (shells off-limits, no
 > script file names, launcher / taskbar rules, the shut-down denylist, the fail-safe) stop **accidental damage and
-> obvious mistakes by the model** - typing into a shell, saving a script and launching it, power actions - not a
+> obvious mistakes by the model** - typing into a shell, saving a script and launching it, power keys and typed power commands - not a
 > determined adversary steering the model through many ordinary UI steps. For untrusted tasks or untrusted content
 > use the parallel world (Windows Sandbox / a VM): it is the real isolation boundary. Details and the honest list
 > of what the guards cannot see: [SECURITY.md](SECURITY.md).
@@ -246,7 +246,9 @@ Environment variables, read when the MCP server starts. Out-of-range numbers are
     "Run with PowerShell"), a double-click on a script that is already on disk (or Enter after typing the start of its name in
     the file list), dragging any file onto an
     interpreter in Explorer, apps with their own run features (an editor's Run / Tasks, macros), terminals
-    embedded in other apps, launchers not on the list. This is why untrusted work belongs in the parallel world.
+    embedded in other apps, launchers not on the list, and a click on an app's own restart / shut-down button
+    (Windows Update "Restart now", installers, vendor tray menus), which is not intercepted and can reboot the
+    host. This is why untrusted work belongs in the parallel world.
   Do shell work in the parallel world. Only you can lift this, with `ARMS_ALLOW_HOST_SHELL=1` (dangerous; shown
   in the consent window).
 - Host denylist (a second, heuristic layer): `win+l`, `win+x`, `ctrl+alt+delete`, `alt+f4` on the desktop/taskbar
@@ -311,7 +313,7 @@ value is reported in `world_status` and the default is used instead.
 python -m unittest discover -s tests -t .
 ```
 
-284 tests, fake backends only (nothing touches the real mouse, keyboard or power state, and no real dialog is
+336 tests, fake backends only (nothing touches the real mouse, keyboard or power state, and no real dialog is
 shown). CI runs them on Windows and Ubuntu with Python 3.9 and 3.13; the tests that need Windows (Windows Sandbox
 preparation, the `.cmd` launcher) skip themselves on Ubuntu.
 

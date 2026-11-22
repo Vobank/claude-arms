@@ -359,7 +359,9 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
     listing and the click (or within the 1.5 s a listing is kept) is not seen; a known folder redirected while the
     server runs, or a location added to a library, is still looked up as before (the map is read once per
     process); an
-    elevated shell does not receive claude-arms' input anyway (UIPI).
+    elevated shell does not receive claude-arms' input anyway (UIPI); **a click on an app's own restart or
+    shut-down button** (Windows Update "Restart now", installers, vendor tray menus) is not intercepted - the
+    guards cover power keys and typed power commands, not a button inside a window - and can reboot the host.
 - **Host denylist - a second, heuristic layer** (`safety.check_host_combos`, `safety.check_host_text`,
   `safety.HostTypingTail`; host only, the sandbox may do anything): `win+l`, `win+x`, `ctrl+alt+delete`, and
   `alt+f4` while the desktop/taskbar
