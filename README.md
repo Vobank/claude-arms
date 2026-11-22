@@ -2,10 +2,43 @@
 
 [**English**](README.md) | [Русский](README.ru.md) | [简体中文](README.zh-CN.md) | [Español](README.es.md) | [Português (Brasil)](README.pt-BR.md) | [Deutsch](README.de.md) | [Français](README.fr.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Türkçe](README.tr.md) | [Polski](README.pl.md) | [Українська](README.uk.md)
 
-**Hands and eyes for Claude Code on Windows.** An MCP server (Claude Code plugin `arms`) that gives Claude
-screenshots, mouse, keyboard and window control. By default Claude works in a **parallel world**, a separate
-disposable Windows desktop, so you keep using your own mouse and keyboard. Pure Python 3.9+ standard library, no
-dependencies.
+**Hands and eyes for Claude Code on Windows:** screenshots, mouse, keyboard and window control for Claude, in a
+disposable Windows desktop, so you keep using your own mouse and keyboard.
+
+> **Experimental.** The live Windows Sandbox run has not yet been verified end to end: the sandbox flow is covered
+> by unit tests with a fake backend only, while host mode was checked on a real PC (see
+> [Status and limitations](#status-and-limitations)).
+
+**Needs** Windows 10/11 **Pro, Enterprise or Education** for Windows Sandbox (one-time admin step + reboot, and CPU
+virtualization enabled in BIOS/UEFI); on Windows Home use a VM. Python 3.9+, standard library only, nothing to
+pip-install (for the sandbox a regular python.org install, not the Microsoft Store one).
+
+Two terms used throughout:
+
+- **World** - a throwaway Windows Sandbox (or VM) desktop where Claude works by default. A sandbox is discarded when
+  it is closed.
+- **Host** - your real desktop. Claude can use it only after you enable it **and** click Allow in a consent window.
+
+## Quickstart
+
+1. **Install the plugin** from the shared Vobank marketplace:
+
+   ```
+   /plugin marketplace add Vobank/claude-code-autopilot
+   /plugin install arms@vobank
+   ```
+
+   or directly from this repository's marketplace:
+
+   ```
+   /plugin marketplace add Vobank/claude-arms
+   /plugin install arms@vobank-arms
+   ```
+
+2. **Enable Windows Sandbox** once: open PowerShell as Administrator, run
+   `Enable-WindowsOptionalFeature -Online -FeatureName Containers-DisposableClientVM -All`, then reboot.
+3. **Ask Claude:** "open Notepad in the sandbox and type hello". It starts the world (`world_start`, 30-90 s) and
+   works there while you keep your own mouse and keyboard.
 
 > **Threat model in short.** Host control - Claude on your real desktop - is off by default. Once you allow it,
 > Claude can do there what you could do with your mouse and keyboard. The host guards (shells off-limits, no
@@ -24,14 +57,7 @@ desktop ("host") is available only if you opt in.
 
 ## Install
 
-As a plugin:
-
-```
-/plugin marketplace add Vobank/claude-code-autopilot
-/plugin install arms@vobank
-```
-
-From a clone:
+The plugin install is in the [Quickstart](#quickstart). From a clone instead:
 
 ```
 git clone https://github.com/Vobank/claude-arms
@@ -96,27 +122,18 @@ server started this way (Claude can then move between `world` and `host`); in an
 the user has to restart with those settings.
 
 Those variables only make host control *possible* - a cloned project's `.claude/settings.json` could set them
-too. The first time Claude actually uses the host, a Windows window (always on top) asks you whether Claude may
-control your real mouse and keyboard, and shows the project folder, how to stop it with your actual settings,
-and a warning listing every setting that weakens the protections (`ARMS_ALLOW_HOST_SHELL=1`,
-`ARMS_FAILSAFE_CORNER=0`, a non-default `ARMS_FAILSAFE_HOTKEY`, `ARMS_YIELD_TO_HUMAN=0`, `ARMS_ALLOW_SECRETS=1`, a
-raised rate limit, `ARMS_CONSENT_IDLE_MINUTES` above 30,
-`ARMS_AUDIT_SCREENSHOTS=1` with the folder the screenshots go to, `ARMS_AUTO_SCREENSHOT=0`). Only a mouse click
-on **Allow** enables it, until the MCP server stops, you lock the screen or switch user, a UAC prompt switches to
-the secure desktop, or Claude has not used your desktop for 30 minutes (`ARMS_CONSENT_IDLE_MINUTES`);
-after that you are asked again on the next host call (never while the screen is locked). Allow has no keyboard shortcut, the keyboard cannot press it at all, and it becomes
-clickable only about 1.5 s after the window became active, so a key you were typing or a stray click cannot
-answer it. **Deny**, Esc, closing the window or no answer within 2 minutes keep Claude in the parallel world for
-the rest of the session; so does a session without an interactive desktop (locked screen, service), where no
-window can be shown. No setting skips the window and nothing in claude-arms answers it. Only a click that
-Windows reports as coming from a real mouse counts: clicks injected by software (`SendInput`, window messages,
-UI Automation) are ignored, and a press released outside Allow does not count. Honest limit: a program with
+too. The first time Claude actually uses the host, an always-on-top Windows window asks whether Claude may control
+your real mouse and keyboard, shows the project folder and how to stop it, and lists every setting that weakens
+the protections. Only a click of a real mouse on **Allow** enables it: it has no keyboard shortcut, it becomes
+clickable about 1.5 s after the window became active, and clicks injected by software are ignored. **Deny**, Esc,
+closing the window, no answer within 2 minutes, or a session without an interactive desktop keep Claude in the
+parallel world for the rest of the session. The permission lapses when the MCP server stops, the screen is locked,
+you switch user, a UAC prompt appears, or Claude has not used the host for 30 minutes
+(`ARMS_CONSENT_IDLE_MINUTES`); you are then asked again. No setting skips the window. Honest limit: a program with
 administrator rights (e.g. a virtual input driver) could still fake a hardware click, and a model with a shell
-tool has other ways to your desktop (see SECURITY.md). On the host, command shells and launchers are
-off-limits for keyboard input, clicks and drags (cmd, PowerShell, terminals, the Run dialog, Task Manager,
-Start/search), and
-fail-safe corners and a hotkey, yield-to-human and a denylist for lock / sign-out / shut-down keys and commands
-protect you (see below).
+tool has other ways to your desktop. Full detail: [SECURITY.md](SECURITY.md#defenses), first bullets "Parallel
+world by default" and "The human's own Allow". On the host, command shells and launchers are off-limits (see
+[Safety](#safety)).
 
 ## Tools
 
@@ -183,86 +200,26 @@ Environment variables, read when the MCP server starts. Out-of-range numbers are
   restarts. It is also checked between input batches, so a long `type_text` stops mid-way; while it is tripped
   every host call (screenshots too, including the one after an action) is refused.
 - Yield to human: your own input refuses the next host action and stops a running one (sampled; see SECURITY.md).
-  It is checked after the rate limiter's wait, so input during that wait counts too. Switching to the world and
-  back does not forget your input from meanwhile, and Claude must take a fresh host screenshot before it acts.
-- **Host shells are off-limits** (the primary host rule): on the real desktop, `type_text` and `press_keys`
-  (paste shortcuts too) are refused while a command shell, terminal or launcher is in front - cmd, PowerShell
-  (also ISE), pwsh, Windows Terminal, conhost/OpenConsole, bash/WSL (WSLg windows too), mintty, alacritty,
-  WezTerm, PuTTY/KiTTY, ConEmu and similar, IDLE, MMC, Task Manager (its "Run new task"), Registry Editor,
-  Start/search, PowerToys Run and Command Palette, Flow Launcher, Wox, Fluent Search, Raycast, Keypirinha,
-  Listary, ueli, Total Commander (its keys go to its command line), the Run dialog (recognised by its "Open:" box,
-  control 12298, so localised titles do not matter; the refusal says what was detected) and the Create Shortcut
-  wizard. This is a list of known programs - see SECURITY.md for what it cannot cover. The window in front is
-  identified by its program at every input call and again before every key combo / text chunk, so input stops if
-  a shell comes to the front mid-way; a window whose program cannot be identified counts as a shell.
-  - **The mouse too**: clicks of any button (left included - console window icon > Edit > Paste, PowerShell
-    ISE's Run Script) and both ends of drags are refused on those windows and on their popup menus, and
-    `focus_window` does not bring one to the front.
-  - **Address bars**: File Explorer takes keys only while its focus is in the file list (and its rename box), the
-    folder tree or the Windows 10 search box - on Windows 11 the address bar and the search box cannot be told
-    apart, so both are refused; the address bar of Open / Save As dialogs is refused in every program, and so are
-    `alt+d`, `ctrl+l` and `f4` there; `f6` (focus cycling) only as the last key of a call.
-  - **Write it, then launch it**: no file name with an executable extension may be typed into a Save dialog, a
-    rename box or File Explorer's file list (Save As `x.bat`, renaming, type-ahead + Enter); Open dialogs (they
-    only hand a path to the program: an editor opening `tool.py`, an upload of `setup.exe`) and search boxes
-    (`*.exe`) are not restricted - `.bat .cmd .ps1 .psm1 .vbs .vbe .js .jse .wsf
-    .wsh .hta .lnk .reg .scr .msc .com .exe .pif .cpl .msi .appref-ms .py .pyw .pyz .pyzw .url .website .psc1 .msp
-    .application .settingcontent-ms .jar`, everything in the machine's `PATHEXT` (read from the registry), and any
-    extension whose file association runs an interpreter or launcher (Python, PowerShell, cmd, wscript, mshta,
-    rundll32, msiexec, Java, Node ...; a rundll32 handler that only opens a Windows viewer - Windows Photo Viewer,
-    the certificate viewer / import wizard, the theme switcher - is exempt, judged by the DLL and entry point it
-    calls). A Save dialog's file name box that shows one (read wherever the focus is - in Save As it is the `Edit`
-    1001 inside a `ComboBox`) or a rename box that shows one (or cannot be read - a hung dialog - or, in a Save
-    dialog, cannot be found: both fail closed) - also when it got there mid-call by `ctrl+v` or autocomplete
-    (checked again before every key / text chunk) - takes only keys that edit it (or esc); while Explorer's rename
-    box shows one, clicks anywhere, scrolling, `focus_window` and `alt+tab` / `win+d` are refused too (losing the
-    focus would commit the rename). A **double-click** in a Save dialog or File Explorer sends its first click,
-    about 30 ms later re-reads a Save dialog's name box and a rename box (only those) and holds the second click
-    back if one now shows a script name or cannot be read (a double-click on `run.bat` in a Save As list would
-    select it and save over it); a double-click that starts an existing `run.bat` in File Explorer's file list is
-    not caught (a residual risk, see SECURITY.md). In the **"Replace?" prompt** of a Save dialog whose name box
-    shows one only esc (= No) is allowed. **Hidden extensions**: with Windows' default of hiding file name
-    extensions (and always for shortcuts) the name box shows `run` for `run.bat`, so the guard reads the dialog's
-    folder from its address bar (a path, or a known folder's localised name such as "Desktop", "Documents",
-    "Downloads", the profile folder's account name, "Libraries\Documents") and looks for `run.*` there - in every
-    folder the view shows: all locations of a library, the Public Desktop with Desktop - a script / program file of
-    that name counts as the name in the box. Saving with a bare name works in those folders and in any folder on a
-    fixed drive; the folder cannot be read - and a bare name (no extension) takes no Save / Enter / clicks until the
-    name is typed with its extension - in old-style dialogs, "This PC" and other virtual places, the OneDrive root
-    (its subfolders such as Desktop or Documents work), other libraries or a library with a location that cannot be
-    read, network folders, USB / CD/DVD drives, cloud-only / offline folders, folders that take longer than 0.5 s to
-    check, and address text it does not recognise (see SECURITY.md). Showing file name extensions in File Explorer makes this more reliable
-    (the consent window says so when they are hidden).
-  - **Launchers and switching**: `win+r` is refused; keys that bring up another window (`win...`, `alt+tab`,
-    `ctrl+esc`, `ctrl+shift+esc` - opening Task Manager is fine) must be the last key of a call, and the next
-    keyboard call needs a fresh screenshot first (Start takes keystrokes as soon as it opens) - also after a click
-    on the taskbar or the desktop; no keys while the taskbar, the desktop or the task switcher is in front.
-  - **Taskbar**: no right / middle clicks on the taskbar (the Start button's context menu is the power-user menu:
-    Terminal, Run, Shut down), and no clicks into a taskbar / Start menu of Explorer - except right-clicks on the
-    icons of the notification area (next to the clock), and clicks into the menu that a left or right click on a
-    notification-area icon (also in the hidden-icons overflow) opened; a click on the Start button unlocks
-    nothing.
-  - **What the guards cannot see** (SECURITY.md has the full list): an Explorer context menu ("Open with",
-    "Run with PowerShell"), a double-click on a script that is already on disk (or Enter after typing the start of its name in
-    the file list), dragging any file onto an
-    interpreter in Explorer, apps with their own run features (an editor's Run / Tasks, macros), terminals
-    embedded in other apps, launchers not on the list, and a click on an app's own restart / shut-down button
-    (Windows Update "Restart now", installers, vendor tray menus), which is not intercepted and can reboot the
-    host. This is why untrusted work belongs in the parallel world.
-  Do shell work in the parallel world. Only you can lift this, with `ARMS_ALLOW_HOST_SHELL=1` (dangerous; shown
-  in the consent window).
-- Host denylist (a second, heuristic layer): `win+l`, `win+x`, `ctrl+alt+delete`, `alt+f4` on the desktop/taskbar
-  (re-checked right before sending), and typed shutdown/restart/sign-out/lock commands are refused on the real
-  desktop - also when spelled key by key (shift, numpad, backspace), written with Unicode dashes/quotes,
-  concatenated (`('shut'+'down')`), looked up by wildcard (`&(gcm Stop-Comp*)`), split over several calls, or put
-  together with editing keys, clicks or focus changes: what is typed after one of those is also tried typed into
-  or over the text before it, deleted characters are tried taken out of the text before the deletion, up to six
-  pieces are joined in every order, and two-word commands (`wmic ... shutdown`, `Win32_OperatingSystem` +
-  `Shutdown()`) count in any order. A splice counts only when it puts a command name together at a word boundary,
-  so ordinary forms and prose pass. Tab / ctrl+space (completion) right after the start of a power command name
-  (3+ characters: `Stop-Comp`, `shutd`) are refused - a form field ending in `Stop`, `Log` or `shut` before a tab
-  is refused too. Backspacing past the 256 remembered characters cannot wipe that memory, nor can a lapse of the
-  permission. It is a heuristic: a determined obfuscation gets past it - which is why shells are off-limits.
+  Switching to the world and back does not forget your input from meanwhile, and Claude must take a fresh host
+  screenshot before it acts.
+- **Host shells are off-limits** (the primary host rule). On the real desktop, keyboard input, clicks and drags are
+  refused while a command shell, terminal or launcher is in front (cmd, PowerShell, Windows Terminal, bash/WSL, the
+  Run dialog, Task Manager, Start/search and other known programs; a window that cannot be identified counts as a
+  shell), in File Explorer / dialog address bars, and for file names with an executable or script extension in Save
+  and rename boxes (no "write it, then launch it"). `win+r` is refused, keys that open another window must end a
+  call and need a fresh screenshot after them, and right / middle clicks on the taskbar are refused. Do shell work
+  in the parallel world. Only you can lift this, with `ARMS_ALLOW_HOST_SHELL=1` (dangerous; shown in the consent
+  window). **The guards cannot see** (residual risk): Explorer context menus ("Open with", "Run with PowerShell"), a
+  double-click or Enter on a script already on disk, dragging a file onto an interpreter, apps with their own run
+  features (an editor's Run / Tasks, macros), terminals embedded in other apps, launchers not on the list, and a
+  click on an app's own restart / shut-down button (Windows Update "Restart now", installers, vendor tray menus),
+  which is not intercepted and can reboot the host. This is why untrusted work belongs in the parallel world. The
+  full rules, the program list and the complete residual-risk list:
+  [SECURITY.md](SECURITY.md#defenses) ("Host shells are off-limits") and [Residual risk](SECURITY.md#residual-risk).
+- Host denylist (a second, heuristic layer): `win+l`, `win+x`, `ctrl+alt+delete`, `alt+f4` on the desktop/taskbar and
+  typed shutdown / restart / sign-out / lock commands are refused on the real desktop, also when obfuscated, split
+  over several calls or assembled with editing keys. It is a heuristic: a determined obfuscation gets past it, which
+  is why shells are off-limits. Details: [SECURITY.md](SECURITY.md#defenses) ("Host denylist").
 - Secret heuristics refuse to type text that looks like a password, key, PIN or one-time code, also when it is
   spelled out with `press_keys` (a heuristic, not a guarantee).
 - Audit log of every action; on the host typed text and pressed keys are stored only as length + a keyed
@@ -339,6 +296,11 @@ preparation, the `.cmd` launcher) skip themselves on Ubuntu.
 - **World does not start**: read `boot.log` and `guest.log` in `<state dir>\world\exchange`;
   the Microsoft Store Python cannot be shared with the sandbox.
 - **Refused to type text**: it looked like a secret; type it yourself, or set `ARMS_ALLOW_SECRETS=1`.
+
+## Also by Vobank
+
+[claude-code-autopilot](https://github.com/Vobank/claude-code-autopilot) and
+[fresh-web](https://github.com/Vobank/fresh-web).
 
 ## License
 
