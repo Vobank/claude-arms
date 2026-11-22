@@ -134,8 +134,8 @@ Environment variables, read when the MCP server starts. Out-of-range numbers are
 | `ARMS_FAILSAFE_HOTKEY` | `ctrl+alt+f12` | Hotkey that stops host control (cannot be turned off: an empty or invalid value falls back to `ctrl+alt+f12` with a warning) |
 | `ARMS_YIELD_TO_HUMAN` | `1` | Stop/refuse host actions when a human uses the PC |
 | `ARMS_ALLOW_SECRETS` | `0` | Allow `type_text` to type secret-looking text |
-| `ARMS_STATE_DIR` | `%LOCALAPPDATA%\claude-arms` | State folder (world files, audit log) |
-| `ARMS_AUDIT_LOG` | `<state dir>\audit.jsonl` | Audit log path |
+| `ARMS_STATE_DIR` | `%LOCALAPPDATA%\claude-arms` | State folder (world files, audit log); absolute local path, not in a Startup/autorun folder |
+| `ARMS_AUDIT_LOG` | `<state dir>\audit.jsonl` | Audit log path; absolute local path ending in `.jsonl`, not in a Startup/autorun folder |
 | `ARMS_AUDIT_SCREENSHOTS` | `0` | Also save screenshots next to the log |
 | `ARMS_WORLD_URL` | empty | Guest agent URL (VM mode): `http://<vm-ip>:<port>` on a private network; host names, loopback, link-local, public and this PC's own addresses are refused |
 | `ARMS_WORLD_ALLOW_PUBLIC` | `0` | **Dangerous.** Let `ARMS_WORLD_URL` be a public (non-private) address; the token is sent there |
@@ -184,7 +184,10 @@ Details and the threat model: [SECURITY.md](SECURITY.md).
 
 **Audit log:** `%LOCALAPPDATA%\claude-arms\audit.jsonl` (JSON lines), or `ARMS_AUDIT_LOG`. At 10 MB it is
 renamed to `audit.jsonl.1` (older files shift up to `.9`), so about 100 MB of history is kept. If the log cannot
-be written, every tool result says so.
+be written, every tool result says so. `ARMS_AUDIT_LOG` and `ARMS_STATE_DIR` must be absolute paths on a local
+drive, the log must end in `.jsonl`, and neither may lie in a folder whose contents run automatically (the
+Startup folders, Group Policy scripts, scheduled tasks; autostart/cron/LaunchAgents folders elsewhere); a refused
+value is reported in `world_status` and the default is used instead.
 
 ## Status and limitations
 

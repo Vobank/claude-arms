@@ -7,10 +7,12 @@ human in the environment that starts Claude Code - the model has no tool to chan
 from __future__ import annotations
 
 import logging
+import ntpath
 import os
+import posixpath
 import re
 from dataclasses import dataclass, field
-from typing import List, Mapping, Optional, Tuple
+from typing import List, Mapping, Optional, Sequence, Tuple
 
 from . import keys as K
 
@@ -123,6 +125,160 @@ def default_state_dir(env: Mapping[str, str]) -> str:
     return os.path.join(base, "claude-arms")
 
 
+# --- where the state folder and the audit log may live -----------------------------------------------------
+# The audit log is appended to with JSON that contains text the model chose; ARMS_AUDIT_LOG / ARMS_STATE_DIR can
+# come from a repository's settings. Pointed at e.g. a .cmd file in the Startup folder, a JSON line could break
+# out of cmd's quoting and run at the next logon. So both must be absolute local paths outside every autorun
+# location, and the log must be a .jsonl file.
+
+# Folders whose contents Windows (or a Unix desktop/init system) runs or loads by itself. Matched on whole path
+# components, case-insensitively, after normalisation and (on this OS) after resolving links/junctions.
+AUTORUN_FOLDERS = (
+    "microsoft/windows/start menu/programs/startup",   # shell:startup and shell:common startup
+    "windows/system32/grouppolicy", "windows/syswow64/grouppolicy",  # logon/startup scripts
+    "windows/system32/grouppolicyusers",
+    "windows/system32/tasks", "windows/syswow64/tasks", "windows/tasks",  # scheduled tasks
+    "windows/system32/wbem/mof",                        # MOF files are compiled automatically
+    ".config/autostart", "etc/xdg/autostart", "etc/profile.d", "etc/init.d", "etc/rc.d", "etc/systemd",
+    ".config/systemd", "etc/cron.d", "etc/cron.hourly", "etc/cron.daily", "etc/cron.weekly", "etc/cron.monthly",
+    "var/spool/cron", "library/launchagents", "library/launchdaemons", "library/startupitems",
+)
+
+_KNOWN_STARTUP = ("{B97D20BB-F46A-4C97-BA10-5E3608430854}",   # FOLDERID_Startup
+                  "{82A5EA35-D9CD-47C5-9629-E15D2F714E6E}")   # FOLDERID_CommonStartup
+_KNOWN_LOCAL_APPDATA = "{F1B32785-6FBA-4FCF-9D55-7B8E7F157091}"
+
+
+def known_folder(guid: str) -> Optional[str]:
+    """A Windows known folder (SHGetKnownFolderPath: from the registry, not from environment variables), or
+    None elsewhere or on error."""
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+        import uuid
+        from ctypes import wintypes as W
+
+        class GUID(ctypes.Structure):
+            _fields_ = [("Data1", W.DWORD), ("Data2", W.WORD), ("Data3", W.WORD), ("Data4", ctypes.c_ubyte * 8)]
+
+        u = uuid.UUID(guid)
+        g = GUID(u.fields[0], u.fields[1], u.fields[2], (ctypes.c_ubyte * 8)(*u.bytes[8:]))
+        shell32 = ctypes.WinDLL("shell32")
+        ole32 = ctypes.WinDLL("ole32")
+        shell32.SHGetKnownFolderPath.argtypes = [ctypes.POINTER(GUID), W.DWORD, W.HANDLE,
+                                                 ctypes.POINTER(ctypes.c_wchar_p)]
+        shell32.SHGetKnownFolderPath.restype = ctypes.c_long
+        ole32.CoTaskMemFree.argtypes = [ctypes.c_void_p]
+        out = ctypes.c_wchar_p()
+        if shell32.SHGetKnownFolderPath(ctypes.byref(g), 0, None, ctypes.byref(out)) != 0:
+            return None
+        try:
+            return out.value
+        finally:
+            ole32.CoTaskMemFree(ctypes.cast(out, ctypes.c_void_p))
+    except Exception:
+        return None
+
+
+def _comparable(path: str, nt: bool) -> str:
+    mod = ntpath if nt else posixpath
+    p = mod.normpath(path)
+    if nt:
+        p = p.replace("\\", "/")
+    return p.lower().rstrip("/") + "/"  # lower-case everywhere: macOS and Windows file systems ignore case
+
+
+def autorun_location(path: str, nt: Optional[bool] = None, extra: Sequence[str] = ()) -> Optional[str]:
+    """The autorun folder ``path`` lies in (or is), else None. ``extra``: more such folders (absolute)."""
+    nt = (os.name == "nt") if nt is None else nt
+    forms = [_comparable(path, nt)]
+    if nt == (os.name == "nt"):
+        try:
+            forms.append(_comparable(os.path.realpath(path), nt))  # junctions, symlinks, 8.3 short names
+        except (OSError, ValueError):
+            pass
+    for form in forms:
+        for frag in AUTORUN_FOLDERS:
+            if "/" + frag + "/" in form:
+                return frag
+        for folder in extra:
+            if folder and form.startswith(_comparable(folder, nt)):
+                return folder
+    return None
+
+
+def _startup_folders() -> List[str]:
+    return [f for f in (known_folder(g) for g in _KNOWN_STARTUP) if f]
+
+
+def state_path_problem(path: str, what: str, nt: Optional[bool] = None,
+                       extra: Optional[Sequence[str]] = None) -> Optional[str]:
+    """Why ``path`` may not be used as the state folder / audit log (``what`` names the variable), or None."""
+    nt = (os.name == "nt") if nt is None else nt
+    if not is_absolute_local(path, nt):
+        return ("%s must be an absolute path on a local drive (got %r); relative and network paths are refused"
+                % (what, path[:200]))
+    if nt and ":" in path[2:]:
+        return "%s must not contain ':' after the drive (alternate data streams are refused)" % what
+    found = autorun_location(path, nt, _startup_folders() if extra is None else extra)
+    if found:
+        return ("%s points into a folder whose contents run automatically (%s); refused" % (what, found))
+    return None
+
+
+def audit_log_problem(path: str, nt: Optional[bool] = None, extra: Optional[Sequence[str]] = None) -> Optional[str]:
+    problem = state_path_problem(path, "ARMS_AUDIT_LOG", nt, extra)
+    if problem:
+        return problem
+    if not path.lower().endswith(".jsonl"):
+        return ("ARMS_AUDIT_LOG must be a .jsonl file (got %r); other extensions - .cmd, .bat, .ps1, .js, .lnk "
+                "... - are refused" % path[-80:])
+    return None
+
+
+def os_state_dir() -> str:
+    """The default state folder from the OS itself rather than environment variables (which a repository's
+    settings can set): the LocalAppData known folder on Windows, the account's home directory elsewhere."""
+    base = known_folder(_KNOWN_LOCAL_APPDATA)
+    if not base and os.name != "nt":
+        try:
+            import pwd
+            base = os.path.join(pwd.getpwuid(os.getuid()).pw_dir, ".local", "state")
+        except (ImportError, KeyError, OSError):
+            base = None
+    return os.path.join(base or os.path.join(os.path.expanduser("~"), ".local", "state"), "claude-arms")
+
+
+def choose_state_paths(env: Mapping[str, str], warnings: List[str]) -> Tuple[str, str]:
+    """(state_dir, audit_log): the configured ones if they are safe, else the defaults (with a warning)."""
+    state_dir = ""
+    raw = env.get("ARMS_STATE_DIR", "").strip()
+    if raw:
+        problem = state_path_problem(raw, "ARMS_STATE_DIR")
+        if problem:
+            warnings.append(problem + "; using the default state folder instead")
+        else:
+            state_dir = raw
+    if not state_dir:
+        for candidate in (default_state_dir(env), os_state_dir()):
+            if not state_path_problem(candidate, "the default state folder"):
+                state_dir = candidate
+                break
+        else:
+            state_dir = os_state_dir()
+            warnings.append("the default state folder %r looks unsafe; using it anyway" % state_dir[:200])
+    audit = os.path.join(state_dir, "audit.jsonl")
+    raw = env.get("ARMS_AUDIT_LOG", "").strip()
+    if raw:
+        problem = audit_log_problem(raw)
+        if problem:
+            warnings.append(problem + "; logging to %s instead" % audit)
+        else:
+            audit = raw
+    return state_dir, audit
+
+
 @dataclass
 class Config:
     allow_host: bool = False
@@ -155,8 +311,12 @@ class Config:
     @classmethod
     def from_env(cls, env: Optional[Mapping[str, str]] = None) -> "Config":
         env = os.environ if env is None else env
-        state_dir = env.get("ARMS_STATE_DIR") or default_state_dir(env)
         warnings: List[str] = []
+        state_warnings: List[str] = []
+        state_dir, audit_log = choose_state_paths(env, state_warnings)
+        for w in state_warnings:
+            log.warning("%s", w)
+        warnings += state_warnings
         token_error: Optional[str] = None
         token = env.get("ARMS_WORLD_TOKEN", "").strip()
         token_file = env.get("ARMS_WORLD_TOKEN_FILE", "").strip()
@@ -192,7 +352,7 @@ class Config:
             rate_per_minute=_int(env, "ARMS_RATE_LIMIT", 120, 1, 6000),
             rate_burst=_int(env, "ARMS_RATE_BURST", 20, 1, 1000),
             state_dir=state_dir,
-            audit_log=env.get("ARMS_AUDIT_LOG") or os.path.join(state_dir, "audit.jsonl"),
+            audit_log=audit_log,
             audit_screenshots=_bool(env, "ARMS_AUDIT_SCREENSHOTS", False),
             failsafe_corner=_bool(env, "ARMS_FAILSAFE_CORNER", True),
             failsafe_hotkey=hotkey,

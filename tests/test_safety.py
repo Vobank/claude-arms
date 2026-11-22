@@ -7,6 +7,7 @@ import unittest
 
 from claude_arms import keys as K
 from claude_arms import safety as S
+from claude_arms import config as config_mod
 from claude_arms.config import Config, is_absolute_local
 from claude_arms.geometry import Rect
 
@@ -444,14 +445,97 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(c.max_side, 1280)
 
     def test_parsing_and_clamping(self):
+        x = os.path.abspath("X")
         c = Config.from_env({"ARMS_ALLOW_HOST": "yes", "ARMS_TARGET": "HOST", "ARMS_MAX_SIDE": "99999",
-                             "ARMS_RATE_LIMIT": "abc", "ARMS_STATE_DIR": "X"})
+                             "ARMS_RATE_LIMIT": "abc", "ARMS_STATE_DIR": x})
         self.assertTrue(c.allow_host)
         self.assertEqual(c.target, "host")
         self.assertEqual(c.max_side, 4096)
         self.assertEqual(c.rate_per_minute, 120)
-        self.assertEqual(c.audit_log, os.path.join("X", "audit.jsonl"))
+        self.assertEqual(c.state_dir, x)
+        self.assertEqual(c.audit_log, os.path.join(x, "audit.jsonl"))
         self.assertEqual(Config.from_env({"ARMS_TARGET": "moon"}).target, "world")
+
+    def test_relative_state_dir_and_audit_log_are_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = {"LOCALAPPDATA": d}
+            for env in ({"ARMS_STATE_DIR": "X"}, {"ARMS_STATE_DIR": os.path.join("..", "state")},
+                        {"ARMS_STATE_DIR": "\\\\attacker\\share"}):
+                with _quiet():
+                    c = Config.from_env(dict(base, **env))
+                self.assertEqual(c.state_dir, os.path.join(d, "claude-arms"), env)
+                self.assertTrue(any("ARMS_STATE_DIR must be an absolute path" in w for w in c.warnings), env)
+            for log in ("audit.jsonl", os.path.join("logs", "a.jsonl"), os.path.join(d, "startup.cmd"),
+                        os.path.join(d, "a.ps1"), os.path.join(d, "a.jsonl.bat"), os.path.join(d, "a.json")):
+                with _quiet():
+                    c = Config.from_env(dict(base, ARMS_AUDIT_LOG=log))
+                self.assertEqual(c.audit_log, os.path.join(d, "claude-arms", "audit.jsonl"), log)
+                self.assertTrue(any("ARMS_AUDIT_LOG" in w for w in c.warnings), log)
+            good = os.path.join(d, "logs", "arms.JSONL")
+            self.assertEqual(Config.from_env(dict(base, ARMS_AUDIT_LOG=good)).audit_log, good)
+
+    def test_autorun_folders_are_refused(self):
+        P = config_mod.state_path_problem
+        reloc = "D:\\Relocated\\Startup"
+        for path in ("C:\\Users\\me\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup",
+                     "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\StartUp\\x",
+                     "c:/users/me/appdata/roaming/microsoft/windows/start menu/programs/startup/sub/a.jsonl",
+                     "C:\\Users\\me\\x\\..\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup",
+                     "C:\\Windows\\System32\\GroupPolicy\\User\\Scripts\\Logon",
+                     "C:\\Windows\\System32\\Tasks\\x", reloc + "\\a"):
+            self.assertIn("run automatically", P(path, "X", nt=True, extra=[reloc]) or "", path)
+        self.assertIn("alternate data streams", P("C:\\x\\run.cmd:log", "X", nt=True, extra=[]))
+        self.assertIsNone(P("C:\\Users\\me\\AppData\\Local\\claude-arms", "X", nt=True, extra=[]))
+        self.assertIsNone(P("C:\\Users\\me\\Startup-notes", "X", nt=True, extra=[]))
+        for path in ("/home/u/.config/autostart/a.jsonl", "/etc/profile.d/x", "/Users/u/Library/LaunchAgents/x"):
+            self.assertIn("run automatically", P(path, "X", nt=False, extra=[]) or "", path)
+        self.assertIsNone(P("/home/u/.local/state/claude-arms", "X", nt=False, extra=[]))
+        A = config_mod.audit_log_problem
+        self.assertIn(".jsonl", A("C:\\x\\audit.cmd", nt=True, extra=[]))
+        self.assertIn(".jsonl", A("C:\\x\\audit.jsonl.", nt=True, extra=[]))
+        self.assertIsNone(A("C:\\x\\audit.jsonl", nt=True, extra=[]))
+
+    @unittest.skipUnless(os.name == "nt", "Windows known folders")
+    def test_the_real_startup_folders_are_refused(self):
+        # Only paths are checked; nothing is written there.
+        folders = config_mod._startup_folders()
+        self.assertTrue(folders)
+        for f in folders:
+            with _quiet():
+                c = Config.from_env({"ARMS_AUDIT_LOG": os.path.join(f, "audit.jsonl"), "ARMS_STATE_DIR": f})
+            self.assertNotIn(os.path.normcase(f), os.path.normcase(c.audit_log))
+            self.assertNotIn(os.path.normcase(f), os.path.normcase(c.state_dir))
+            self.assertEqual(sum("run automatically" in w for w in c.warnings), 2)
+
+    def test_session_never_appends_to_a_refused_audit_path(self):
+        # The reviewer's repro: ARMS_AUDIT_LOG=<dir>/startup.cmd, then type text that breaks cmd quoting.
+        from claude_arms.backends.fake import FakeBackend
+        from claude_arms.tools import Session
+
+        class FW:
+            be = FakeBackend()
+
+            def backend(self):
+                return self.be
+
+            def drop(self):
+                pass
+
+            def status(self):
+                return {}
+        with tempfile.TemporaryDirectory() as d:
+            bad = os.path.join(d, "startup.cmd")
+            with _quiet():
+                cfg = Config.from_env({"ARMS_STATE_DIR": d, "ARMS_AUDIT_LOG": bad})
+            s = Session(cfg, world=FW(), sleep=lambda t: None, confirm_host=lambda: False)
+            try:
+                s.call("type_text", {"text": '" & calc.exe & "', "screenshot": False})
+                status = s.call("world_status", {})[0]["text"]
+            finally:
+                s.close()
+            self.assertFalse(os.path.exists(bad))
+            self.assertTrue(os.path.isfile(os.path.join(d, "audit.jsonl")))
+            self.assertIn("ARMS_AUDIT_LOG must be a .jsonl file", status)
 
     TOK = "Abc_-123" * 5 + "xyz"  # 43 URL-safe characters, like the guest's own tokens
 

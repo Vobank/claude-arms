@@ -115,6 +115,19 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
   dialog's answer is logged too.
   A write failure is reported in every tool result. At 10 MB the file rotates to `.1` ... `.9` (oldest dropped),
   keeping about 100 MB. Screenshots are saved only with `ARMS_AUDIT_SCREENSHOTS=1`.
+  **Where it may be written** (`config.choose_state_paths`, `config.state_path_problem`,
+  `config.audit_log_problem`): every line contains text the model chose, and `ARMS_AUDIT_LOG` / `ARMS_STATE_DIR`
+  can come from a repository's settings - pointed at a `.cmd` file in the Startup folder, a JSON line could break
+  out of cmd's quoting and run at the next logon. Both must be absolute paths on a local drive (no relative,
+  drive-relative or `\\server\share` paths, no `:` alternate data streams), the log must end in `.jsonl` (so
+  `.cmd`, `.bat`, `.ps1`, `.js`, `.lnk` ... are impossible), and neither may lie in an autorun folder: the user and
+  common Startup folders (both by their standard location and as reported by `SHGetKnownFolderPath`, so a
+  relocated Startup folder counts too), Group Policy script folders, scheduled-task folders, the WMI MOF folder,
+  and on other systems autostart, `profile.d`, init, systemd, cron and LaunchAgents/LaunchDaemons folders. The
+  check runs on the normalised path and, on the running OS, on the resolved path (junctions, symlinks, 8.3 short
+  names). A refused value is reported as a startup warning (also in `world_status`) and the default is used; the
+  default state folder from `%LOCALAPPDATA%` is checked the same way, with the LocalAppData known folder (not an
+  environment variable) as the fallback. Registry Run keys are not files and cannot be reached this way.
 - **MCP robustness** (`claude_arms/server.py`): deep JSON nesting is a parse error, an empty batch gets a
   JSON-RPC error, non-finite numbers are refused, and no single message can stop the server.
 - **`ARMS_WORLD_URL`** (`world.manager.world_url_problem`): the remote world must be a different machine. A

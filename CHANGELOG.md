@@ -15,6 +15,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   explicit, documented-as-dangerous `ARMS_WORLD_ALLOW_PUBLIC=1`; link-local addresses (`169.254.x`, `fe80::`) are
   always refused; this PC's own IPv6 addresses count as "this PC" too.
 - The sandbox handshake must name the configured `ARMS_GUEST_PORT`; any other port is refused.
+- `ARMS_AUDIT_LOG` and `ARMS_STATE_DIR` must be absolute local paths outside Startup/autorun folders (also
+  relocated or reached through a junction), and the audit log must end in `.jsonl`; a refused value is reported
+  and the default is used. Before, a repository's settings could make the audit log append model-chosen text to,
+  for example, a `.cmd` file in the Startup folder.
 
 - Switching from the world back to the host (`set_target host`) no longer resets the human-activity baseline
   (input made meanwhile still refuses the next action); the old host screenshot is discarded and every host action
