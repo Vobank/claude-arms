@@ -151,7 +151,10 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
     `QueryFullProcessImageNameW` (read fresh every time - never cached by pid, so a reused pid cannot inherit an
     old name); for dialogs also their controls (class and id), for File Explorer and dialogs the focus chain
     (`GetGUIThreadInfo`, focused control up to the window) and the text of a focused edit box or of a file
-    dialog's file name box (`WM_GETTEXT` via `SendMessageTimeoutW`, 200 ms, abort if hung), and for rundll32 and
+    dialog's file name box, whatever has the focus (`WM_GETTEXT` via `SendMessageTimeoutW`, 200 ms, abort if
+    hung; the name box is the `Edit` with id 1001 inside a `ComboBox` in the Vista-style Save As - not the
+    address bar's `ToolbarWindow32`, which also has id 1001, nor an `Edit` under `Address Band Root` - and the
+    `ComboBoxEx32` 1148 in Open and old-style dialogs, 1152 in the pre-Explorer one), and for rundll32 and
     Python their command line (`NtQueryInformationProcess`, `ProcessCommandLineInformation`). All of these are
     read-only queries. A window whose program cannot be identified (no foreground window, a secure desktop, a
     protected process) is refused too.
@@ -213,8 +216,8 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
     or launcher (`python`, `py`, `pyw`, `powershell`, `pwsh`, `cmd`, `wscript`, `cscript`, `mshta`, `rundll32`,
     `regsvr32`, `msiexec`, `java(w)`, `node`, `perl`, `ruby`, `php`, `bash`, `wsl`, `hh`, `msdt`, `mmc`, `regedit`,
     `control`, AutoHotkey, AutoIt ...) or the file itself (`"%1"`). The lookups are read-only and cached for the
-    life of the server process (`claude_arms/_exts_win32.py`). While the file name box (control 1148 / 1152) or the
-    focused edit box shows such a name, only keys that edit it (or esc) are allowed; this is checked before the call
+    life of the server process (`claude_arms/_exts_win32.py`). While the file name box (Save As: `Edit` 1001 in a
+    `ComboBox`; Open / old style: 1148; 1152) or the focused edit box shows such a name, only keys that edit it (or esc) are allowed; this is checked before the call
     **and again before every key combo / text chunk** (Enter and tab always start a new chunk, and before one in a
     file dialog the check waits 50 ms for autocomplete), so `ctrl+a ctrl+v enter` with `x.bat` on the clipboard, or
     `x` + Enter completed by the dialog to `x.bat`, stop before the Enter. While the foreground window's box or

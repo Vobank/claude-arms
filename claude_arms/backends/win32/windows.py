@@ -146,51 +146,107 @@ def _control_text(hwnd, limit: int = 520) -> Optional[str]:
     return buf.value
 
 
-def _focus_chain(tid: int, top, limit: int = 16) -> Tuple[List[str], Optional[int]]:
-    """Classes from the thread's focused control up to ``top``, and the focused control; ([], None) if the focus is
-    not inside ``top`` (another window of the same thread) or there is none."""
+def _parent(hwnd):
+    """The parent window (GA_PARENT: never the owner); None / 0 at the top."""
+    return api.GetAncestor(hwnd, api.GA_PARENT)
+
+
+def _thread_process(hwnd) -> Tuple[int, int]:
+    pid = W.DWORD()
+    tid = api.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    return int(tid or 0), int(pid.value)
+
+
+def _focused(tid: int):
+    """The control that has the keyboard focus in thread ``tid``; None if there is none."""
     gti = api.GUITHREADINFO()
     gti.cbSize = ctypes.sizeof(gti)
     if not api.GetGUIThreadInfo(tid, ctypes.byref(gti)) or not gti.hwndFocus:
+        return None
+    return gti.hwndFocus
+
+
+def _ancestor_classes(hwnd, top, limit: int = 16) -> List[str]:
+    """Classes of the parents of ``hwnd`` up to (not including) ``top``; [] if ``top`` is not reached."""
+    out: List[str] = []
+    h = _parent(hwnd)
+    while h and len(out) < limit:
+        if h == top:
+            return out
+        out.append(_class(h))
+        h = _parent(h)
+    return []
+
+
+def _focus_chain(tid: int, top, limit: int = 16) -> Tuple[List[str], Optional[int]]:
+    """Classes from the thread's focused control up to ``top``, and the focused control; ([], None) if the focus is
+    not inside ``top`` (another window of the same thread) or there is none."""
+    focused = _focused(tid)
+    if not focused:
         return [], None
     out: List[str] = []
-    h = gti.hwndFocus
+    h = focused
     while h and len(out) < limit:
         out.append(_class(h))
         if h == top:
-            return out, gti.hwndFocus
-        h = api.GetAncestor(h, api.GA_PARENT)
+            return out, focused
+        h = _parent(h)
     return [], None
 
 
 _TEXT_CLASSES = frozenset({"edit", "combobox", "comboboxex32"})
-_FILE_NAME_IDS = (1148, 1152)  # common file dialogs: the "File name" combo box (1148) / edit (1152)
+# The "File name" box of the common file dialogs (all checked on a real Windows 11 desktop):
+# * Vista-style Save As (IFileSaveDialog, GetSaveFileName): an Edit with id 1001 inside a ComboBox with id 0 (under
+#   FloatNotifySink / DirectUIHWND) - the address bar's ToolbarWindow32 has id 1001 too, and while it is being edited
+#   its own Edit sits in a ComboBox under "Address Band Root", so the parent and the ancestors decide;
+# * Vista-style Open (IFileOpenDialog) and old-style (hooked / templated) Open and Save As: the ComboBoxEx32 1148;
+# * the pre-Explorer dialog: the Edit 1152.
+_SAVE_NAME_ID = 1001
+_FILE_NAME_IDS = (1148, 1152)
+_ADDRESS_ANCESTORS = frozenset({"address band root", "breadcrumb parent"})
+_OK_BUTTON_ID = 1  # "Save" / "Open" (localised): tells old-style Save As from Open
+
+
+def _file_name_box(dialog, controls: List[Tuple[int, str, int]]) -> Tuple[Optional[int], int]:
+    """The file name box of a file dialog and the id it was found by (1001, 1148, 1152); (None, 0) if none."""
+    for h, c, i in controls:
+        if i == _SAVE_NAME_ID and c.lower() == "edit":
+            parents = [p.lower() for p in _ancestor_classes(h, dialog)]
+            if parents and parents[0] == "combobox" and not _ADDRESS_ANCESTORS.intersection(parents):
+                return h, _SAVE_NAME_ID
+    for want in _FILE_NAME_IDS:
+        box = next((h for h, c, i in controls if i == want and c.lower() in _TEXT_CLASSES), None)
+        if box:
+            return box, want
+    return None, 0
 
 
 def window_info(hwnd) -> Optional[Dict]:
     """What the host shell rule needs about the top-level window ``hwnd`` (see Backend.foreground_info).
 
-    Read-only queries: program, class, title; for dialogs their controls (class and id) and the text of the file
-    name box of file dialogs; for File Explorer and dialogs the focus chain and the text of a focused edit box; for
-    rundll32 and Python the command line."""
+    Read-only queries: program, class, title; for dialogs their controls (class and id), and for file dialogs the
+    text of the file name box (``filename``, None if it cannot be read), the id it was found by (``filename_id``)
+    and, with a 1148 box, the text of the OK button (``ok_text``); for File Explorer and dialogs the focus chain and
+    the text of a focused edit box; for rundll32 and Python the command line."""
     if not hwnd:
         return None
-    pid = W.DWORD()
-    tid = api.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    tid, pid = _thread_process(hwnd)
     cls = _class(hwnd)
-    proc = process_name_now(pid.value)
+    proc = process_name_now(pid)
     info: Dict = {"process": proc, "class": cls, "title": _text(hwnd)[:200]}
     if cls == "#32770":  # a dialog: its controls tell the Run dialog and file dialogs apart (titles are localised)
         controls = _controls(hwnd)
         info["children"] = [c for _, c, _ in controls]
         info["controls"] = [[c, i] for _, c, i in controls]
-        for want in _FILE_NAME_IDS:
-            box = next((h for h, c, i in controls if i == want and c.lower() in _TEXT_CLASSES), None)
-            if box:
-                info["filename"] = _control_text(box)
-                break
+        box, box_id = _file_name_box(hwnd, controls)
+        if box:
+            info["filename"] = _control_text(box)
+            info["filename_id"] = box_id
+            if box_id == 1148:
+                ok = next((h for h, c, i in controls if i == _OK_BUTTON_ID and c.lower() == "button"), None)
+                info["ok_text"] = _control_text(ok) if ok else None
     if wants_command_line(proc):
-        info["cmdline"] = process_command_line(pid.value)  # None: could not be read
+        info["cmdline"] = process_command_line(pid)  # None: could not be read
     if tid and (proc.lower() == "explorer.exe" or cls == "#32770"):
         chain, focused = _focus_chain(tid, hwnd)
         info["focus"] = chain

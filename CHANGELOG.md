@@ -7,6 +7,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ## [Unreleased]
 
 ### Security
+- Host guards fixed after review #9:
+  - **The Save As name box is found**: the real Vista-style Save As (`IFileSaveDialog`, `GetSaveFileName`) has no
+    control 1148 / 1152 - its file name box is an `Edit` with id 1001 inside a `ComboBox` (id 0). It was not read,
+    so with the focus elsewhere (`run.bat` selected in the file list, then a click on Save) the file-name rule did
+    not see the name. `window_info` now reads that `Edit` (not the address bar's `ToolbarWindow32`, which also
+    has id 1001, nor an `Edit` under `Address Band Root`) and reports `filename_id`; structural tests run
+    `window_info` on the control trees of real Save As / Open / old-style dialogs.
 - **Threat model stated plainly** (README, README.ru, SECURITY, SKILL): host control, once the human allows it,
   lets Claude do what the user could do with mouse and keyboard; the host guards stop accidental damage and
   obvious model mistakes (typing into a shell, saving and launching scripts, power actions), not a determined
