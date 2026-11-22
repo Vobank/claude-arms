@@ -206,8 +206,15 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
     they are the foreground window.
   - **Write it, then launch it.** A script saved from an editor and then started would get around the rule. So no
     file name ending in an executable extension (trailing dots, spaces and `::$DATA` count, since Windows drops or
-    ignores them) may be typed or spelled into a file dialog or File Explorer (Save As, rename, type-ahead +
-    Enter), also split over calls or around caret moves. Executable means (`safety.ExecutableExtensions`): the
+    ignores them) may be typed or spelled into a Save dialog, the rename box of a file list (File Explorer or any
+    file dialog) or File Explorer's file list and folder tree (Save As, rename, type-ahead + Enter), also split
+    over calls or around caret moves. **Open dialogs** (`safety.open_dialog`: the 1148 name box in the
+    Vista-style `IFileOpenDialog`, or in an old-style dialog whose OK button says Open in one of a dozen
+    languages) are left alone outside their rename box - they only hand a path to their program, so an editor
+    may open `tool.py` and a browser may upload `setup.exe`; an old-style dialog with another OK text, and a file
+    dialog whose name box was not found, count as Save. **Search boxes** (`SearchEditBoxWrapperClass` / `Search
+    Box` in the focus chain: File Explorer on Windows 10, file dialogs) take any text (`*.exe`): they only
+    search. Executable means (`safety.ExecutableExtensions`): the
     fixed list `.bat .cmd .ps1 .psm1 .vbs .vbe .js .jse .wsf .wsh .hta .lnk .reg .scr .msc .com .exe .pif .cpl .msi
     .appref-ms .py .pyw .pyz .pyzw .url .website .psc1 .msp .application .settingcontent-ms .jar`; every extension
     in the machine `PATHEXT` (read from `HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment`, not
@@ -216,12 +223,14 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
     or launcher (`python`, `py`, `pyw`, `powershell`, `pwsh`, `cmd`, `wscript`, `cscript`, `mshta`, `rundll32`,
     `regsvr32`, `msiexec`, `java(w)`, `node`, `perl`, `ruby`, `php`, `bash`, `wsl`, `hh`, `msdt`, `mmc`, `regedit`,
     `control`, AutoHotkey, AutoIt ...) or the file itself (`"%1"`). The lookups are read-only and cached for the
-    life of the server process (`claude_arms/_exts_win32.py`). While the file name box (Save As: `Edit` 1001 in a
-    `ComboBox`; Open / old style: 1148; 1152) or the focused edit box shows such a name, only keys that edit it (or esc) are allowed; this is checked before the call
+    life of the server process (`claude_arms/_exts_win32.py`). While the file name box of a Save dialog (`Edit` 1001
+    in a `ComboBox`; old style: 1148; 1152) - read whatever has the focus - or a focused rename box (an `Edit`
+    inside `SHELLDLL_DefView`) shows such a name, only keys that edit it (or esc) are allowed; this is checked
+    before the call
     **and again before every key combo / text chunk** (Enter and tab always start a new chunk, and before one in a
     file dialog the check waits 50 ms for autocomplete), so `ctrl+a ctrl+v enter` with `x.bat` on the clipboard, or
-    `x` + Enter completed by the dialog to `x.bat`, stop before the Enter. While the foreground window's box or
-    Explorer's rename box shows such a name, clicks and drags **anywhere**, scrolling, `focus_window` and keys that
+    `x` + Enter completed by the dialog to `x.bat`, stop before the Enter. While the foreground window's Save name box or
+    rename box shows such a name, clicks and drags **anywhere**, scrolling, `focus_window` and keys that
     leave the window (`alt+tab`, `win+d` ...) are refused too - losing the focus commits a rename.
   - **Launchers and switching.** `win+r` is refused; keys that bring up another window (any `win` combo,
     `alt+tab`, `alt+esc`, `ctrl+esc`, `ctrl+shift+esc`) must be the last key of a `press_keys` call, and after

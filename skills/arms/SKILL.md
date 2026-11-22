@@ -71,8 +71,8 @@ Small targets: take a `screenshot` with a `region` to zoom in before clicking.
   look for another launcher, terminal or "run" box the server does not know, do not use a context menu ("Run
   with PowerShell", "Open" / "Open with" on a script, the Start button's menu), do not drag a file onto an
   interpreter, and do not use an app's own run feature (an editor's Run / Tasks, macros) to get code run. Python
-  (`.py`), Internet shortcut (`.url`) and other files a double-click would run count as scripts too. The server refuses such file names in file dialogs
-  and File Explorer, but it cannot see everything - the rule binds you even where it cannot check. If a task
+  (`.py`), Internet shortcut (`.url`) and other files a double-click would run count as scripts too. The server refuses such file names in Save dialogs,
+  rename boxes and File Explorer (Open dialogs and search boxes may take them: opening a file in an editor is fine), but it cannot see everything - the rule binds you even where it cannot check. If a task
   needs a command, use the parallel world or ask the user.
 - **Never shut down, restart, sign out or lock the user's computer.** On the host the server refuses such keys
   (`win+l`, `win+x`, `ctrl+alt+delete`, `alt+f4` on the desktop) and commands, also when spelled key by key,

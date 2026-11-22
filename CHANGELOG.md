@@ -14,6 +14,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
     not see the name. `window_info` now reads that `Edit` (not the address bar's `ToolbarWindow32`, which also
     has id 1001, nor an `Edit` under `Address Band Root`) and reports `filename_id`; structural tests run
     `window_info` on the control trees of real Save As / Open / old-style dialogs.
+  - **Open dialogs and search boxes are free**: the typed-name and box-state rules now apply to Save dialogs
+    (name box `Edit` 1001 / 1152, or an old-style 1148 dialog whose OK button does not say Open; a file dialog
+    whose name box was not found counts as Save), to the rename box of a file list (an `Edit` inside
+    `SHELLDLL_DefView`, in File Explorer or any file dialog) and to File Explorer's file list - not to Open
+    dialogs, which only hand a path to their program (an editor opening `tool.py`, an upload of `setup.exe`), and
+    not to search boxes (`*.exe` only searches).
 - **Threat model stated plainly** (README, README.ru, SECURITY, SKILL): host control, once the human allows it,
   lets Claude do what the user could do with mouse and keyboard; the host guards stop accidental damage and
   obvious model mistakes (typing into a shell, saving and launching scripts, power actions), not a determined

@@ -15,6 +15,7 @@ from claude_arms.backends.fake import FakeBackend
 from claude_arms.config import Config
 from claude_arms.server import MCPServer
 from claude_arms.tools import Session, ToolError
+from tests import layouts as L
 
 
 class FakeHost(FakeBackend):
@@ -739,12 +740,9 @@ CMD = {"process": "cmd.exe", "class": "ConsoleWindowClass", "title": "Command Pr
 EXPLORER_FILES = {"process": "explorer.exe", "class": "CabinetWClass", "title": "Downloads",
                   "focus": ["DirectUIHWND", "SHELLDLL_DefView", "DUIViewWndClassName", "DirectUIHWND",
                             "ShellTabWindowClass", "CabinetWClass"]}
-SAVE_AS = {"process": "notepad.exe", "class": "#32770", "title": "Save as",
-           "children": ["DUIViewWndClassName", "DirectUIHWND", "SHELLDLL_DefView", "WorkerW", "ReBarWindow32",
-                        "Address Band Root", "ComboBoxEx32", "ComboBox", "Edit", "Button"],
-           "controls": [["ComboBoxEx32", 1148], ["ComboBox", 1148], ["Edit", 1001], ["Button", 1]],
-           "focus": ["Edit", "ComboBox", "ComboBoxEx32", "DUIViewWndClassName", "#32770"], "filename": "notes.txt",
-           "focus_text": "notes.txt"}
+# The real Vista-style Save As (window_info on its real control tree, tests/layouts.py): focus in the name box.
+SAVE_AS = L.save_as("notes.txt")
+OPEN = L.open_dialog("notes.txt")  # the real Vista-style Open dialog
 NOTEPAD = {"process": "notepad.exe", "class": "Notepad", "title": "Untitled - Notepad"}
 RUN_DIALOG = {"process": "explorer.exe", "class": "#32770", "title": "Выполнить",
               "children": ["Static", "Static", "ComboBox", "Edit", "Button", "Button", "Button"],
@@ -1069,6 +1067,82 @@ class HostShellRuleTest(Base):
         s.call("scroll", {"x": 300, "y": 300, "direction": "down", "screenshot": False})
         s.call("press_keys", {"keys": "alt+tab", "screenshot": False})
         s.call("focus_window", {"title": "Calculator", "screenshot": False})
+
+    def test_save_as_name_box_is_checked_with_the_focus_in_the_file_list(self):
+        """Review #9: run.bat selected in the real Save As file list puts it into the name box (Edit 1001 in a
+        ComboBox) while the focus stays in the list - a click on Save or Enter would save run.bat."""
+        s = self.host_session(ARMS_RATE_LIMIT="6000", ARMS_RATE_BURST="1000")
+        self.host.fg_info = L.save_as("run.bat", focus=L.FILE_LIST_SAVE)
+        self.assertNotIn("focus_text", self.host.fg_info)
+        self.host.point_info = lambda x, y: self.host.fg_info
+        self.refused(s, "click", {"x": 300, "y": 300}, "file name box of a file dialog shows 'run.bat'")
+        self.refused(s, "press_keys", {"keys": "enter"}, "file name box of")
+        self.refused(s, "press_keys", {"keys": "alt+s"}, "file name box of")
+        self.refused(s, "type_text", {"text": "\n"}, "file name box of")
+        self.assertEqual(self.sent(), [])
+
+    def test_open_dialogs_may_open_scripts(self):
+        """Review #9: an Open dialog only hands a path to its program (an editor opening tool.py, an upload of
+        setup.exe) - typed names, a name box showing one and clicks on Open are fine there, in the real Vista-style
+        Open dialog and in an old-style one whose OK button says Open (any of the listed languages)."""
+        s = self.host_session(ARMS_RATE_LIMIT="6000", ARMS_RATE_BURST="1000")
+        olds = [L.old_dialog(False, "notes.txt", ok_text=t) for t in ("&Open", "&Открыть", "Ö&ffnen", "開く(&O)")]
+        for info in [OPEN, L.open_dialog("notes.txt", focus=L.FILE_LIST_OPEN), dict(OPEN, process="chrome.exe",
+                                                                                   title="Upload")] + olds:
+            self.host.fg_info = info
+            self.host.point_info = lambda x, y, i=info: i
+            s.call("type_text", {"text": "tool.py\n", "screenshot": False})
+            s.call("press_keys", {"keys": "r u n period b a t enter", "screenshot": False})  # also type-ahead
+            self.host.fg_info = dict(info, filename="C:\\tools\\setup.exe", focus_text="C:\\tools\\setup.exe")
+            s.call("press_keys", {"keys": "enter", "screenshot": False})
+            s.call("click", {"x": 300, "y": 300, "screenshot": False})
+            s.call("press_keys", {"keys": "alt+tab", "screenshot": False})
+            s.call("screenshot", {})
+        self.assertEqual(len([e for e in self.sent() if e["op"] == "click"]), 3 + len(olds))
+        from claude_arms.safety import open_dialog, save_dialog
+        self.assertTrue(open_dialog(OPEN) and not save_dialog(OPEN) and save_dialog(SAVE_AS))
+        no_box = {k: v for k, v in OPEN.items() if k not in ("filename", "filename_id", "ok_text")}
+        self.assertTrue(save_dialog(no_box))  # a file dialog whose name box was not found counts as Save
+        self.assertFalse(save_dialog(NOTEPAD) or open_dialog(NOTEPAD))
+        # an old-style Save As has the same controls: its OK button decides (unknown text counts as Save)
+        for info in (L.old_dialog(True, "notes.txt"), L.old_dialog(True, "notes.txt", ok_text="Upload"),
+                     L.old_dialog(True, "notes.txt", ok_text=None)):
+            self.host.fg_info = info
+            self.refused(s, "type_text", {"text": "tool.py"}, "file name ending in .py")
+            self.host.fg_info = dict(info, filename="x.bat", focus_text="x.bat")
+            self.refused(s, "press_keys", {"keys": "enter"}, "file name box of")
+
+    def test_the_rename_box_of_an_open_dialog_is_still_checked(self):
+        """Renaming a file in an Open dialog's file list makes a file like Explorer's rename does."""
+        s = self.host_session(ARMS_RATE_LIMIT="6000", ARMS_RATE_BURST="1000")
+        rename = L.open_dialog("notes.txt", focus=L.rename_chain(L.VISTA_OPEN), focus_text="New Text Document.txt")
+        self.host.fg_info = rename
+        self.refused(s, "type_text", {"text": "x.bat"}, "file name ending in .bat")
+        self.host.fg_info = dict(rename, focus_text="x.vbs")
+        self.host.point_info = lambda x, y: NOTEPAD
+        self.refused(s, "press_keys", {"keys": "enter"}, "file name box of a file dialog shows 'x.vbs'")
+        self.refused(s, "click", {"x": 300, "y": 300}, "file name box of")
+        s.call("press_keys", {"keys": "esc", "screenshot": False})
+        # the name box of the Open dialog showing a script name does not matter
+        self.host.fg_info = dict(rename, filename="x.bat", focus_text="report.txt")
+        s.call("press_keys", {"keys": "enter", "screenshot": False})
+
+    def test_search_boxes_take_any_text(self):
+        """Review #9: '*.exe' typed into the search box of a file dialog or of the Windows 10 File Explorer only
+        searches."""
+        s = self.host_session(ARMS_RATE_LIMIT="6000", ARMS_RATE_BURST="1000")
+        explorer_search = dict(EXPLORER_FILES, focus=["DirectUIHWND", "SearchEditBoxWrapperClass", "Search Box",
+                                                      "UniversalSearchBand", "ReBarWindow32", "WorkerW",
+                                                      "CabinetWClass"])
+        for info in (L.save_as("notes.txt", focus=L.SEARCH_SAVE), explorer_search,
+                     L.open_dialog("notes.txt", focus=L.chain(L.VISTA_OPEN, L.find(L.VISTA_OPEN,
+                                                                                   "SearchEditBoxWrapperClass", 0) + 1))):
+            self.host.fg_info = info
+            s.call("type_text", {"text": "*.exe\n", "screenshot": False})
+            s.call("press_keys", {"keys": "r u n period b a t enter", "screenshot": False})
+        # the Save As name box showing a script name still holds Enter back, wherever the focus is
+        self.host.fg_info = L.save_as("x.bat", focus=L.SEARCH_SAVE)
+        self.refused(s, "type_text", {"text": "a\n"}, "file name box of")
 
     def test_the_file_name_check_runs_again_after_the_rate_limit_wait(self):
         s = self.host_session()

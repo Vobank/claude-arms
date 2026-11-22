@@ -17,7 +17,7 @@ import re
 import threading
 import time
 import unicodedata
-from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from . import keys as K
 from .geometry import Rect
@@ -379,6 +379,19 @@ KEYBOARD_ONLY_CLASSES = {"shell_traywnd": "the taskbar", "shell_secondarytraywnd
                          "toplevelwindowforoverflowxamlisland": "the notification-area overflow"}
 # Children that make a #32770 dialog a common file dialog (Open / Save As / Browse).
 FILE_DIALOG_MARKERS = frozenset({"shelldll_defview", "duiviewwndclassname", "address band root", "breadcrumb parent"})
+# The file name box a backend found (``filename_id``, see backends.win32.windows._file_name_box): the Edit 1001 in a
+# ComboBox is the Vista-style Save As (IFileSaveDialog), 1152 the pre-Explorer dialog; the ComboBoxEx32 1148 belongs
+# to the Vista-style Open dialog (IFileOpenDialog, with a DirectUI view: DUIViewWndClassName) and to old-style
+# (hooked / templated) Open *and* Save As dialogs, which have the same controls - their OK button (id 1) tells them
+# apart. An Open dialog only hands a path to its program (an editor, an upload), so the file-name rule leaves it alone
+# except for the rename box of its file list.
+SAVE_NAME_IDS = (1001, 1152)
+OPEN_NAME_ID = 1148
+OPEN_BUTTON_TEXTS = frozenset({"open", "открыть", "öffnen", "ouvrir", "abrir", "apri", "openen", "otwórz", "otevřít",
+                               "відкрити", "aç", "megnyitás", "öppna", "åbn", "åpne", "avaa", "άνοιγμα", "開く",
+                               "打开", "開啟", "열기"})
+# The focus in one of these: a search box (File Explorer on Windows 10, file dialogs) - typing there only searches.
+SEARCH_BOX_CLASSES = frozenset({"searcheditboxwrapperclass", "search box", "universalsearchband"})
 # "Write it, then start it": a script / program / shortcut file saved from an editor (Save As x.bat) or made by
 # renaming is started with a double-click or Enter later, which would get around the shell rule. So on the host no
 # such file name may be typed into a file dialog or File Explorer, and a file name box that shows one takes no
@@ -624,33 +637,85 @@ def script_name(text: str) -> Optional[str]:
     return m.group(0).lower() if m else None
 
 
+def _button_word(text: Any) -> str:
+    """A button label without its accelerator ("&Open", "Открыть(&O)", "Open...") in lower case."""
+    t = re.sub(r"\(&.\)", "", str(text or "")).replace("&", "")
+    return t.strip().rstrip(".…").strip().lower()
+
+
+def open_dialog(info: Optional[Dict]) -> bool:
+    """An Open-type common file dialog: its file name box is the 1148 box and it is the Vista-style Open dialog (a
+    DirectUI view) or an old-style one whose OK button says Open (:data:`OPEN_BUTTON_TEXTS`)."""
+    if not file_dialog(info) or info.get("filename_id") != OPEN_NAME_ID:  # type: ignore[union-attr]
+        return False
+    if "duiviewwndclassname" in _lower(info.get("children")):  # type: ignore[union-attr]
+        return True
+    return _button_word(info.get("ok_text")) in OPEN_BUTTON_TEXTS  # type: ignore[union-attr]
+
+
+def save_dialog(info: Optional[Dict]) -> bool:
+    """A common file dialog that is not an Open dialog: Save As (name box: the Edit 1001 in a ComboBox, or 1152),
+    an old-style dialog whose OK button does not say Open, or one whose name box was not found - unknown counts as
+    Save."""
+    return file_dialog(info) and not open_dialog(info)
+
+
+def rename_box(info: Optional[Dict]) -> bool:
+    """The focus is in the rename box of a file list (an Edit inside SHELLDLL_DefView) of File Explorer or of a file
+    dialog."""
+    focus = _lower((info or {}).get("focus"))
+    return (bool(focus) and focus[0] == "edit" and "shelldll_defview" in focus
+            and (file_dialog(info) or explorer_window(info)))
+
+
+def _in_search_box(info: Optional[Dict]) -> bool:
+    return any(c in SEARCH_BOX_CLASSES for c in _lower((info or {}).get("focus")))
+
+
 def file_name_window(info: Optional[Dict]) -> Optional[str]:
-    """Where typed text can become a file name (a label): a common file dialog, File Explorer (rename, type-ahead
-    selection followed by Enter)."""
+    """Where typed text can become a file name (a label): a Save dialog, the rename box of a file list (File Explorer
+    or any file dialog), and File Explorer anywhere else but its search box (type-ahead selection followed by
+    Enter). Not an Open dialog outside its rename box (it only hands a path to its program) and not a search box."""
+    if _in_search_box(info):
+        return None
     if file_dialog(info):
-        return "a file dialog"
+        return "a file dialog" if save_dialog(info) or rename_box(info) else None
     if explorer_window(info):
         return "File Explorer"
     return None
 
 
+def _name_fields(info: Optional[Dict]) -> List[Any]:
+    """The boxes whose text would become a file name: the file name box of a Save dialog (whatever has the focus)
+    and a focused rename box."""
+    out: List[Any] = []
+    if not info:
+        return out
+    if save_dialog(info) and "filename" in info:
+        out.append(info.get("filename"))
+    if rename_box(info) and "focus_text" in info:
+        out.append(info.get("focus_text"))
+    return out
+
+
 def _script_field(info: Optional[Dict]) -> Optional[str]:
-    """The text of the file name box (or focused edit box) of a file dialog / File Explorer if it shows a script
-    name, else None."""
-    if not file_name_window(info):
-        return None
-    for key in ("filename", "focus_text"):
-        v = info.get(key)  # type: ignore[union-attr]
+    """The text of the file name box of a Save dialog / of a focused rename box if it shows a script name, else
+    None."""
+    for v in _name_fields(info):
         if isinstance(v, str) and script_name(v):
             return v
     return None
+
+
+def _field_where(info: Dict) -> str:
+    return "File Explorer" if explorer_window(info) else "a file dialog"
 
 
 def _field_message(info: Dict, field: str, what: str) -> str:
     return ("refused on the user's real desktop: %s while the file name box of %s shows %r - a name ending in %s (a "
             "script, program or shortcut). Saving or renaming it would make a file that runs commands when it is "
             "opened, which gets around the rule that shells are off-limits. Change the name first (ctrl+a, then type "
-            "a name without that extension) or press esc." % (what, file_name_window(info), field[:80],
+            "a name without that extension) or press esc." % (what, _field_where(info), field[:80],
                                                               script_name(field)) + HOST_SHELL_HINT)
 
 
@@ -674,12 +739,11 @@ def check_host_file_name_text(info: Optional[Dict], text: str, before: str = "")
     """type_text into a file dialog / File Explorer: no new name ending in a script extension (``before``: what was
     typed on the host lately, so "x.ba" + "t" counts), and no Enter / tab while the file name box shows one."""
     where = file_name_window(info)
-    if not where:
-        return
-    prev = _recent(before)
-    hits = _new_script_names(prev, prev + text)
-    if hits:
-        raise SafetyError(_script_name_message(where, hits[0]))
+    if where:
+        prev = _recent(before)
+        hits = _new_script_names(prev, prev + text)
+        if hits:
+            raise SafetyError(_script_name_message(where, hits[0]))
     field = _script_field(info)
     if field and any(ch in text for ch in "\r\n\t"):
         raise SafetyError(_field_message(info, field, "typing Enter / tab"))  # type: ignore[arg-type]
@@ -701,12 +765,11 @@ def check_host_file_name_keys(combos: Sequence[Sequence[str]], info: Optional[Di
     """press_keys into a file dialog / File Explorer: the same as :func:`check_host_file_name_text` for what the keys
     spell; while the file name box shows a script name only keys that edit it (or esc)."""
     where = file_name_window(info)
-    if not where:
-        return
-    prev = _recent(before)
-    hits = _new_script_names(prev, spell_keys(combos, prefix=prev))
-    if hits:
-        raise SafetyError(_script_name_message(where, hits[0]))
+    if where:
+        prev = _recent(before)
+        hits = _new_script_names(prev, spell_keys(combos, prefix=prev))
+        if hits:
+            raise SafetyError(_script_name_message(where, hits[0]))
     field = _script_field(info)
     if field and not all(_edits_name(_family(c)) for c in combos):
         raise SafetyError(_field_message(info, field,  # type: ignore[arg-type]

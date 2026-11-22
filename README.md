@@ -202,13 +202,16 @@ Environment variables, read when the MCP server starts. Out-of-range numbers are
     folder tree or the Windows 10 search box - on Windows 11 the address bar and the search box cannot be told
     apart, so both are refused; the address bar of Open / Save As dialogs is refused in every program, and so are
     `alt+d`, `ctrl+l` and `f4` there; `f6` (focus cycling) only as the last key of a call.
-  - **Write it, then launch it**: no file name with an executable extension may be typed into a file dialog or
-    File Explorer (Save As `x.bat`, renaming, type-ahead + Enter) - `.bat .cmd .ps1 .psm1 .vbs .vbe .js .jse .wsf
+  - **Write it, then launch it**: no file name with an executable extension may be typed into a Save dialog, a
+    rename box or File Explorer's file list (Save As `x.bat`, renaming, type-ahead + Enter); Open dialogs (they
+    only hand a path to the program: an editor opening `tool.py`, an upload of `setup.exe`) and search boxes
+    (`*.exe`) are not restricted - `.bat .cmd .ps1 .psm1 .vbs .vbe .js .jse .wsf
     .wsh .hta .lnk .reg .scr .msc .com .exe .pif .cpl .msi .appref-ms .py .pyw .pyz .pyzw .url .website .psc1 .msp
     .application .settingcontent-ms .jar`, everything in the machine's `PATHEXT` (read from the registry), and any
     extension whose file association runs an interpreter or launcher (Python, PowerShell, cmd, wscript, mshta,
-    rundll32, msiexec, Java, Node ...). A file name box that shows one (read wherever the focus is - in Save As
-    it is the `Edit` 1001 inside a `ComboBox`, not the 1148 box of Open dialogs) - also when it got there mid-call by
+    rundll32, msiexec, Java, Node ...). A Save dialog's file name box that shows one (read wherever the focus
+    is - in Save As it is the `Edit` 1001 inside a `ComboBox`) or a rename box that shows one - also when it got
+    there mid-call by
     `ctrl+v` or autocomplete (checked again before every key / text chunk) - takes only keys that edit it (or
     esc); while Explorer's rename box shows one, clicks anywhere, scrolling, `focus_window` and `alt+tab` / `win+d`
     are refused too (losing the focus would commit the rename).
