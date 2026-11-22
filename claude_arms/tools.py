@@ -349,7 +349,9 @@ class Session:
         self.host_consent = None
         self.consent_lapsed = reason
         self.views.pop("host", None)
-        self.host_tail = HostTypingTail()
+        # What was typed is still on the screen after a new "Allow": keep it for the denylist (with a mark - the
+        # caret may have moved meanwhile).
+        self.host_tail.mark()
 
     def host(self) -> Backend:
         """The host backend; refuses unless enabled at startup and confirmed by the human, and while the
@@ -785,7 +787,11 @@ class Session:
         if not title and not process:
             raise ToolError("give title and/or process")
 
+        host = self.target == "host"
+
         def do(be: Backend, abort) -> str:
+            if host:
+                self.host_tail.mark()  # another window, another caret: later text may land anywhere (denylist)
             w = be.focus_window(title, process)
             return "Focused %r (%s); verified foreground: %s." % (clean(w.get("title") or "", 200),
                                                                   clean(w.get("process") or "", 100),

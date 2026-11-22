@@ -468,22 +468,20 @@ class HostDenylistTest(unittest.TestCase):
                       [("type", "please log in"), ("click", None), ("type", "often")]):
             self.assertIsNone(self.run_steps(steps), steps)
 
-    def test_many_pieces_fall_back_to_names_put_together(self):
-        pieces = ["sh", "a", "b", "c", "ut", "d", "down /s"]
+    def test_many_pieces_still_catch_a_piece_typed_into_the_rest(self):
+        pieces = ["x", "a", "b", "c", "d", "down /s", "shut"]
         self.assertGreater(len(pieces), S.MAX_ORDER_SEGMENTS)
         with self.assertRaises(S.SafetyError):
             S.check_host_text("\x00".join(pieces))
-        self.assertTrue(S._assembles("shutdown", ["x", "sh", "ut", "down", "y"]))
-        self.assertTrue(S._assembles("stop-computer", ["mystop-", "comp", "uters"]))
-        self.assertFalse(S._assembles("shutdown", ["shutdown"]))  # one piece: the normal checks decide
-        self.assertFalse(S._assembles("shutdown", ["shu", "down"]))
+        # the >6-piece "any name from whole pieces" rule is gone (it refused forms: "Results" + "Contoso" -> tscon)
+        S.check_host_text("\x00".join(["John", "Smith", "Sales", "Results", "Seattle", "USA", "Contoso Ltd"]))
         # ordinary text after many clicks still passes, and stays quick
         prose = "\x00".join("the quick brown fox jumps over the lazy dog and runs away".split())
         t0 = time.monotonic()
         S.check_host_text(prose)
         S.check_host_text(("ab\x00" * 90)[-256:])
         S.check_host_text(("abc\x00\x01\x01" * 40)[-256:])
-        self.assertLess(time.monotonic() - t0, 3.0)
+        self.assertLess(time.monotonic() - t0, 1.0)
 
     def test_backspace_past_the_remembered_text(self):
         steps = [("type", "shut"), ("type", "x" * 300)]
@@ -525,6 +523,200 @@ class HostDenylistTest(unittest.TestCase):
         t = S.HostTypingTail()
         t.add_text("ab")
         self.assertEqual(t.check_keys(K.parse_keys("backspace backspace backspace c")), "c")
+
+
+PROSE = [
+    "Hi Anna, thanks for the update on the Contoso Ltd contract.",
+    "Please open Windows Security and check that real-time protection is on.",
+    "Open Windows Security and check.",
+    "I will log off at 5 pm today; see you tomorrow.",
+    "We had to shut down the meeting early because of the fire drill.",
+    "Shut down the meeting at noon, then send the minutes.",
+    "The server shutdown went fine and the restart took two minutes.",
+    "Remember to lock your workstation when you leave your desk.",
+    "Our address: 1 Microsoft Way, Redmond, WA 98052, USA.",
+    "Shipping to: 221B Baker Street, London NW1 6XE, United Kingdom",
+    "Product: Windows 11 Pro, Surface Laptop 5, Office 365 E3",
+    "Subject: Re: Results of the Q3 survey (Seattle office)",
+    "Can you suspend my subscription for two months?",
+    "Restart the computer after the update, then sign in again.",
+    "The computer will stop responding if the disk is full.",
+    "Logging off now - talk soon!",
+    "Please reboot the router tomorrow morning.",
+    "The halting problem is undecidable.",
+    "Blog post: How we cut our power bill by 30%",
+    "Order #48213: 2 x USB-C cable, 1 x docking station",
+    "Kind regards,\nMaria Gonzalez\nSales Manager, Fabrikam Inc.",
+    "Meeting notes: shut down legacy reports; migrate to Power BI by June.",
+    "The new settings were updated in the repo yesterday.",
+    "Windows Security is up to date.",
+    "Stop by the computer lab after lunch.",
+    "Phone: +1 (425) 555-0100, ext. 23",
+    "Email: maria.gonzalez@fabrikam.com",
+    "Date of birth: 12/05/1988",
+    "Total: $1,249.99 (incl. VAT)",
+    "Reminder: the office closes at 6 pm on Friday.",
+    "Thanks! / Danke! / Merci!",
+    "Please sign out of all devices and sign in again.",
+    "We will power off the lab equipment over the weekend.",
+    "The screensaver starts after 5 minutes.",
+    "Log in with your company account, then open Settings > Accounts.",
+    "Project codename: Shutterbug",
+    "Downtown office, 3rd floor, room 301",
+    "Customer: Contoso Ltd; contact: Results Team",
+    "Agenda: 1) budget 2) hiring 3) the shutdown of the old data center",
+    "Please confirm the delivery window - Tuesday or Wednesday?",
+    "PS: the printer on the 2nd floor is down again.",
+    "WMI is a management API; Windows Security Center uses it.",
+]
+FORMS = [
+    ["John", "Smith", "Sales", "Results", "Seattle", "USA", "Contoso Ltd"],
+    ["Anna", "Lee", "anna.lee@contoso.com", "+1 425 555 0100", "1 Microsoft Way", "Redmond", "WA", "98052"],
+    ["a", "b", "c", "d", "e", "Windows", "Security"],
+    ["Windows", "Security", "Defender", "Firewall", "On", "Daily", "Admin"],
+    ["Ann", "Lee", "x", "y", "z", "My blog", "office 12"],
+    ["Order", "48213", "Docking station", "2", "USB-C cable", "Express", "Downtown office"],
+    ["Maria", "Gonzalez", "Fabrikam Inc.", "Sales Manager", "Madrid", "Spain", "maria@fabrikam.com", "Call after 5"],
+    ["doors closed", "downtown", "Seattle", "WA", "98101", "USA", "Contoso Ltd"],
+    ["Results", "Contoso Ltd", "Q3", "Final", "Approved", "2026-11-22", "Yes"],
+]
+
+
+class DenylistCorpusAndBypassTest(unittest.TestCase):
+    """Review #6: no refusals for ordinary prose and forms, bounded time, and the reported bypasses."""
+
+    outcome = staticmethod(HostDenylistTest.run_steps)
+
+    def allowed(self, steps):
+        self.assertIsNone(self.outcome(steps), steps)
+
+    def refused(self, steps):
+        self.assertIsNotNone(self.outcome(steps), steps)
+
+    def test_ordinary_prose_is_never_refused(self):
+        self.assertGreaterEqual(len(PROSE), 40)
+        for line in PROSE:
+            self.allowed([("type", line)])
+            self.allowed([("keys", "ctrl+a delete"), ("type", line)])
+            self.allowed([("type", "x"), ("click", None), ("keys", "backspace"), ("type", line)])
+            self.allowed([("type", "Draft: "), ("keys", "home"), ("type", line)])
+        # all of it typed in one session, with clicks, caret moves and completions between
+        steps = []
+        for line in PROSE:
+            steps += [("type", line), ("click", None), ("keys", "end left left"), ("type", " "), ("keys", "tab")]
+        self.allowed(steps)
+        # (a deletion at an unknown place right after "log off" / "shut down /..." is refused: it may have taken out
+        # the space - typing "logoff" is refused too)
+        self.refused([("type", "I will log off at 5 pm."), ("click", None), ("keys", "delete")])
+
+    def test_forms_of_seven_and_more_fields_are_never_refused(self):
+        for fields in FORMS:
+            self.assertGreaterEqual(len(fields), 7)
+            self.allowed([("type", "\t".join(fields) + "\n")])
+            steps = []
+            for f in fields:
+                steps += [("click", None), ("type", f)]
+            self.allowed(steps)
+            steps = []
+            for f in fields:
+                steps += [("type", f), ("keys", "tab")]
+            self.allowed(steps)
+
+    def test_a_refusal_does_not_stick_to_unrelated_typing(self):
+        t = S.HostTypingTail()
+        t.add_text("down /s")
+        t.mark()
+        with self.assertRaises(S.SafetyError):
+            t.check_text("shut")
+        for line in PROSE[:10]:  # the next lines, unrelated, go through
+            t.check_text(line)
+            t.add_text(line)
+        t = S.HostTypingTail()
+        t.add_text("x" * 300)
+        t.add(t.check_keys(K.parse_keys(" ".join(["backspace"] * 30))))
+        for _ in range(9):
+            t.add(t.check_keys(K.parse_keys(" ".join(["backspace"] * 30))))
+        with self.assertRaises(S.SafetyError):
+            t.check_text("Computer -Force")  # the forgotten text may have been "Stop-"
+        t.check_text("Hello, here are the notes from today.")
+
+    def test_long_text_after_many_marks_is_quick(self):
+        cases = []
+        t = S.HostTypingTail()
+        t.text = "\x00".join("word%d " % i for i in range(30))[-256:]
+        cases.append((t, "y" * K.MAX_TEXT))
+        t = S.HostTypingTail()
+        t.text = ("abc\x00\x01\x01" * 50)[-256:]
+        cases.append((t, ("the quick brown fox jumps over the lazy dog " * 500)[:K.MAX_TEXT]))
+        t = S.HostTypingTail()
+        t.text = ("ab\x00" * 90)[-256:]
+        cases.append((t, ("word\t" * 4000)[:K.MAX_TEXT]))
+        for t, text in cases:
+            t0 = time.perf_counter()
+            t.check_text(text)
+            self.assertLess(time.perf_counter() - t0, 0.3)
+        t = S.HostTypingTail()
+        t0 = time.perf_counter()
+        for i in range(30):  # many edits with deletions
+            t.check_text("quick brown %d" % i)
+            t.add_text("quick brown %d" % i)
+            t.add(t.check_keys(K.parse_keys("left delete delete")))
+        self.assertLess(time.perf_counter() - t0, 1.5)
+
+    def test_tab_and_ctrl_space_completion(self):
+        for text in ("Stop-Comp\t -Force\n", "shutd\t /s /t 0\n", "Restart-Comp\t\n", "logof\t\n", "tsdis\t\n",
+                     "C:\\Windows\\System32\\shu\t /s", "& (shutdo\t) -s"):
+            self.refused([("type", text)])
+        for keys in ("shift+s t o p minus shift+c o m p tab enter", "s h u t d tab space slash s",
+                     "r e s t a r t minus c ctrl+space enter", "l o g o shift+tab"):
+            self.refused([("keys", keys)])
+        self.refused([("type", "Stop-Comp"), ("keys", "tab")])
+        self.assertEqual(S.spell_keys(K.parse_keys("a tab shift+tab ctrl+space"), mark_edits=True), "a\x03\x03\x03")
+        self.assertEqual(S.spell_keys(K.parse_keys("a tab")), "a\t")  # the secret check still sees a tab
+        # completion is an edit mark: "/s", tab, "shutdown" may show "shutdown /s"
+        self.refused([("type", " /s\t"), ("keys", "home"), ("type", "shutdown")])
+        # short words and words that start no power command are fine before a tab
+        for text in ("sh\tls\n", "Name\tJohn\tSmith\n", "git st\t", "Get-Ch\t", "cd Docu\t"):
+            self.allowed([("type", text)])
+        # the known price: a field ending in such a word before a tab ("doors shut", "Stop", "Log") is refused
+        self.refused([("type", "doors shut\tdowntown")])
+        self.allowed([("type", "doors shut"), ("click", None), ("type", "downtown")])
+
+    def test_reported_insertion_bypasses(self):
+        cmd = "(gwmi Win32_OperatingSytem -EnableAllPrivileges).Shutdown()"
+        self.refused([("type", cmd), ("keys", "home " + "right " * (cmd.index("Sytem") + 2)), ("type", "s")])
+        self.refused([("type", "wmc os call shutdown"), ("keys", "home right right"), ("type", "i")])
+        self.refused([("type", "scrsave.scr x"), ("keys", "home right right right"), ("type", "n")])
+        cmd2 = "(New-Object -Com Shell.Applicaion).Suspend()"
+        self.refused([("type", cmd2), ("keys", "home " + "right " * (cmd2.index("Applica") + 7)), ("type", "t")])
+        self.refused([("type", "systemctl suspnd"), ("keys", "left left"), ("type", "e")])
+        cmd3 = "Invoke-CimMthod -ClassName Win32_OperatingSytem -MethodName Shutdown"
+        self.refused([("type", cmd3), ("keys", "home " + "right " * cmd3.index("thod")), ("type", "e"),
+                      ("keys", "end " + "left " * (len(cmd3) - cmd3.index("tem -Method"))), ("type", "s")])
+        # more than six pieces, two-word command assembled out of order
+        steps = [("type", "-MethodName Shutdown")] + [("keys", "ctrl"), ("type", " ")] * 6
+        self.refused(steps + [("keys", "home"), ("type", "Invoke-CimMethod -ClassName Win32_OperatingSystem ")])
+        self.refused([("type", "Shutdown()"), ("click", None), ("type", "x"), ("click", None),
+                      ("type", "(gwmi Win32_OperatingSystem)."), ])
+        # a piece put into the text before it: names must start at a word boundary, so these stay allowed
+        self.allowed([("type", "Results"), ("click", None), ("type", "Contoso")])
+        self.allowed([("type", "My blog"), ("click", None), ("type", "office 12")])
+        self.allowed([("type", "Server shutdown at 5"), ("click", None), ("type", "cmd /c ver")])
+
+    def test_deletions_only_reach_text_typed_before_them(self):
+        self.allowed([("keys", "ctrl+a delete"), ("type", "Open Windows Security and check.")])
+        self.allowed([("keys", "delete"), ("type", "Always lock workstation when away.")])
+        self.refused([("type", "Stop-Computerx"), ("keys", "end backspace")])  # "x" deleted after a mark
+        self.refused([("type", "shutXdown /s"), ("keys", "home right right right right delete end"),
+                      ("type", " now")])  # the deletion, then the caret moved on
+
+    def test_power_names_need_a_word_boundary_and_windows_security_needs_a_call(self):
+        for text in ("$s.WindowsSecurity()", "$s.('Windows'+'Security')()", "$s | % ShutdownWindows",
+                     "ShutdownWindows ()", "$s | ForEach-Object WindowsSecurity"):
+            with self.assertRaises(S.SafetyError, msg=text):
+                S.check_host_text(text)
+        for text in ("WindowsSecurity", "windows\x00security", "blog\x00office", "Results\x00Contoso"):
+            S.check_host_text(text)
 
 
 class PressKeysSecretsTest(unittest.TestCase):

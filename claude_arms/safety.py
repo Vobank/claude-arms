@@ -208,8 +208,12 @@ DEL_MARK = "\x01"
 # that was dropped from memory is being deleted, so whatever follows may complete a command typed long ago.
 # Sticky: backspace never removes it.
 CUT_MARK = "\x02"
-_MARKS = EDIT_MARK + DEL_MARK + CUT_MARK
-_MARK_RUN = re.compile("[\x00-\x02]+")
+# Completion (tab, shift+tab, ctrl+space): the program may have put any text here, so it is an edit mark too; the
+# word right before it must not be the start of a power command name ("Stop-Comp" + tab, "shutd" + tab).
+COMPLETE_MARK = "\x03"
+_MARKS = EDIT_MARK + DEL_MARK + CUT_MARK + COMPLETE_MARK
+_MARK_RUN = re.compile("[\x00-\x03]+")
+_COMPLETE_COMBOS = (frozenset({"tab"}), frozenset({"shift", "tab"}), frozenset({"ctrl", "space"}))
 
 
 def spell_keys(combos: Sequence[Sequence[str]], prefix: str = "", mark_edits: bool = False,
@@ -220,12 +224,16 @@ def spell_keys(combos: Sequence[Sequence[str]], prefix: str = "", mark_edits: bo
     type nothing. A heuristic: other layouts (AltGr), IMEs and dead keys are not modelled. With
     ``mark_edits`` every key that types nothing adds :data:`EDIT_MARK`; backspace right after a mark and the
     delete key add :data:`DEL_MARK` (an unknown character was deleted), and backspace past the start of
-    ``prefix`` adds :data:`CUT_MARK` when ``cut`` says the prefix is only the end of a longer text.
+    ``prefix`` adds :data:`CUT_MARK` when ``cut`` says the prefix is only the end of a longer text; tab, shift+tab
+    and ctrl+space (completion) add :data:`COMPLETE_MARK`.
     """
     out = list(prefix)
     mark = [EDIT_MARK] if mark_edits else []
     for combo in combos:
         names = list(combo)
+        if mark_edits and _family(names) in _COMPLETE_COMBOS:
+            out.append(COMPLETE_MARK)
+            continue
         if any(n in _OTHER_MODS for n in names):
             out += mark
             continue
@@ -469,8 +477,10 @@ _POWER_COMMANDS = [
     # tscon 2 /dest:console moves this session away (the desktop is disconnected)
     re.compile(r"(?i)\btscon(?:\.exe)?\b"),
     # Shell.Application COM object: .ShutdownWindows() (the Shut Down dialog), .WindowsSecurity() (the
-    # ctrl+alt+delete screen), .Suspend()
-    re.compile(r"(?i)\b(?:shutdownwindows|windowssecurity)\b"),
+    # ctrl+alt+delete screen), .Suspend() - called as a method ($s.ShutdownWindows(), $s.('Windows'+'Security')(),
+    # $s | % WindowsSecurity); "Windows" and "Security" typed into two fields of a form are not one
+    re.compile(r"(?i)(?:[.%(]\s*|\bforeach-object\s+(?:-m\w*\s+)?)(?:shutdownwindows|windowssecurity)\b"
+               r"|\b(?:shutdownwindows|windowssecurity)\s*\("),
     re.compile(r"(?is)\bshell\.application\b.*\bsuspend\b"),
     # a screen saver started directly (it locks the session when "On resume, display logon screen" is set)
     re.compile(r"(?i)\bscrnsave\.scr\b"),
@@ -503,10 +513,7 @@ _POWER_NAMES = ("shutdown", "shutdown.exe", "stop-computer", "restart-computer",
                 "tsdiscon", "tsdiscon.exe", "rwinsta", "rwinsta.exe", "psshutdown", "psshutdown.exe",
                 "psshutdown64", "psshutdown64.exe", "slidetoshutdown", "slidetoshutdown.exe", "tscon", "tscon.exe")
 
-# Used where the text may have been edited in an unmodelled way (EDIT_MARK): the parts of a command in any order.
-_ANY_ORDER_NEEDS_SWITCH = re.compile(r"(?i)shutdown")
 _SWITCH = re.compile(r"(?i)(?:^|[\s(),;&|])[/-][a-z?](?![a-z])")
-_ANY_ORDER_PAIRS = ((re.compile(r"(?i)\b(?:stop|restart)-"), re.compile(r"(?i)computer")),)
 
 
 def normalize_command(text: str) -> str:
@@ -541,89 +548,167 @@ def _matches(norm: str) -> bool:
 
 
 # --- text edited in ways that are not modelled (marks) ---
-# Up to this many mark-separated pieces are joined in every order (6! = 720 orders) and each order gets the full
-# check; with more pieces, a power command name that can be put together from whole pieces counts on its own.
+#
+# What is typed after a mark goes wherever the caret is: into the text typed before the mark, at a place that is
+# not known. So the reasoning about edits looks only at that: each piece typed after a mark is tried inserted into
+# (or overwriting, or replacing deleted characters of) the text typed before it; characters deleted at an unknown
+# place (DEL_MARK) are taken out of the text typed before the deletion; up to MAX_ORDER_SEGMENTS pieces are also
+# joined in every order. Only the last _EDIT_ZONE characters before the last mark take part, and of a long piece
+# only its first and last _SPLICE_CONTEXT characters can join a name with its neighbours - so the work is bounded
+# whatever the length of the text. A splice counts only if it puts a power command together (a name, starting at a
+# word boundary, that reaches across the place of the edit) - then the edited text gets the full check.
+
+# Up to this many mark-separated pieces are joined in every order (6! = 720 orders), each order fully checked.
 MAX_ORDER_SEGMENTS = 6
-# Pieces (most recent first) tried as inserted into / overwriting / replacing the rest at every position.
+# Pieces (most recent first) tried as inserted into / overwriting the text typed before them.
 MAX_SPLICE_SEGMENTS = 24
-# Names that, put together by an edit, count on their own; (?P<sw>shutdown) - a bare "shutdown" - also needs a
-# switch somewhere in the text, like the any-order rule.
-_SPLICE_NAMES = re.compile(
-    r"(?i)\b(?:stop|restart)-computer\b|\blogoff\b|\btsdiscon\b|\btscon\b|\brwinsta\b|\blockworkstation\b"
-    r"|\bsetsuspendstate\b|exitwindowsex\b|\binitiate(?:system)?shutdown|\bslidetoshutdown\b|\bpsshutdown"
-    r"|\bwin32shutdown|\bshutdownwindows\b|\bwindowssecurity\b|3080f90d-d7ad|(?P<sw>shutdown)")
-_SPLICE_CONTEXT = 32  # characters of context on each side (> the longest name above + 1)
-# Name stems whose pieces may be put together from whole mark-separated pieces (past MAX_ORDER_SEGMENTS) or
-# completed by forgotten text before a CUT_MARK.
-_FRAGMENT_NAMES = ("shutdown", "psshutdown", "slidetoshutdown", "stop-computer", "restart-computer", "logoff",
+_SPLICE_CONTEXT = 48  # characters of context on each side (> the longest name, 36)
+_EDIT_ZONE = 320      # characters before the last mark that edits are reasoned about (the memory keeps 256)
+# What a power command starts with or hinges on (lower-case, normalised text). A match that reaches across an edit
+# triggers the full check of the edited text. (?P<sw>...): a bare "shutdown" put together by an edit also counts
+# when a switch (/s, -r ...) is anywhere in the recent text.
+_TRIGGER = re.compile(  # factored by first letter: it runs on thousands of short windows
+    r"shutdown(?:\.exe)?[)\]}\s]*[/-]|exitwindowsex|\.scr\s*[/-]s|3080f90d-d7ad-11d9-bd98-00080e3ae7c2"
+    r"|(?<!\w)(?:s(?:top-computer|ystemctl|lidetoshutdown|etsuspendstate|etsystempowerstate|hutdownsystem"
+    r"|hutdownwindows|hell\.application|uspend|crnsave\.scr|(?P<sw>hutdown))"
+    r"|r(?:estart-computer|eboot|winsta|eset\s+session)|l(?:ogoff|ogout|ockworkstation)|p(?:oweroff|sshutdown)"
+    r"|halt\b|ts(?:discon|con)|w(?:in32shutdown|indowssecurity|in32_operatingsystem|mic)"
+    r"|i(?:nitiate(?:system)?shutdown|nitiatepoweraction|nvoke-(?:cim|wmi)method)"
+    r"|(?:nt|zw)(?:shutdownsystem|setsystempowerstate|initiatepoweraction))")
+# The words above as plain strings: a piece can join one of them with its neighbours only if it starts with the rest
+# of one (or ends with the start of one), or starts / ends with a non-word character (a space, a switch, a dot).
+_KEYWORDS = ("shutdown", "shutdown.exe", "psshutdown", "stop-computer", "restart-computer", "logoff", "logout", "poweroff",
+             "reboot", "halt", "systemctl", "lockworkstation", "tsdiscon", "rwinsta", "reset session",
+             "slidetoshutdown", "setsuspendstate", "win32shutdown", "exitwindowsex", "initiatesystemshutdown",
+             "initiateshutdown", "ntshutdownsystem", "zwshutdownsystem", "ntsetsystempowerstate",
+             "zwsetsystempowerstate", "ntinitiatepoweraction", "zwinitiatepoweraction", "tscon", "shutdownwindows",
+             "windowssecurity", "shell.application", "suspend", "scrnsave.scr", "win32_operatingsystem",
+             "invoke-cimmethod", "invoke-wmimethod", "wmic", "3080f90d-d7ad-11d9-bd98-00080e3ae7c2")
+_HEADS: Dict[str, List[str]] = {}   # first character -> ends of keywords (what may follow an edit inside one)
+_TAILS: Dict[str, List[str]] = {}   # last character -> starts of keywords (what may come before an edit inside one)
+for _w in _KEYWORDS:
+    for _k in range(1, len(_w)):
+        _HEADS.setdefault(_w[_k], []).append(_w[_k:])
+        _TAILS.setdefault(_w[_k - 1], []).append(_w[:_k])
+# Commands made of two words: after an edit the words count in any order (they are not ordinary prose).
+_PAIRS = (
+    (re.compile(r"(?i)\bwin32_operatingsystem\b"), re.compile(r"(?i)\b(?:shutdown|reboot|win32shutdown)")),
+    (re.compile(r"(?i)\binvoke-(?:cim|wmi)method\b"), re.compile(r"(?i)\b(?:shutdown|reboot|win32shutdown)")),
+    (re.compile(r"(?i)\bwmic(?:\.exe)?\b"), re.compile(r"(?i)\b(?:shutdown|reboot)")),
+    (re.compile(r"(?i)\bshell\.application\b"), re.compile(r"(?i)\b(?:suspend|shutdownwindows|windowssecurity)")),
+    (re.compile(r"(?i)\bsystemctl\b"), re.compile(r"(?i)\b(?:poweroff|reboot|halt|suspend|hibernate)")),
+)
+# Command names whose start, followed by completion (tab, ctrl+space), is refused: "Stop-Comp" + tab.
+_COMPLETION_NAMES = ("shutdown", "shutdown.exe", "psshutdown", "slidetoshutdown", "stop-computer",
+                     "restart-computer", "logoff", "tsdiscon", "tscon", "rwinsta")
+_WORD_END = re.compile(r"[\w.\-]+$")
+# Name stems completed by forgotten text before a CUT_MARK.
+_FRAGMENT_NAMES =("shutdown", "psshutdown", "slidetoshutdown", "stop-computer", "restart-computer", "logoff",
                    "tsdiscon", "tscon", "rwinsta", "lockworkstation", "setsuspendstate", "exitwindowsex",
                    "initiateshutdown", "initiatesystemshutdown", "win32shutdown", "shutdownwindows",
                    "windowssecurity", "win32_operatingsystem", "invoke-cimmethod", "invoke-wmimethod",
                    "reset session", "3080f90d-d7ad-11d9-bd98-00080e3ae7c2")
 
 
-def _segments(text: str) -> List[str]:
-    return [s for s in _MARK_RUN.split(text) if s]
+def _pair(norm: str) -> bool:
+    return any(a.search(norm) and b.search(norm) for a, b in _PAIRS)
 
 
-def _assembles(name: str, pieces: Sequence[str]) -> bool:
-    """``name`` can be put together from two or more pieces placed side by side: the end of one piece, then
-    whole pieces, then the start of another (the order of the pieces is free)."""
-    n = len(name)
-    todo = set()
-    for s in pieces:
-        for k in range(1, min(len(s), n - 1) + 1):
-            if s.endswith(name[:k]):
-                todo.add(k)
-    seen = set()
-    while todo:
-        p = todo.pop()
-        seen.add(p)
-        rest = name[p:]
-        for s in pieces:
-            if s.startswith(rest):
+def _completion_prefix(text: str) -> bool:
+    """A completion key (COMPLETE_MARK) right after a word that is the start (3+ characters) of a power command
+    name: "Stop-Comp" + tab, "shutd" + tab - completion would finish the name."""
+    start = 0
+    for i, ch in enumerate(text):
+        if ch == COMPLETE_MARK:
+            before = normalize_command(text[max(start, i - 64):i]).lower()
+            w = _WORD_END.search(before)
+            if w and len(w.group()) >= 3 and any(n.startswith(w.group()) for n in _COMPLETION_NAMES):
                 return True
-            if len(s) < len(rest) and rest.startswith(s) and p + len(s) not in seen:
-                todo.add(p + len(s))
+        if ch in _MARKS:
+            start = i + 1
     return False
 
 
-def _spliced_name(window: str, lo: int, hi: int, switch: bool) -> bool:
-    """A power command name in ``window`` that overlaps ``window[lo:hi]`` (the edited place)."""
-    for m in _SPLICE_NAMES.finditer(window):
-        if m.start() < hi and m.end() > lo and (switch or m.group("sw") is None):
+def _short(piece: str) -> str:
+    """A long piece for the windows: only its ends can join a name with what is around it."""
+    c = _SPLICE_CONTEXT
+    return piece if len(piece) <= 2 * c + 1 else piece[:c] + "\x7f" + piece[-c:]
+
+
+def _splice_hits(earlier: str, seg: str, i: int, cut: int, switch: bool) -> bool:
+    """``seg`` put at ``earlier[i]`` replacing ``cut`` characters: does that put a power command together?"""
+    c = _SPLICE_CONTEXT
+    lo, hi = max(0, i - c), i + cut + c
+    left, right, mid = earlier[lo:i], earlier[i + cut:hi], _short(seg)
+    # "_" at a cut edge: no word boundary / line start there, so a name found at the edge is never a false one
+    lpad, rpad = ("_" if lo > 0 else ""), ("_" if hi < len(earlier) else "")
+    window = lpad + left + mid + right + rpad
+    a = len(lpad) + len(left)
+    b = a + len(mid)
+    checked = False
+    for m in _TRIGGER.finditer(window):
+        if m.end() < a or m.start() > b or (mid and m.start() >= a and m.end() <= b):
+            continue  # all on one side of the edit: already part of the plain text
+        if not checked:
+            full = earlier[:i] + seg + earlier[i + cut:]
+            if _matches(full) or _pair(full):
+                return True
+            checked = True
+        crosses = m.start() < a < m.end() or m.start() < b < m.end()
+        if m.group("sw") and switch and crosses:
             return True
     return False
 
 
-def _edited_forms(text: str, switch: bool) -> bool:
-    """What the screen may show after unmodelled edits: one piece inserted into, overwriting or replacing the
-    others at any place (insert / overwrite mode, a click, arrows), or deleted characters (DEL_MARK runs) taken
-    out anywhere; True if that puts a power command name together."""
-    c = _SPLICE_CONTEXT
-    parts = [p for p in re.split("([\x00-\x02]+)", text)]
-    segs: List[Tuple[str, int]] = []  # (normalised piece, number of DEL_MARKs right before it)
-    for i in range(0, len(parts), 2):
-        if parts[i]:
-            before = parts[i - 1] if i else ""
-            segs.append((normalize_command(parts[i]).lower(), before.count(DEL_MARK)))
-    for j in range(len(segs) - 1, max(-1, len(segs) - 1 - MAX_SPLICE_SEGMENTS), -1):
-        seg, dels = segs[j]
-        base = "".join(s for i, (s, _) in enumerate(segs) if i != j)
-        for cut in sorted({0, len(seg), dels}):
-            for i in range(len(base) + 1):
-                left = base[max(0, i - c):i]
-                window = left + seg + base[i + cut:i + cut + c]
-                if _spliced_name(window, len(left), len(left) + max(1, len(seg)), switch):
+def _word_char(ch: str) -> bool:
+    return ch.isalnum() or ch == "_"
+
+
+def _may_join(seg: str) -> bool:
+    """Whether ``seg`` put somewhere can join a power command name with the text around it (a cheap filter)."""
+    if not seg or not _word_char(seg[0]) or not _word_char(seg[-1]):
+        return True
+    return (any(seg.startswith(h) or h.startswith(seg) for h in _HEADS.get(seg[0], ()))
+            or any(seg.endswith(t) or t.endswith(seg) for t in _TAILS.get(seg[-1], ())))
+
+
+def _edited(text: str, switch: bool) -> bool:
+    """The edits the marks in ``text`` allow (see above); True if one of them puts a power command together."""
+    last = max(text.rfind(m) for m in _MARKS)
+    zone = text[max(0, last - _EDIT_ZONE):]
+    parts = re.split("([\x00-\x03]+)", zone)
+    pieces = [normalize_command(parts[k]).lower() for k in range(0, len(parts), 2)]
+    runs = [""] + [parts[k] for k in range(1, len(parts), 2)]  # the marks right before each piece
+    deleted = set()  # lengths of deletions already tried everywhere in a longer text before them
+    # ... a piece typed into / over the text before it, or where characters were deleted just before it
+    for j in range(len(pieces) - 1, max(0, len(pieces) - 1 - MAX_SPLICE_SEGMENTS), -1):
+        seg, dels = pieces[j], runs[j].count(DEL_MARK)
+        earlier = "".join(pieces[:j])
+        if not earlier:
+            continue
+        if seg and _may_join(seg):
+            for cut in sorted({0, dels, len(seg)}):
+                if cut <= len(earlier):
+                    for i in range(len(earlier) - cut + 1):
+                        if _splice_hits(earlier, seg, i, cut, switch):
+                            return True
+        if dels and dels <= len(earlier):
+            # the deletion on its own (the caret may have moved after it). A later deletion of the same length was
+            # already tried everywhere in a text that starts with this one; only the end of this one is new.
+            first = max(0, len(earlier) - dels - _SPLICE_CONTEXT) if dels in deleted else 0
+            deleted.add(dels)
+            for i in range(first, len(earlier) - dels + 1):
+                if _splice_hits(earlier, "", i, dels, switch):
                     return True
-    plain = normalize_command(_MARK_RUN.sub("", text)).lower()
-    runs = sorted({len(r) for r in re.findall(DEL_MARK + "+", text)})[:8]
-    for r in runs:
-        for i in range(len(plain)):
-            left = plain[max(0, i - c):i]
-            window = left + plain[i + r:i + r + c]
-            if _spliced_name(window, len(left), len(left), switch):
-                return True
+    # ... the mark-separated pieces joined in every order ("down /s", home, "shut" shows "shutdown /s")
+    segs = [_short(p) for p in pieces if p]
+    if 2 <= len(segs) <= MAX_ORDER_SEGMENTS:
+        seen = {tuple(segs)}
+        for order in itertools.permutations(segs):
+            if order not in seen:
+                seen.add(order)
+                if _matches("".join(order)):
+                    return True
     return False
 
 
@@ -631,35 +716,19 @@ def _power_command(text: str) -> bool:
     joined = normalize_command(_MARK_RUN.sub("", text))
     if _matches(joined):
         return True
+    if COMPLETE_MARK in text and _completion_prefix(text):
+        return True
     if not any(m in text for m in _MARKS):
         return False
-    # The caret may have moved (home, arrows, a click) or text may have been edited (ctrl+backspace, delete):
-    # what is on screen can be the pieces in another order, so a power keyword plus a switch anywhere counts.
+    # The caret may have moved (home, arrows, a click, focus), text may have been completed or deleted somewhere
     spaced = normalize_command(_MARK_RUN.sub(" ", text))
-    switch = bool(_SWITCH.search(spaced))
-    if _ANY_ORDER_NEEDS_SWITCH.search(joined) and switch:
+    if _pair(spaced):  # two-word commands in any order: "-MethodName Shutdown", home, "Invoke-CimMethod ..."
         return True
-    if any(a.search(spaced) and b.search(spaced) for a, b in _ANY_ORDER_PAIRS):
-        return True
-    # ... the mark-separated pieces joined in every order ("down /s", home, "shut" shows "shutdown /s")
-    segs = _segments(text)
-    if 2 <= len(segs) <= MAX_ORDER_SEGMENTS:
-        seen = {tuple(segs)}
-        for order in itertools.permutations(segs):
-            if order not in seen:
-                seen.add(order)
-                if _matches(normalize_command("".join(order))):
-                    return True
-    elif len(segs) > MAX_ORDER_SEGMENTS:
-        pieces = [normalize_command(s).lower() for s in segs]
-        if any(_assembles(name, pieces) for name in _FRAGMENT_NAMES):
-            return True
-    # ... one piece typed into the middle of, or over, the others; characters deleted somewhere
-    if _edited_forms(text, switch):
+    if _edited(text, bool(_SWITCH.search(spaced))):
         return True
     # ... backspace went past what is remembered: the forgotten text may end with the start of a command name
     if CUT_MARK in text:
-        after = _MARK_RUN.sub("", text[text.index(CUT_MARK) + 1:])
+        after = _MARK_RUN.sub("", text[text.index(CUT_MARK) + 1:])[:2 * _SPLICE_CONTEXT]
         for name in _FRAGMENT_NAMES:
             for k in range(1, len(name)):
                 if _matches(normalize_command(name[:k] + after)):
@@ -680,12 +749,14 @@ class HostTypingTail:
 
     A command split over several ``type_text`` / ``press_keys`` calls ("shut", then "down /l") is
     checked as a whole. Keys that may move the caret or edit text in a way that is not modelled (home, arrows,
-    insert, ctrl/alt shortcuts) and clicks (:meth:`mark`) leave an :data:`EDIT_MARK`, deletions at an unknown
-    place a :data:`DEL_MARK`; while one is in the tail, the parts of a command count in any order, typed into
-    or over each other (``/s``, home, ``shutdown``). Once older text has been dropped (:attr:`cut`), backspace
-    past the start leaves a sticky :data:`CUT_MARK`: what follows is then checked as the end of a command whose
-    start was forgotten. Still a heuristic: focus changes are not tracked, so the tail may join text from
-    different fields (which only makes the check stricter).
+    insert, ctrl/alt shortcuts), clicks, drags and focus changes (:meth:`mark`) leave an :data:`EDIT_MARK`,
+    completion (tab, shift+tab, ctrl+space - also a tab in typed text) a :data:`COMPLETE_MARK`, deletions at an
+    unknown place a :data:`DEL_MARK`; what is typed after a mark is then also tried inserted into, or over, the
+    text typed before it, deletions are tried anywhere in the text before them, and up to six pieces are joined in
+    every order (``/s``, home, ``shutdown``). Once older text has been dropped (:attr:`cut`), backspace past the
+    start leaves a sticky :data:`CUT_MARK`: what follows is then checked as the end of a command whose start was
+    forgotten. A refusal depends on the new text: unrelated text typed afterwards is not refused because of it.
+    Still a heuristic (see SECURITY.md); the primary host rule is that shells are off-limits.
     """
 
     SIZE = 256
@@ -694,13 +765,18 @@ class HostTypingTail:
         self.text = ""
         self.cut = False  # older text was dropped from the start of ``text``
 
+    @staticmethod
+    def _marked(text: str) -> str:
+        return text.replace("\t", COMPLETE_MARK)  # a typed tab completes (or moves to another field)
+
     def check_text(self, text: str) -> None:
+        text = self._marked(text)
         check_host_text(text)
         if self.text:
             check_host_text(self.text + text, earlier=True)
 
     def add_text(self, text: str) -> None:
-        self.add(self.text + text)
+        self.add(self.text + self._marked(text))
 
     def check_keys(self, combos: Sequence[Sequence[str]]) -> str:
         """Check what ``combos`` type after the tail; return the new tail text (pass it to :meth:`add`)."""
@@ -713,7 +789,7 @@ class HostTypingTail:
         return combined
 
     def mark(self) -> None:
-        """A click or drag on the host: the caret may have moved."""
+        """A click, drag or focus change on the host (or a new "Allow"): the caret may have moved."""
         if self.text and not self.text.endswith(EDIT_MARK):
             self.add(self.text + EDIT_MARK)
 

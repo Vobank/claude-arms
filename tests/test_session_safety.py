@@ -687,6 +687,28 @@ class DenylistTest(Base):
         s.call("screenshot", {})
         s.call("type_text", {"text": "re-think: the restart worked", "screenshot": False})
 
+    def test_focus_changes_mark_the_typing_tail(self):
+        # review #6: focus_window between fields left no mark, so "shutdown", focus, "x", focus, " /s" got through
+        s = self.host_session()
+        s.call("type_text", {"text": "shutdown", "screenshot": False})
+        s.call("focus_window", {"title": "Notepad", "screenshot": False})
+        s.call("type_text", {"text": "x", "screenshot": False})
+        s.call("focus_window", {"process": "notepad", "screenshot": False})
+        with self.assertRaises(ToolError):
+            s.call("type_text", {"text": " /s /t 0\n", "screenshot": False})
+        self.assertEqual(self.host.typed, "shutdownx")
+
+    def test_a_consent_lapse_keeps_what_was_typed(self):
+        s = self.host_session()
+        s.call("type_text", {"text": "shutdown", "screenshot": False})
+        self.now += 31 * 60  # the permission lapses; the user allows again
+        s.call("screenshot", {})
+        self.assertEqual(self.confirm_calls, 2)
+        with self.assertRaises(ToolError) as cm:
+            s.call("type_text", {"text": " /s /t 0\n", "screenshot": False})
+        self.assertIn("typed earlier", str(cm.exception))
+        s.call("type_text", {"text": "Hello", "screenshot": False})  # unrelated text still goes through
+
     def test_spelled_secrets_are_refused_everywhere(self):
         keys = "p a s s w o r d shift+semicolon space shift+h u n t e r 2 shift+1"
         for s in (self.session(), self.host_session()):
