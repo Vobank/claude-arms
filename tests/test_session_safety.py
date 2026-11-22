@@ -390,13 +390,16 @@ class StartupRobustnessTest(Base):
         # with the corner off, the hotkey is the only fail-safe: it must be on every standard keyboard
         for bad in ("f24", "ctrl+alt+f13", "ctrl+alt+shift+win+f13", "numpad5", "ctrl+numpad0", "volumeup",
                     "mediaplaypause", "ctrl+insert", "pause", "scrolllock", "apps", "ctrl+alt+shift+win+q",
-                    "win+l", "ctrl+alt+delete", "rctrl+lalt+del", "win+x"):
+                    "win+l", "ctrl+alt+delete", "lctrl+lalt+del", "win+x",
+                    # right-hand modifiers and AltGr are missing on many laptops
+                    "rctrl+lshift+k", "ralt+q", "altgr+q", "rwin+q", "ctrl+rwin+f11"):
             with self.assertLogs("claude_arms", "WARNING"):
                 cfg = Config.from_env({"ARMS_FAILSAFE_HOTKEY": bad, "ARMS_FAILSAFE_CORNER": "0",
                                        "ARMS_STATE_DIR": self.tmp})
             self.assertEqual(cfg.failsafe_hotkey, "ctrl+alt+f12", bad)
             self.assertTrue(any("cannot be used" in w for w in cfg.warnings), (bad, cfg.warnings))
-        for good in ("ctrl+shift+f11", "ctrl+alt+q", "f12", "alt+backquote", "ctrl+alt+shift+end", "rctrl+lshift+k"):
+        for good in ("ctrl+shift+f11", "ctrl+alt+q", "f12", "alt+backquote", "ctrl+alt+shift+end", "lctrl+lshift+k",
+                     "win+shift+f10", "rshift+ctrl+k"):
             self.assertEqual(Config.from_env({"ARMS_FAILSAFE_HOTKEY": good}).failsafe_hotkey, good)
 
     def test_hotkey_set_directly_in_config_is_still_validated(self):

@@ -44,9 +44,9 @@ def _int(env: Mapping[str, str], key: str, default: int, lo: int, hi: int) -> in
 
 # Keys every standard keyboard (laptops included) has, so the fail-safe hotkey can always be pressed. Not allowed:
 # F13-F24, media/browser/volume keys, the numeric keypad, insert, pause, scroll lock, print screen, the menu key,
-# caps/num lock (laptops often lack them, or a project's settings could pick one nobody can press).
-HOTKEY_MODIFIERS = frozenset({"ctrl", "lctrl", "rctrl", "alt", "lalt", "ralt", "altgr", "shift", "lshift",
-                              "rshift", "win", "rwin"})
+# caps/num lock (laptops often lack them, or a project's settings could pick one nobody can press), and the
+# right-hand rctrl / ralt / altgr / rwin (many laptops have no right Ctrl or Win key, and AltGr only on some layouts).
+HOTKEY_MODIFIERS = frozenset({"ctrl", "lctrl", "alt", "lalt", "shift", "lshift", "rshift", "win"})
 HOTKEY_KEYS = frozenset(
     set("abcdefghijklmnopqrstuvwxyz0123456789") | {"f%d" % i for i in range(1, 13)}
     | {"esc", "tab", "space", "enter", "backspace", "delete", "home", "end", "pageup", "pagedown", "up", "down",
