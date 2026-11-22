@@ -135,6 +135,42 @@ class HostGatingTest(Base):
         s.call("set_target", {"target": "host"})
         self.assertEqual(s.target, "host")
 
+    def test_switching_back_to_host_keeps_human_activity(self):
+        s = self.host_session()
+        s.call("set_target", {"target": "world"})
+        self.host.tick = 900  # the human used the real desktop while Claude was in the world
+        s.call("set_target", {"target": "host"})
+        self.assertEqual(s.guard.baseline, 1)  # not re-baselined by the switch
+        s.guard.look_required = None  # even if the fresh-look rule were bypassed, the activity is still seen
+        with self.assertRaises(ToolError) as cm:
+            s.call("type_text", {"text": "hello", "screenshot": False})
+        self.assertIn("human", str(cm.exception))
+        self.assertEqual(self.host.typed, "")
+
+    def test_switching_back_to_host_needs_a_fresh_screenshot(self):
+        s = self.host_session()
+        self.assertIn("host", s.views)
+        s.call("set_target", {"target": "world"})
+        s.call("set_target", {"target": "host"})
+        self.assertNotIn("host", s.views)  # the old host screenshot is discarded
+        with self.assertRaises(ToolError) as cm:
+            s.call("click", {"x": 10, "y": 10, "screenshot": False})
+        self.assertIn("screenshot", str(cm.exception))
+        with self.assertRaises(ToolError) as cm:
+            s.call("press_keys", {"keys": "enter", "screenshot": False})
+        self.assertIn("fresh screenshot", str(cm.exception))
+        with self.assertRaises(ToolError):
+            s.call("screenshot", {"region": [0, 0, 10, 10]})  # zooming into the stale view is refused too
+        self.assertEqual([e for e in self.host.log if e["op"] != "capture"], [])
+        s.call("screenshot", {})
+        s.call("press_keys", {"keys": "enter", "screenshot": False})
+        self.assertTrue([e for e in self.host.log if e["op"] == "keys"])
+
+    def test_staying_on_host_does_not_force_a_new_look(self):
+        s = self.host_session()
+        s.call("set_target", {"target": "host"})
+        s.call("press_keys", {"keys": "enter", "screenshot": False})
+
     def test_baseline_is_set_when_host_becomes_active(self):
         s = self.host_session()
         self.host.tick = 500  # the human typed after the host became active

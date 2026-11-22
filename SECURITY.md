@@ -66,7 +66,10 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
   `ARMS_FAILSAFE_HOTKEY` falls back to `ctrl+alt+f12` with a warning; the hotkey cannot be turned off.
 - **Yield to human** (`safety.HostGuard`): input not produced by claude-arms since the last screenshot or action
   makes the next host action fail once; the baseline is taken right after the consent dialog, and the check
-  runs after the rate limiter's wait, immediately before the action. During an
+  runs after the rate limiter's wait, immediately before the action. Switching to the world and back
+  (`set_target host`) does not re-baseline: input the human made while Claude worked in the world still counts.
+  The switch back also discards the old host screenshot and refuses every host action until the model takes a
+  fresh one. During an
   action the guard samples `GetLastInputInfo` in short quiet windows (about every 150 ms, 20 ms in which nothing
   is injected), and for keyboard-only actions also watches the cursor; a hit stops the action. After an aborted
   action, or when input arrives at its end or while the follow-up screenshot waits, the next action is refused

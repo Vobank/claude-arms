@@ -144,7 +144,8 @@ Environment variables, read when the MCP server starts. Out-of-range numbers are
   restarts. It is also checked between input batches, so a long `type_text` stops mid-way; while it is tripped
   every host call (screenshots too, including the one after an action) is refused.
 - Yield to human: your own input refuses the next host action and stops a running one (sampled; see SECURITY.md).
-  It is checked after the rate limiter's wait, so input during that wait counts too.
+  It is checked after the rate limiter's wait, so input during that wait counts too. Switching to the world and
+  back does not forget your input from meanwhile, and Claude must take a fresh host screenshot before it acts.
 - Host denylist: `win+l`, `win+x`, `ctrl+alt+delete`, `alt+f4` on the desktop/taskbar (re-checked right before
   sending), and typed shutdown/restart/sign-out/lock commands are refused on the real desktop - also when spelled
   key by key (shift, numpad, backspace), written with Unicode dashes/quotes or split over several calls. It is a

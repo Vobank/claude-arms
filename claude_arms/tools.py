@@ -56,6 +56,10 @@ HOST_LOOK_FIRST = (
     "The user has just allowed host control in the confirmation dialog. Action NOT performed: take a "
     "screenshot first - the dialog may have changed which window is in front.")
 
+HOST_LOOK_AGAIN = (
+    "The target has just been switched back to the user's real desktop. Action NOT performed: take a fresh "
+    "screenshot first - the old host screenshot is discarded, the desktop may have changed meanwhile.")
+
 AUDIT_BROKEN = ("WARNING: AUDIT LOG NOT WRITABLE (%s) - this action was not recorded. Tell the user so they can "
                 "fix the path (ARMS_AUDIT_LOG / ARMS_STATE_DIR).")
 
@@ -723,8 +727,13 @@ class Session:
             raise ToolError("target must be 'world' or 'host'")
         if target == "host":
             self.host()  # refuses unless the user chose host at startup, or while the fail-safe is tripped
-            if self.guard is not None and self.target != "host":
-                self.guard.settle()  # the human-activity baseline starts now
+            if self.target != "host":
+                # Coming back from the world: the human-activity baseline is kept as it was (input the human made
+                # meanwhile still counts), the old host screenshot is forgotten (the desktop has moved on), and the
+                # model must look again before it acts.
+                self.views.pop("host", None)
+                if self.guard is not None and not self.guard.look_required:
+                    self.guard.look_required = HOST_LOOK_AGAIN
         self.target = target
         self.audit.write({"tool": "set_target", "target": target})
         msg = "Target is now %s." % target
