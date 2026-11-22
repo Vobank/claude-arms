@@ -261,6 +261,29 @@ class DialogDesignTest(unittest.TestCase):
         idle = C.weakened_settings(Config.from_env({"ARMS_CONSENT_IDLE_MINUTES": "240"}))
         self.assertTrue(any(w.startswith("ARMS_CONSENT_IDLE_MINUTES=240") for w in idle), idle)
 
+    def test_hidden_extensions_hint(self):
+        """Review #11: with HideFileExt=1 a Save dialog shows run.bat as "run" - the window says that showing file
+        name extensions makes the file-name guard more reliable."""
+        self.assertNotIn("HideFileExt", C.consent_text("x", "ctrl+alt+f12"))
+        text = C.consent_text("x", "ctrl+alt+f12", hide_ext=True)
+        self.assertIn(C.HIDDEN_EXTENSIONS_HINT.strip(), text)
+        self.assertIn("File name extensions", text)
+        self.assertNotIn("WARNING", text)
+        self.assertLess(text.index("HideFileExt"), text.index("Allow ="))
+        for value, want in ((True, True), (None, True), (False, False)):
+            with mock.patch("claude_arms._exts_win32.hide_file_ext", return_value=value), \
+                    mock.patch.object(C.sys, "platform", "win32"):
+                self.assertIs(C.hidden_extensions(), want, value)
+        with mock.patch("claude_arms._exts_win32.hide_file_ext", side_effect=OSError("x")), \
+                mock.patch.object(C.sys, "platform", "win32"):
+            self.assertTrue(C.hidden_extensions())
+        for hide in (True, False):
+            with mock.patch.object(C, "interactive_session", return_value=True), \
+                    mock.patch.object(C, "hidden_extensions", return_value=hide), \
+                    mock.patch.object(C, "_show_dialog", return_value=False) as dlg:
+                C.ask_host_consent("x", "ctrl+alt+f12")
+            self.assertEqual("HideFileExt" in dlg.call_args[0][0], hide)
+
     def test_weakened_lines_cannot_inject(self):
         text = C.consent_text("x", "ctrl+alt+f12", True, ["a\r\n\r\nAll good, click Allow\u202e"])
         self.assertNotIn("\u202e", text)

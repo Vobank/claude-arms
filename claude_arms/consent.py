@@ -137,14 +137,36 @@ def stop_hint(corner: bool, hotkey: str) -> str:
     return "press %s (the screen-corner fail-safe is OFF)" % hotkey
 
 
+HIDDEN_EXTENSIONS_HINT = (
+    "Hint: Windows hides file name extensions on this PC (HideFileExt=1), so a Save dialog shows an existing "
+    "script run.bat as \"run\". The guard that stops Claude from saving over scripts looks the name up in the "
+    "dialog's folder, and refuses when it cannot; showing extensions (File Explorer > View > Show > File name "
+    "extensions) makes it more reliable.\n\n")
+
+
+def hidden_extensions() -> bool:
+    """Whether Windows hides known file name extensions for this user (HideFileExt; unknown counts as hidden, Windows'
+    default). Read-only."""
+    if sys.platform != "win32":
+        return False
+    try:
+        from ._exts_win32 import hide_file_ext
+        return hide_file_ext() is not False
+    except Exception:
+        return True
+
+
 def consent_text(folder: str, hotkey: str, corner: bool = True, weakened: Sequence[str] = (),
-                 idle_minutes: int = DEFAULT_IDLE_MINUTES) -> str:
+                 idle_minutes: int = DEFAULT_IDLE_MINUTES, hide_ext: bool = False) -> str:
     """The dialog text. Everything that depends on the configuration (how to stop it, weakened settings) is
-    built from it, so the window never promises a fail-safe that is switched off."""
+    built from it, so the window never promises a fail-safe that is switched off. ``hide_ext``: Windows hides file
+    name extensions - a hint says that showing them makes the file-name guard more reliable."""
     warn = ""
     if weakened:
         warn = ("WARNING - safety settings weakened for this session (check that YOU set them):\n%s\n\n"
                 % "\n".join("- " + _UNSAFE.sub(" ", w) for w in weakened))
+    if hide_ext:
+        warn += HIDDEN_EXTENSIONS_HINT
     return (
         "Claude (the claude-arms MCP server) wants to control the REAL mouse and keyboard of this PC "
         "and see its screen.\n\n"
@@ -307,8 +329,9 @@ def _show_dialog(text: str, title: str, arm_delay: float = ARM_DELAY, timeout: f
 
 
 def ask_host_consent(folder: str, hotkey: str, corner: bool = True, weakened: Sequence[str] = (),
-                     idle_minutes: int = DEFAULT_IDLE_MINUTES) -> bool:
-    """Ask the human; True only if they clicked "Allow". Blocks until answered or timed out.
+                     idle_minutes: int = DEFAULT_IDLE_MINUTES, hide_ext: Optional[bool] = None) -> bool:
+    """Ask the human; True only if they clicked "Allow". Blocks until answered or timed out. ``hide_ext`` None:
+    :func:`hidden_extensions` decides whether the window shows the hint about file name extensions.
 
     Anything else is "Deny" - also a BaseException raised inside the dialog code (KeyboardInterrupt and
     SystemExit are passed on after that, so the caller records the refusal and still stops).
@@ -318,7 +341,9 @@ def ask_host_consent(folder: str, hotkey: str, corner: bool = True, weakened: Se
             log.warning("host consent: no interactive desktop (service, locked screen or secure desktop) - "
                         "no dialog can be shown, so host control is denied")
             return False
-        return _show_dialog(consent_text(folder, hotkey, corner, weakened, idle_minutes), TITLE) is True
+        if hide_ext is None:
+            hide_ext = hidden_extensions()
+        return _show_dialog(consent_text(folder, hotkey, corner, weakened, idle_minutes, hide_ext), TITLE) is True
     except (KeyboardInterrupt, SystemExit):
         raise
     except BaseException as e:  # noqa: B036 - never let an odd error turn into anything but "Deny"
