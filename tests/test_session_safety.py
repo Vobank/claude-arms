@@ -830,10 +830,21 @@ class HostShellRuleTest(Base):
             self.host.fg_info = info
             s.call("type_text", {"text": "abc", "screenshot": False})
 
+    def test_the_default_check_is_the_keyboard_check(self):
+        """host_shell_refusal(info) without ``pointer`` is the full keyboard check (address bars, taskbar...);
+        with ``pointer`` only shells / launchers / unidentified windows count."""
+        from claude_arms.safety import host_shell_refusal
+        xaml = dict(EXPLORER_FILES, focus=["Windows.UI.Input.InputSite.WindowClass", "CabinetWClass"])
+        for info in (xaml, dict(SAVE_AS, focus=["Edit", "Address Band Root", "#32770"]),
+                     {"process": "explorer.exe", "class": "Progman", "title": ""}):
+            self.assertIn("keyboard input while", host_shell_refusal(info))
+            self.assertIsNone(host_shell_refusal(info, "a left-click", pointer=True))
+
     def test_known_launchers_idle_and_the_create_shortcut_wizard(self):
         from claude_arms.safety import shell_window, wants_command_line
         for proc in ("Microsoft.CmdPal.UI.exe", "PowerToys.PowerLauncher.exe", "msrdc.exe", "Wox.exe",
-                     "FluentSearch.exe", "Flow.Launcher.exe", "Raycast.exe", "TOTALCMD64.EXE", "totalcmd.exe"):
+                     "FluentSearch.exe", "Flow.Launcher.exe", "Raycast.exe", "TOTALCMD64.EXE", "totalcmd.exe",
+                     "regedit.exe"):
             self.assertTrue(shell_window({"process": proc, "class": "X", "title": "x"}), proc)
         self.assertIn("console window", shell_window({"process": "x.exe", "class": "RAIL_WINDOW", "title": "xterm"}))
         idle = {"process": "pythonw.exe", "class": "TkTopLevel", "title": "untitled",

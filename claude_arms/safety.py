@@ -334,6 +334,8 @@ SHELL_PROCESSES = frozenset({
     "keypirinha-x64.exe", "wox.exe", "fluentsearch.exe", "raycast.exe", "listary.exe", "ueli.exe",
     # Total Commander: keys typed in its file panels go to its command line
     "totalcmd.exe", "totalcmd64.exe",
+    # Registry Editor: Run / RunOnce keys, file associations and debugger entries make commands run
+    "regedit.exe", "regedt32.exe",
 })
 # Window classes of console / terminal windows, whatever process owns them (RAIL_WINDOW: WSLg).
 SHELL_WINDOW_CLASSES = frozenset({"consolewindowclass", "cascadia_hosting_window_class", "pseudoconsolewindow",
@@ -614,9 +616,7 @@ def _unknown(info: Optional[Dict]) -> bool:
     return not info or not _proc(info)
 
 
-def host_shell_refusal(info: Optional[Dict], what: str = "keyboard input", pointer: bool = False) -> Optional[str]:
-    """The refusal message for ``what`` going to the window ``info`` (the foreground window, or with ``pointer`` the
-    window under the pointer), or None if that window is fine."""
+def _shell_refusal(info: Optional[Dict], what: str, pointer: bool) -> Optional[str]:
     if _unknown(info):
         where = "the window under the pointer" if pointer else "the window in front"
         return ("refused on the user's real desktop: %s while the program of %s cannot be identified (switching "
@@ -629,18 +629,25 @@ def host_shell_refusal(info: Optional[Dict], what: str = "keyboard input", point
     return None
 
 
-def host_keyboard_refusal(info: Optional[Dict]) -> Optional[str]:
-    """:func:`host_shell_refusal` for keyboard input, plus the windows only the keyboard must avoid
-    (:func:`keyboard_window`). Also the check before every key combo / text chunk."""
-    msg = host_shell_refusal(info)
-    if msg:
+def host_shell_refusal(info: Optional[Dict], what: str = "keyboard input", pointer: bool = False) -> Optional[str]:
+    """The refusal message for ``what`` going to the window ``info``, or None if that window is fine. Keyboard input
+    (the default) goes to the foreground window: refused on shells / launchers, unidentified windows and the windows
+    only the keyboard must avoid (:func:`keyboard_window`). With ``pointer`` ``info`` is the window under the pointer
+    and only shells / launchers / unidentified windows count."""
+    msg = _shell_refusal(info, what, pointer)
+    if msg or pointer:
         return msg
     label = keyboard_window(info)
     if label:
-        return ("refused on the user's real desktop: keyboard input while %s is in front. Click into an ordinary "
-                "app window first (in File Explorer: into the file list) and take a screenshot." % label
+        return ("refused on the user's real desktop: %s while %s is in front. Click into an ordinary app window "
+                "first (in File Explorer: into the file list) and take a screenshot." % (what, label)
                 + HOST_SHELL_HINT)
     return None
+
+
+def host_keyboard_refusal(info: Optional[Dict]) -> Optional[str]:
+    """The keyboard check on the foreground window (also run before every key combo / text chunk)."""
+    return host_shell_refusal(info)
 
 
 def check_host_shell_text(info: Optional[Dict], text: str = "", before: str = "") -> None:
@@ -674,7 +681,7 @@ def check_host_shell_keys(combos: Sequence[Sequence[str]], info: Optional[Dict],
                 "checked against the new window)." % "+".join(sorted(fam)))
     if only_leave_combos(combos):
         return  # only leaving the window: fine wherever the focus is
-    msg = host_shell_refusal(info)
+    msg = _shell_refusal(info, "keyboard input", False)
     if msg:
         raise SafetyError(msg)
     if info and (_proc(info) == "explorer.exe" or file_dialog(info)):
