@@ -950,6 +950,29 @@ def check_host_shell_pointer(info: Optional[Dict], what: str, fg: Optional[Dict]
     check_host_script_field(fg, what)  # a click anywhere else takes the focus away: that commits a rename
 
 
+def file_name_view(info: Optional[Dict]) -> bool:
+    """A Save dialog, File Explorer or a focused rename box: where the first click of a double-click can put a name
+    into a file name box that the second click then commits (a double-click on run.bat in a Save As file list
+    selects it - the name box now shows run.bat - and presses Save)."""
+    return bool(info) and (save_dialog(info) or explorer_window(info) or rename_box(info))
+
+
+def double_click_refusal(info: Optional[Dict], fg: Optional[Dict], what: str) -> Optional[str]:
+    """Checked between the two clicks of a double-click on a :func:`file_name_view` (``info``: the window under the
+    pointer, ``fg``: the one in front, both read again after the first click): why the second click must not be sent -
+    a file name box now shows a script name or cannot be read, the window in front or under the pointer cannot be
+    identified, or it is a shell - else None."""
+    if _unknown(fg):
+        return ("refused on the user's real desktop: %s while the window in front cannot be identified after the "
+                "first click (its file name box cannot be read). Take a screenshot to see what is in front."
+                % what + HOST_SHELL_HINT)
+    try:
+        check_host_shell_pointer(info, what, fg)
+    except SafetyError as e:
+        return str(e)
+    return None
+
+
 TASKBAR_CLASSES = frozenset({"shell_traywnd", "shell_secondarytraywnd"})
 # Windows of explorer.exe from which its popup menus (#32768) may be clicked: File Explorer, the desktop, its dialogs.
 # A menu of explorer.exe with anything else in front was opened from the taskbar (the Start button's power-user menu

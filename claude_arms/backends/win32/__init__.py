@@ -39,8 +39,8 @@ class Win32Backend(Backend):
         self._inputs.move_to(x, y)
 
     def click(self, x: int, y: int, button: str = "left", count: int = 1,
-              modifiers: Sequence[str] = ()) -> None:
-        self._inputs.click(x, y, button, count, [K.canonical(m) for m in modifiers])
+              modifiers: Sequence[str] = (), between: Optional[AbortCheck] = None) -> None:
+        self._inputs.click(x, y, button, count, [K.canonical(m) for m in modifiers], between=between)
 
     def drag(self, x1: int, y1: int, x2: int, y2: int, button: str = "left",
              abort: Optional[AbortCheck] = None) -> None:

@@ -27,7 +27,8 @@ from .safety import (HOST_SHELL_HINT, AuditLog, HostGuard, HostTypingTail, RateL
                      check_host_combos, check_host_file_name_keys, check_host_file_name_text,
                      check_host_focus_target, check_host_script_field, check_host_script_field_keys,
                      check_host_shell_keys, check_host_shell_pointer, check_host_taskbar_pointer,
-                     check_host_shell_text, check_target_point, explorer_menu, file_name_window, has_alt_f4,
+                     check_host_shell_text, check_target_point, double_click_refusal, explorer_menu,
+                     file_name_view, file_name_window, has_alt_f4,
                      host_file_name_next_refusal, host_keyboard_refusal, only_leave_combos,
                      pointer_may_open_launcher, secret_guard, spell_keys, summarize_args, switch_combo,
                      tray_right_click)
@@ -570,9 +571,10 @@ class Session:
 
     # --- the action pipeline ---
     def _act(self, tool: str, args: Dict, fn: Callable[..., str], keyboard: bool = False,
-             shell_watch: bool = False, watch_items=None) -> List[Dict]:
+             shell_watch: bool = False, watch_items=None, stopped: Optional[List[str]] = None) -> List[Dict]:
         """Run ``fn(backend, abort)``; ``abort`` is the host guard's watcher (None in the world). ``shell_watch``:
-        keyboard input that the host shell rule applies to (checked again before every combo / chunk)."""
+        keyboard input that the host shell rule applies to (checked again before every combo / chunk). ``stopped``: the
+        list a rule check inside ``fn`` appends to when it stops the input (not human activity)."""
         be = self.backend()
         guard = self.guard if self.target == "host" else None
         if tool not in ("click", "move"):
@@ -590,7 +592,7 @@ class Session:
         entry = {"tool": tool, "target": self.target, "args": summarize_args(tool, args, self.target)}
         aborted: Optional[str] = None
         abort = guard.watcher(keyboard) if guard is not None else None
-        shell_stopped: List[str] = []
+        shell_stopped: List[str] = stopped if stopped is not None else []
         if guard is not None and shell_watch and self._shell_rule():
             abort = self._shell_watch(be, abort, shell_stopped, watch_items)
         try:
@@ -687,31 +689,46 @@ class Session:
         pointer_rule = self._shell_rule()
         what = "a %s-click" % button
 
-        def check_point(be: Backend) -> Optional[Dict]:
+        def check_point(be: Backend):
             info, fg = self._window_at(be, px, py), self._foreground(be)
             check_host_shell_pointer(info, what, fg)
             check_host_taskbar_pointer(info, button, what, fg, tray_menu=self.tray_menu)
-            return info
+            return info, fg
         if pointer_rule:
             try:
                 check_point(self.backend())
             except SafetyError as e:
                 raise self._refuse("click", args, e)
+        stopped: List[str] = []
 
         def do(be: Backend, abort) -> str:
-            info = None
+            info = fg = None
+            between = None
             if pointer_rule:  # again after the rate limiter: the window under the pointer may have changed
-                info = check_point(be)
+                info, fg = check_point(be)
                 self._look_after_pointer(info)
+                if count > 1 and (file_name_view(info) or file_name_view(fg)):
+                    # A double-click in a Save dialog's file list selects an item (its name goes into the name box)
+                    # and presses Save: what the first click selected is checked before the second one is sent.
+                    second = "the second click of a double-click"
+
+                    def between() -> Optional[str]:
+                        reason = abort() if abort is not None else None
+                        if reason:
+                            return reason
+                        msg = double_click_refusal(self._window_at(be, px, py), self._foreground(be), second)
+                        if msg:
+                            stopped.append("x")
+                        return msg
             # set before the click: a tray icon's menu (of explorer.exe) may be clicked next
             self.tray_menu = pointer_rule and (tray_right_click(info, button) or
                                                (self.tray_menu and explorer_menu(info)))
             if host:
                 self.host_tail.mark()  # the caret may move: later text counts in any order (denylist)
-            be.click(px, py, button, count, mods)
+            be.click(px, py, button, count, mods, between=between)
             return "%s%s-clicked at (%g, %g)%s." % ("double " if count == 2 else "", button, x, y,
                                                     " with " + "+".join(mods) if mods else "")
-        return self._act("click", args, do)
+        return self._act("click", args, do, stopped=stopped)
 
     def t_move(self, args: Dict) -> List[Dict]:
         view = self._require_view()

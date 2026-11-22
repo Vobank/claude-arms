@@ -46,7 +46,8 @@ def _hold(modifiers: Sequence[str], down: bool) -> None:
     send([S.key_vk(K.VK[m][0], down, K.VK[m][1], scan_code(K.VK[m][0])) for m in names])
 
 
-def click(x: int, y: int, button: str = "left", count: int = 1, modifiers: Sequence[str] = ()) -> None:
+def click(x: int, y: int, button: str = "left", count: int = 1, modifiers: Sequence[str] = (),
+          between: Optional[AbortCheck] = None) -> None:
     if button not in S.BUTTON_FLAGS:
         raise BackendError("button must be left, right or middle")
     move_to(x, y)
@@ -56,9 +57,11 @@ def click(x: int, y: int, button: str = "left", count: int = 1, modifiers: Seque
         time.sleep(0.02)
     try:
         for i in range(count):
+            if i:
+                check_abort(between, i, count, "clicks")  # e.g. what the first click selected (the host rule)
             send([S.mouse_button(button, True), S.mouse_button(button, False)])
             if i + 1 < count:
-                time.sleep(0.04)  # well inside the double-click time
+                time.sleep(0.03 if between is not None else 0.04)  # well inside the double-click time
     finally:
         if modifiers:
             time.sleep(0.02)

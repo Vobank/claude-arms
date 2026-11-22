@@ -77,8 +77,10 @@ class Backend(abc.ABC):
 
     @abc.abstractmethod
     def click(self, x: int, y: int, button: str = "left", count: int = 1,
-              modifiers: Sequence[str] = ()) -> None:
-        """Click ``count`` times at (x, y) while holding ``modifiers`` (key names)."""
+              modifiers: Sequence[str] = (), between: Optional[AbortCheck] = None) -> None:
+        """Click ``count`` times at (x, y) while holding ``modifiers`` (key names). ``between`` is called after each
+        click but the last, shortly after it (well inside the double-click time); a reason stops the rest
+        (:class:`InputAborted`) - the host checks what the first click of a double-click selected."""
 
     @abc.abstractmethod
     def drag(self, x1: int, y1: int, x2: int, y2: int, button: str = "left",

@@ -66,10 +66,19 @@ class FakeBackend(Backend):
         self._record("move", x=x, y=y)
 
     def click(self, x: int, y: int, button: str = "left", count: int = 1,
-              modifiers: Sequence[str] = ()) -> None:
+              modifiers: Sequence[str] = (), between: Optional[AbortCheck] = None) -> None:
         self._inside(x, y)
         self.cursor = (x, y)
-        self._record("click", x=x, y=y, button=button, count=count, modifiers=list(modifiers))
+        done = 0
+        try:
+            for i in range(count):
+                if i:
+                    check_abort(between, i, count, "clicks")
+                done += 1
+                self._step()  # tests: what the click changed (a list item selected -> the name box shows it)
+        finally:
+            if done:
+                self._record("click", x=x, y=y, button=button, count=done, modifiers=list(modifiers))
 
     def _step(self) -> None:
         if self.after_chunk is not None:

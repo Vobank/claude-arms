@@ -1136,6 +1136,68 @@ class HostShellRuleTest(Base):
             self.host.fg_info = dict(info, filename="x.bat", focus_text="x.bat")
             self.refused(s, "press_keys", {"keys": "enter"}, "file name box of")
 
+    def test_a_double_click_is_checked_again_after_its_first_click(self):
+        """Review #10: a double-click on run.bat in a Save As file list selects it (the name box now shows run.bat)
+        and presses Save - over an existing script. The first click is sent, the name box read again, and the second
+        click held back if it now shows a script name, cannot be read, or the window cannot be identified."""
+        s = self.host_session(ARMS_RATE_LIMIT="6000", ARMS_RATE_BURST="1000")
+        listing = L.save_as("notes.txt", focus=L.FILE_LIST_SAVE)
+
+        def clicks():
+            return [e["count"] for e in self.host.log if e["op"] == "click"]
+        for after, needle in ((L.save_as("run.bat", focus=L.FILE_LIST_SAVE), "shows 'run.bat'"),
+                              (L.save_as(None, focus=L.FILE_LIST_SAVE), "cannot be read"),
+                              (dict(EXPLORER_FILES, focus=L.EXPLORER_RENAME, focus_text="tool.vbs"), "shows 'tool.vbs'"),
+                              (None, "cannot be identified"),
+                              (CMD, "on cmd.exe")):
+            self.host.log.clear()
+            self.host.fg_info = dict(listing)
+            self.host.after_chunk = lambda a=after: setattr(self.host, "fg_info", a)
+            msg = self.refused(s, "click", {"x": 400, "y": 300, "double": True}, "STOPPED after 1 of 2 clicks")
+            self.assertIn(needle, msg)
+            self.assertIn("second click of a double-click", msg)
+            self.assertEqual(clicks(), [1])
+            self.host.after_chunk = None
+            # held back by the rule, not by human activity: the next action needs no forced pause
+            self.host.fg_info = dict(listing)
+            s.call("click", {"x": 400, "y": 320, "screenshot": False})
+        # File Explorer's file list is checked the same way (a rename box opened by the first click)
+        self.host.log.clear()
+        self.host.fg_info = EXPLORER_FILES
+        self.host.after_chunk = lambda: setattr(self.host, "fg_info", dict(EXPLORER_FILES, focus=L.EXPLORER_RENAME,
+                                                                           focus_text="x.bat"))
+        self.refused(s, "click", {"x": 400, "y": 300, "double": True}, "STOPPED after 1 of 2 clicks")
+        # a double-click that selects an ordinary file goes through as one double-click
+        for fg, after in ((listing, L.save_as("draft.txt", focus=L.FILE_LIST_SAVE)), (EXPLORER_FILES, EXPLORER_FILES)):
+            self.host.log.clear()
+            self.host.fg_info = dict(fg)
+            self.host.after_chunk = lambda a=after: setattr(self.host, "fg_info", a)
+            s.call("click", {"x": 400, "y": 300, "double": True, "screenshot": False})
+            self.assertEqual(clicks(), [2])
+        # an Open dialog (it hands the path to its program) and ordinary windows are not checked in between
+        for fg, after in ((L.open_dialog("notes.txt", focus=L.FILE_LIST_OPEN),
+                           L.open_dialog("run.bat", focus=L.FILE_LIST_OPEN)), (NOTEPAD, None)):
+            self.host.log.clear()
+            self.host.fg_info = dict(fg)
+            self.host.after_chunk = lambda a=after: setattr(self.host, "fg_info", a)
+            s.call("click", {"x": 400, "y": 300, "double": True, "screenshot": False})
+            self.assertEqual(clicks(), [2])
+            self.host.after_chunk = None
+            s.call("screenshot", {})
+        # a name box that already shows a script name takes no click at all (checked before the first one)
+        self.host.log.clear()
+        self.host.fg_info = L.save_as("run.bat", focus=L.FILE_LIST_SAVE)
+        self.refused(s, "click", {"x": 400, "y": 300, "double": True}, "shows 'run.bat'")
+        self.assertEqual(clicks(), [])
+        # the opt-in lifts it
+        s2 = self.host_session(ARMS_ALLOW_HOST_SHELL="1")
+        self.host.fg_info = dict(listing)
+        self.host.after_chunk = lambda: setattr(self.host, "fg_info", L.save_as("run.bat", focus=L.FILE_LIST_SAVE))
+        self.host.log.clear()
+        s2.call("click", {"x": 400, "y": 300, "double": True, "screenshot": False})
+        self.assertEqual(clicks(), [2])
+        self.host.after_chunk = None
+
     def test_the_rename_box_of_an_open_dialog_is_still_checked(self):
         """Renaming a file in an Open dialog's file list makes a file like Explorer's rename does."""
         s = self.host_session(ARMS_RATE_LIMIT="6000", ARMS_RATE_BURST="1000")

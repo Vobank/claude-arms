@@ -143,7 +143,8 @@ class RemoteBackend(Backend):
         self.call("POST", "/v1/move", {"x": x, "y": y})
 
     def click(self, x: int, y: int, button: str = "left", count: int = 1,
-              modifiers: Sequence[str] = ()) -> None:
+              modifiers: Sequence[str] = (), between: Optional[AbortCheck] = None) -> None:
+        # the world is disposable: ``between`` (a host check) is accepted and ignored, like ``abort`` below
         self.call("POST", "/v1/click", {"x": x, "y": y, "button": button, "count": count,
                                         "modifiers": list(modifiers)})
 
