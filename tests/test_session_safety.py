@@ -973,6 +973,52 @@ class HostShellRuleTest(Base):
             s.call("press_keys", {"keys": "x period c m d", "screenshot": False})
         self.assertEqual(self.sent(), [])
 
+    def test_after_a_launcher_key_the_next_keyboard_call_needs_a_fresh_screenshot(self):
+        s = self.host_session(ARMS_RATE_LIMIT="6000", ARMS_RATE_BURST="1000")  # many calls, no rate-limit waits
+        for keys in ("win", "win+s", "alt+tab", "alt+shift+tab", "ctrl+esc", "ctrl+shift+esc", "alt+esc", "win+1",
+                     "a b win+e"):
+            s.call("press_keys", {"keys": keys})  # with the automatic screenshot: it does not count
+            msg = self.refused(s, "type_text", {"text": "cmd"}, "fresh screenshot")
+            self.assertIn(keys.split()[-1], msg)
+            self.refused(s, "press_keys", {"keys": "c"}, "fresh screenshot")
+            s.call("click", {"x": 300, "y": 300, "screenshot": False})  # the mouse is not held up
+            s.call("screenshot", {})
+            s.call("type_text", {"text": "ok", "screenshot": False})
+        self.assertEqual("".join(e["text"] for e in self.host.log if e["op"] == "type"), "ok" * 9)
+        # set before the keys are sent: a call stopped part-way still needs the look
+        self.host.after_chunk = lambda: setattr(self.host, "fg_info", CMD)
+        self.refused(s, "press_keys", {"keys": "a win"}, "STOPPED")
+        self.host.after_chunk = None
+        self.host.fg_info = NOTEPAD
+        s.call("screenshot", {})
+        s.call("type_text", {"text": "x", "screenshot": False})
+        # ordinary keys do not need it, and neither does the opt-in
+        s.call("press_keys", {"keys": "ctrl+s", "screenshot": False})
+        s.call("type_text", {"text": "y", "screenshot": False})
+        s2 = self.host_session(ARMS_ALLOW_HOST_SHELL="1")
+        s2.call("press_keys", {"keys": "win", "screenshot": False})
+        s2.call("type_text", {"text": "z", "screenshot": False})
+
+    def test_no_keys_while_the_taskbar_desktop_or_start_is_in_front(self):
+        s = self.host_session()
+        for info in ({"process": "explorer.exe", "class": "Shell_TrayWnd", "title": ""},
+                     {"process": "explorer.exe", "class": "Shell_SecondaryTrayWnd", "title": ""},
+                     {"process": "explorer.exe", "class": "Progman", "title": "Program Manager"},
+                     {"process": "explorer.exe", "class": "WorkerW", "title": ""},
+                     {"process": "explorer.exe", "class": "XamlExplorerHostIslandWindow", "title": ""},
+                     {"process": "SearchHost.exe", "class": "Windows.UI.Core.CoreWindow", "title": "Search"},
+                     {"process": "StartMenuExperienceHost.exe", "class": "Windows.UI.Core.CoreWindow",
+                      "title": "Start"}):
+            self.host.fg_info = info
+            self.refused(s, "type_text", {"text": "cmd"})
+            self.refused(s, "press_keys", {"keys": "c m d enter"})
+            self.refused(s, "press_keys", {"keys": "enter"})
+            s.call("press_keys", {"keys": "esc", "screenshot": False})  # leaving is fine
+        self.assertEqual([e["op"] for e in self.sent()], ["keys"] * 7)
+        # the mouse may still use the taskbar and the desktop
+        self.host.point_info = lambda x, y: {"process": "explorer.exe", "class": "Shell_TrayWnd", "title": ""}
+        s.call("click", {"x": 300, "y": 700, "screenshot": False})
+
     def test_an_unidentified_window_is_refused(self):
         s = self.host_session()
         for info in (None, {"process": "", "class": "X", "title": ""}):
@@ -988,6 +1034,7 @@ class HostShellRuleTest(Base):
             self.refused(s, "press_keys", {"keys": keys}, "LAST key")
         for keys in ("win", "ctrl+shift+esc", "alt+tab", "win+e", "a b win+d"):
             s.call("press_keys", {"keys": keys, "screenshot": False})
+            s.call("screenshot", {})  # keys that may open a launcher: look before the next keyboard call
         self.host.fg_info = EXPLORER_FILES
         for keys in ("alt+d", "ctrl+l", "f4"):
             self.refused(s, "press_keys", {"keys": keys}, "address bar of File Explorer")
@@ -1000,6 +1047,7 @@ class HostShellRuleTest(Base):
         self.host.fg_info = CMD
         for keys in ("alt+tab", "esc", "win+d", "alt+shift+tab", "alt+esc"):
             s.call("press_keys", {"keys": keys, "screenshot": False})
+            s.call("screenshot", {})
         self.refused(s, "press_keys", {"keys": "esc enter"})
 
     def test_a_shell_coming_to_the_front_mid_call_stops_the_input(self):

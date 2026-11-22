@@ -27,7 +27,7 @@ from .safety import (HOST_SHELL_HINT, AuditLog, HostGuard, HostTypingTail, RateL
                      check_host_combos, check_host_file_name_keys, check_host_file_name_text,
                      check_host_focus_target, check_host_shell_keys, check_host_shell_pointer,
                      check_host_shell_text, check_target_point, has_alt_f4, host_keyboard_refusal, only_leave_combos,
-                     secret_guard, spell_keys, summarize_args)
+                     secret_guard, spell_keys, summarize_args, switch_combo)
 
 log = logging.getLogger("claude_arms")
 
@@ -64,6 +64,11 @@ HOST_PAUSED = (
 HOST_LOOK_FIRST = (
     "The user has just allowed host control in the confirmation dialog. Action NOT performed: take a "
     "screenshot first - the dialog may have changed which window is in front.")
+
+HOST_LOOK_AFTER_SWITCH = (
+    "Keyboard input NOT performed: the last press_keys (%s) may have brought up another window or a launcher (Start, "
+    "search, the task switcher), which takes keystrokes as soon as it opens - before it is even in front. Take a "
+    "fresh screenshot (the screenshot tool; the automatic one after the keys does not count), then continue.")
 
 HOST_LOOK_AGAIN = (
     "The target has just been switched back to the user's real desktop. Action NOT performed: take a fresh "
@@ -535,7 +540,7 @@ class Session:
             raise ToolError(str(e))
         if guard is not None:
             try:
-                guard.before_action()
+                guard.before_action(keyboard)
             except SafetyError as e:
                 raise self._refuse(tool, args, e)
         entry = {"tool": tool, "target": self.target, "args": summarize_args(tool, args, self.target)}
@@ -771,6 +776,7 @@ class Session:
         recheck = self.target == "host" and has_alt_f4(combos)
         watch = not only_leave_combos(combos)  # alt+tab, esc ... may leave a shell window
         rule = self.target == "host" and self._shell_rule() and watch
+        switch = switch_combo(combos) if self.target == "host" and self._shell_rule() else None
 
         def do(be: Backend, abort) -> str:
             if rule:  # again after the rate limiter: a file dialog may have come up meanwhile
@@ -783,6 +789,8 @@ class Session:
                 check_host_combos(combos, fg_now)
             if tail is not None:
                 self.host_tail.add(tail)
+            if switch and self.guard is not None:  # set before sending: also when stopped part-way
+                self.guard.keys_look_required = HOST_LOOK_AFTER_SWITCH % switch
             be.press_keys(combos, abort=abort)
             return "Pressed %s." % " ".join("+".join(c) for c in combos)
         return self._act("press_keys", args, do, keyboard=True, shell_watch=watch)

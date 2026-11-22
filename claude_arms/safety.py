@@ -366,6 +366,15 @@ EXPLORER_XAML_CLASSES = frozenset({"microsoft.ui.content.desktopchildsitebridge"
 # the folder tree, the Windows 10 search box.
 EXPLORER_SAFE_FOCUS = frozenset({"shelldll_defview", "systreeview32", "namespacetreecontrol",
                                  "searcheditboxwrapperclass"})
+# The taskbar, the desktop and the task switcher take keys too: type-ahead there opens Start search or starts the
+# selected desktop icon, so keyboard input is refused while one of them is in front (Start / search are refused by
+# program, SearchHost.exe / StartMenuExperienceHost.exe).
+KEYBOARD_ONLY_CLASSES = {"shell_traywnd": "the taskbar", "shell_secondarytraywnd": "the taskbar",
+                         "progman": "the desktop", "workerw": "the desktop",
+                         "multitaskingviewframe": "the task switcher", "foregroundstaging": "the task switcher",
+                         "xamlexplorerhostislandwindow": "the task switcher / Snap layouts",
+                         "notifyiconoverflowwindow": "the notification-area overflow",
+                         "toplevelwindowforoverflowxamlisland": "the notification-area overflow"}
 # Children that make a #32770 dialog a common file dialog (Open / Save As / Browse).
 FILE_DIALOG_MARKERS = frozenset({"shelldll_defview", "duiviewwndclassname", "address band root", "breadcrumb parent"})
 # "Write it, then start it": a script / program / shortcut file saved from an editor (Save As x.bat) or made by
@@ -482,12 +491,16 @@ def explorer_window(info: Optional[Dict]) -> bool:
 
 
 def keyboard_window(info: Optional[Dict]) -> Optional[str]:
-    """Where the mouse may go but the keyboard may not (a label), else None: the address bar of File Explorer or of
+    """Where the mouse may go but the keyboard may not (a label), else None: the taskbar, the desktop and the task
+    switcher (:data:`KEYBOARD_ONLY_CLASSES`), the address bar of File Explorer or of
     a file dialog (it runs what is typed into it), and File Explorer whenever its focus is not in a control known to
     be harmless (file list, folder tree, Windows 10 search box) - on Windows 11 the address bar and the search box
     are one XAML island that cannot be told apart."""
     if not info:
         return None
+    cls = str(info.get("class") or "").lower()
+    if cls in KEYBOARD_ONLY_CLASSES:
+        return "%s (keys typed there open Start search or start the selected icon)" % KEYBOARD_ONLY_CLASSES[cls]
     focus = _lower(info.get("focus"))
     if any(c in EXPLORER_ADDRESS_CLASSES for c in focus) and (_proc(info) == "explorer.exe" or file_dialog(info)):
         return "the address bar of %s (it runs what is typed into it)" % (
@@ -675,6 +688,17 @@ def check_host_shell_keys(combos: Sequence[Sequence[str]], info: Optional[Dict],
     if msg:
         raise SafetyError(msg)
     check_host_file_name_keys(combos, info, before)
+
+
+def switch_combo(combos: Sequence[Sequence[str]]) -> Optional[str]:
+    """The first combo that may bring up another window or a launcher (any win key combo, alt+tab, alt+esc,
+    ctrl+esc, ctrl+shift+esc), as text; None if there is none. After one, the next keyboard call on the host needs a
+    fresh screenshot: Start / search take keystrokes as soon as they open, before they are in front."""
+    for c in combos:
+        fam = _family(c)
+        if "win" in fam or any(keys <= fam for keys in _SWITCH_COMBOS):
+            return "+".join(c)
+    return None
 
 
 def check_host_shell_pointer(info: Optional[Dict], what: str) -> None:
@@ -1141,6 +1165,8 @@ class HostGuard:
         # Set when the model must look before it acts (e.g. right after the consent dialog); every action is
         # refused with this message until the model takes a screenshot.
         self.look_required: Optional[str] = None
+        # The same for keyboard actions only (after keys that may open a launcher or switch windows).
+        self.keys_look_required: Optional[str] = None
         # quiet-window sampling during an action
         self.quiet_every = 0.15   # s between samples
         self.quiet_settle = 0.02  # s for our own last batch to be processed by Windows
@@ -1221,10 +1247,12 @@ class HostGuard:
         if self.tripped:
             raise SafetyError(self.failsafe_message())
 
-    def before_action(self) -> None:
+    def before_action(self, keyboard: bool = False) -> None:
         self.check_tripped()
         if self.look_required:
             raise SafetyError(self.look_required)
+        if keyboard and self.keys_look_required:
+            raise SafetyError(self.keys_look_required)
         if not self.yield_to_human:
             return
         now = self.probe.last_input_tick()
@@ -1253,6 +1281,7 @@ class HostGuard:
         if clear:
             self.human_pending = None
             self.look_required = None
+            self.keys_look_required = None
 
     def observe(self) -> None:
         """Like :meth:`settle` for an automatic follow-up screenshot: input since the baseline is kept
