@@ -792,6 +792,7 @@ def check_host_shell_keys(combos: Sequence[Sequence[str]], info: Optional[Dict],
                 "refused on the user's real desktop: %s brings another window (or a launcher) to the front; send it "
                 "as the LAST key of a press_keys call, take a screenshot, and continue in the next call (which is "
                 "checked against the new window)." % "+".join(sorted(fam)))
+    check_host_script_field_keys(combos, info)
     if only_leave_combos(combos):
         return  # only leaving the window: fine wherever the focus is
     msg = _shell_refusal(info, "keyboard input", False)
@@ -821,7 +822,24 @@ def switch_combo(combos: Sequence[Sequence[str]]) -> Optional[str]:
     return None
 
 
-def check_host_shell_pointer(info: Optional[Dict], what: str) -> None:
+def check_host_script_field_keys(combos: Sequence[Sequence[str]], fg: Optional[Dict]) -> None:
+    """While the file name box / rename box of the foreground window shows a script name, only keys that edit it (and
+    esc) - also no keys that leave the window (alt+tab, win+d ...): losing the focus commits a rename."""
+    field = _script_field(fg)
+    if field and not all(_edits_name(_family(c)) for c in combos):
+        raise SafetyError(_field_message(fg, field,  # type: ignore[arg-type]
+                                         "pressing keys other than ones that edit the name"))
+
+
+def check_host_script_field(fg: Optional[Dict], what: str) -> None:
+    """``what`` (a click / drag anywhere, a scroll, focus_window) while the file name box / rename box of the
+    foreground window shows a script name: refused - taking the focus away commits a rename, a click may press Save."""
+    field = _script_field(fg)
+    if field:
+        raise SafetyError(_field_message(fg, field, what))  # type: ignore[arg-type]
+
+
+def check_host_shell_pointer(info: Optional[Dict], what: str, fg: Optional[Dict] = None) -> None:
     """Any click, and the start or the end of a drag, on a shell / launcher window (or one of its popup menus,
     #32768 windows of the same program): refused like keyboard input. Right-click pastes into consoles,
     middle-click into X-style terminals, a drop inserts the dragged text, and left clicks reach the same through
@@ -833,6 +851,7 @@ def check_host_shell_pointer(info: Optional[Dict], what: str) -> None:
     field = _script_field(info)
     if field:  # the click could press Save / Open or end a rename
         raise SafetyError(_field_message(info, field, what))  # type: ignore[arg-type]
+    check_host_script_field(fg, what)  # a click anywhere else takes the focus away: that commits a rename
 
 
 def check_host_focus_target(info: Optional[Dict]) -> None:

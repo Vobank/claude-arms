@@ -1015,6 +1015,35 @@ class HostShellRuleTest(Base):
         s.call("type_text", {"text": "notes\n", "screenshot": False})
         s.call("press_keys", {"keys": "ctrl+a ctrl+v enter", "screenshot": False})
 
+    def test_a_rename_box_showing_a_script_name_keeps_the_focus(self):
+        """Review #8: 'New Text Document.' + 'bat' in Explorer's rename box, then a click elsewhere, alt+tab,
+        focus_window or a scroll would commit the rename (focus loss): only esc and keys that edit the name."""
+        s = self.host_session(ARMS_RATE_LIMIT="6000", ARMS_RATE_BURST="1000")
+        rename = dict(EXPLORER_FILES, focus=["Edit", "DirectUIHWND", "SHELLDLL_DefView", "CabinetWClass"],
+                      focus_text="New Text Document.bat")
+        for fg in (rename, dict(SAVE_AS, filename="x.ps1", focus_text="x.ps1")):
+            self.host.fg_info = fg
+            for under in (NOTEPAD, {"process": "explorer.exe", "class": "Shell_TrayWnd", "title": ""}):
+                self.host.point_info = lambda x, y, i=under: i
+                self.refused(s, "click", {"x": 300, "y": 300}, "file name box of")
+                self.refused(s, "click", {"x": 300, "y": 300, "button": "right"}, "file name box of")
+                self.refused(s, "drag", {"x": 300, "y": 300, "to_x": 400, "to_y": 300}, "file name box of")
+                self.refused(s, "scroll", {"x": 300, "y": 300, "direction": "down"}, "file name box of")
+            for keys in ("alt+tab", "win+d", "alt+esc", "win+tab", "alt+shift+tab", "win", "ctrl+esc", "f6"):
+                self.refused(s, "press_keys", {"keys": keys}, "file name box of")
+            self.refused(s, "focus_window", {"title": "Calculator"}, "file name box of")
+            for keys in ("esc", "backspace", "ctrl+a", "end shift+left"):
+                s.call("press_keys", {"keys": keys, "screenshot": False})
+            s.call("move", {"x": 300, "y": 300, "screenshot": False})  # hovering is harmless
+        self.assertFalse(any(e["op"] in ("click", "drag", "scroll", "focus") for e in self.host.log))
+        # an ordinary name: all of it works again
+        self.host.fg_info = dict(rename, focus_text="New Text Document.txt")
+        self.host.point_info = lambda x, y: NOTEPAD
+        s.call("click", {"x": 300, "y": 300, "screenshot": False})
+        s.call("scroll", {"x": 300, "y": 300, "direction": "down", "screenshot": False})
+        s.call("press_keys", {"keys": "alt+tab", "screenshot": False})
+        s.call("focus_window", {"title": "Calculator", "screenshot": False})
+
     def test_the_file_name_check_runs_again_after_the_rate_limit_wait(self):
         s = self.host_session()
         real = s.rate.acquire

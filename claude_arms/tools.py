@@ -25,7 +25,8 @@ from .geometry import GeometryError, Rect, View, full_view, zoom_view
 from .sanitize import clean
 from .safety import (HOST_SHELL_HINT, AuditLog, HostGuard, HostTypingTail, RateLimiter, SafetyError,
                      check_host_combos, check_host_file_name_keys, check_host_file_name_text,
-                     check_host_focus_target, check_host_shell_keys, check_host_shell_pointer,
+                     check_host_focus_target, check_host_script_field, check_host_script_field_keys,
+                     check_host_shell_keys, check_host_shell_pointer,
                      check_host_shell_text, check_target_point, file_name_window, has_alt_f4,
                      host_file_name_next_refusal, host_keyboard_refusal, only_leave_combos, secret_guard, spell_keys,
                      summarize_args, switch_combo)
@@ -667,13 +668,14 @@ class Session:
         what = "a %s-click" % button
         if pointer_rule:
             try:
-                check_host_shell_pointer(self._window_at(self.backend(), px, py), what)
+                be0 = self.backend()
+                check_host_shell_pointer(self._window_at(be0, px, py), what, self._foreground(be0))
             except SafetyError as e:
                 raise self._refuse("click", args, e)
 
         def do(be: Backend, abort) -> str:
             if pointer_rule:  # again after the rate limiter: the window under the pointer may have changed
-                check_host_shell_pointer(self._window_at(be, px, py), what)
+                check_host_shell_pointer(self._window_at(be, px, py), what, self._foreground(be))
             if host:
                 self.host_tail.mark()  # the caret may move: later text counts in any order (denylist)
             be.click(px, py, button, count, mods)
@@ -706,8 +708,9 @@ class Session:
         pointer_rule = self._shell_rule()
 
         def check_ends(be: Backend) -> None:
-            check_host_shell_pointer(self._window_at(be, p1[0], p1[1]), "a drag that starts")
-            check_host_shell_pointer(self._window_at(be, p2[0], p2[1]), "a drag that drops")
+            fg = self._foreground(be)
+            check_host_shell_pointer(self._window_at(be, p1[0], p1[1]), "a drag that starts", fg)
+            check_host_shell_pointer(self._window_at(be, p2[0], p2[1]), "a drag that drops", fg)
         if pointer_rule:
             try:
                 check_ends(self.backend())
@@ -736,7 +739,16 @@ class Session:
         dy = amount if direction == "down" else -amount if direction == "up" else 0
         dx = amount if direction == "right" else -amount if direction == "left" else 0
 
+        rule = self._shell_rule()
+        if rule:
+            try:
+                check_host_script_field(self._foreground(self.backend()), "scrolling")
+            except SafetyError as e:
+                raise self._refuse("scroll", args, e)
+
         def do(be: Backend, abort) -> str:
+            if rule:  # scrolling the file list ends a rename
+                check_host_script_field(self._foreground(be), "scrolling")
             be.scroll(px, py, dx, dy, abort=abort)
             return "Scrolled %s %d at (%g, %g)." % (direction, amount, x, y)
         return self._act("scroll", args, do)
@@ -802,9 +814,13 @@ class Session:
         rule = self.target == "host" and self._shell_rule() and watch
         switch = switch_combo(combos) if self.target == "host" and self._shell_rule() else None
 
+        shell_rule = self.target == "host" and self._shell_rule()
+
         def do(be: Backend, abort) -> str:
             if rule:  # again after the rate limiter: a file dialog may have come up meanwhile
                 check_host_file_name_keys(combos, self._foreground(be), self.host_tail.text)
+            elif shell_rule:  # keys that only leave: not while a rename box shows a script name (focus loss commits)
+                check_host_script_field_keys(combos, self._foreground(be))
             if recheck:  # the foreground may have changed while the rate limiter waited
                 try:
                     fg_now = be.foreground_class()
@@ -859,6 +875,7 @@ class Session:
         rule = self._shell_rule()
         if rule:
             try:
+                check_host_script_field(self._foreground(self.backend()), "focus_window")
                 target = self._focus_target(self.backend(), title, process)
                 if target is not None:
                     check_host_focus_target(target)
@@ -869,6 +886,7 @@ class Session:
             if host:
                 self.host_tail.mark()  # another window, another caret: later text may land anywhere (denylist)
             if rule:
+                check_host_script_field(self._foreground(be), "focus_window")
                 target_now = self._focus_target(be, title, process)
                 if target_now is not None:
                     check_host_focus_target(target_now)
