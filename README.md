@@ -95,7 +95,11 @@ until the MCP server stops. Allow has no keyboard shortcut, the keyboard cannot 
 clickable only about 1.5 s after the window became active, so a key you were typing or a stray click cannot
 answer it. **Deny**, Esc, closing the window or no answer within 2 minutes keep Claude in the parallel world for
 the rest of the session; so does a session without an interactive desktop (locked screen, service), where no
-window can be shown. Nothing can answer or skip the window for you. On the host, fail-safe corners and a hotkey,
+window can be shown. No setting skips the window and nothing in claude-arms answers it. Only a click that
+Windows reports as coming from a real mouse counts: clicks injected by software (`SendInput`, window messages,
+UI Automation) are ignored, and a press released outside Allow does not count. Honest limit: a program with
+administrator rights (e.g. a virtual input driver) could still fake a hardware click, and a model with a shell
+tool has other ways to your desktop (see SECURITY.md). On the host, fail-safe corners and a hotkey,
 yield-to-human and a denylist for lock / sign-out / shut-down keys and commands protect you (see below).
 
 ## Tools

@@ -54,7 +54,12 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
   allow; Esc denies); **Allow** is disabled until the window has been active for 1.5 s and is disabled again when
   it loses activation; input queued before the window was shown is flushed and older input messages are ignored;
   and Allow counts only after a real button-down and button-up on it passed through the message queue while
-  armed (a posted `WM_COMMAND` or `BM_CLICK` alone is ignored). Only Allow creates the host backend, starts the
+  armed, with the pointer still inside the button on release, and only for the `BN_CLICKED` the button sends
+  while that release is being dispatched (`ConsentState.dispatched` and every following message forget the
+  click, so pressing Allow, dragging off and releasing outside leaves nothing for a later `BM_CLICK` or
+  `WM_COMMAND`, posted or sent). Button messages on Allow whose source `GetCurrentInputMessageSource` does not
+  report as hardware - posted mouse messages and `SendInput`-injected clicks - are dropped (on a Windows without
+  that API, which Python 3.9+ does not support anyway, the source is unknown and accepted). Only Allow creates the host backend, starts the
   fail-safe and takes the input baseline; the first action after it is refused until the model takes a
   screenshot. Deny, Esc, closing the window, no answer within 120 s, a session without an interactive desktop
   (session 0, a non-visible window station, or no input desktop such as a locked screen; then no window is
@@ -66,7 +71,12 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
   instead but not used: it needs a server-to-client request in the middle of a tool call, which this
   synchronous server does not do robustly, and the answer would pass through the client the model runs in.
   **What it does not do:** a model that also has a shell tool (Claude Code's Bash) can act on the desktop by
-  other means (PowerShell `SendKeys`, scripts, even clicking Allow itself with injected mouse input). The dialog protects the arms path
+  other means (PowerShell `SendKeys`, scripts, UI Automation, changing the settings and restarting the server).
+  A click on Allow is accepted only from input Windows reports as hardware, so `SendInput`, `PostMessage`,
+  `BM_CLICK` and UI Automation's Invoke cannot press it; a virtual input device driver (which needs admin
+  rights to install) would still look like hardware. Remaining limits of that check: clicks from tools that
+  inject input on the user's behalf (some remote-control, accessibility or macro software) are not counted, so
+  for such users the window can only be denied. The dialog protects the arms path
   from accidental or injected escalation and from repository-supplied configuration; it is not a sandbox for
   the whole agent. Use Claude Code's permission settings to restrict the shell if that matters to you.
 - **Rate limiting** (`safety.RateLimiter`): token bucket, `ARMS_RATE_LIMIT` per minute, `ARMS_RATE_BURST` burst.

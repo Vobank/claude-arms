@@ -11,8 +11,9 @@ import ctypes
 import itertools
 from ctypes import wintypes as W
 
-from .consent import (ALLOW_LABEL, ALLOW_WAIT_LABEL, DENY, DENY_LABEL, DROP, WM_KEYFIRST, WM_KEYLAST,
-                      WM_MOUSEFIRST, WM_MOUSELAST, ConsentState, dialog_height)
+from .consent import (ALLOW_LABEL, ALLOW_WAIT_LABEL, DENY, DENY_LABEL, DROP, SOURCE_HARDWARE, SOURCE_INJECTED,
+                      SOURCE_POSTED, SOURCE_UNKNOWN, WM_KEYFIRST, WM_KEYLAST, WM_LBUTTONUP, WM_MOUSEFIRST,
+                      WM_MOUSELAST, ConsentState, dialog_height)
 
 LRESULT = ctypes.c_ssize_t
 WNDPROC = ctypes.WINFUNCTYPE(LRESULT, W.HWND, W.UINT, W.WPARAM, W.LPARAM)
@@ -29,6 +30,13 @@ ID_ALLOW, ID_DENY, ID_TIMER = 101, 102, 1
 WIDTH = 660  # the height follows the text (consent.dialog_height): weakened settings add lines
 
 _counter = itertools.count(1)
+
+
+IMO_UNAVAILABLE, IMO_HARDWARE = 0, 1  # INPUT_MESSAGE_ORIGIN_ID (IMO_INJECTED = 2, IMO_SYSTEM = 4)
+
+
+class INPUT_MESSAGE_SOURCE(ctypes.Structure):
+    _fields_ = [("deviceType", ctypes.c_int), ("originId", ctypes.c_int)]
 
 
 class WNDCLASSEXW(ctypes.Structure):
@@ -69,14 +77,42 @@ def _api():
         "GetSystemMetrics": (ctypes.c_int, [ctypes.c_int]),
         "LoadCursorW": (W.HANDLE, [W.HINSTANCE, W.LPVOID]),
         "GetSysColorBrush": (W.HBRUSH, [ctypes.c_int]),
+        "GetClientRect": (W.BOOL, [W.HWND, ctypes.POINTER(W.RECT)]),
     }
     for name, (res, args) in sig.items():
         fn = getattr(u32, name)
         fn.restype, fn.argtypes = res, args
+    try:  # Windows 8+
+        u32.GetCurrentInputMessageSource.restype = W.BOOL
+        u32.GetCurrentInputMessageSource.argtypes = [ctypes.POINTER(INPUT_MESSAGE_SOURCE)]
+    except AttributeError:
+        pass
     k32.GetModuleHandleW.restype, k32.GetModuleHandleW.argtypes = W.HMODULE, [W.LPCWSTR]
     k32.GetTickCount.restype, k32.GetTickCount.argtypes = W.DWORD, []
     g32.GetStockObject.restype, g32.GetStockObject.argtypes = W.HANDLE, [ctypes.c_int]
     return u32, k32, g32
+
+
+def _input_source(u32) -> str:
+    """Where the message just retrieved by GetMessage came from: hardware, injected (SendInput, the system),
+    posted (PostMessage: no input source at all), or unknown (the API does not exist)."""
+    fn = getattr(u32, "GetCurrentInputMessageSource", None)
+    if fn is None:
+        return SOURCE_UNKNOWN
+    src = INPUT_MESSAGE_SOURCE()
+    if not fn(ctypes.byref(src)) or src.originId == IMO_UNAVAILABLE:
+        return SOURCE_POSTED
+    return SOURCE_HARDWARE if src.originId == IMO_HARDWARE else SOURCE_INJECTED
+
+
+def _inside(u32, hwnd, lparam: int) -> bool:
+    """Whether the client coordinates in a mouse message's lParam lie inside ``hwnd``'s client area."""
+    rc = W.RECT()
+    if not u32.GetClientRect(hwnd, ctypes.byref(rc)):
+        return False
+    x = ctypes.c_short(lparam & 0xFFFF).value
+    y = ctypes.c_short((lparam >> 16) & 0xFFFF).value
+    return rc.left <= x < rc.right and rc.top <= y < rc.bottom
 
 
 def run(text: str, title: str, state: ConsentState) -> bool:
@@ -185,8 +221,11 @@ def run(text: str, title: str, state: ConsentState) -> bool:
             r = u32.GetMessageW(ctypes.byref(msg), None, 0, 0)
             if r == 0 or r == -1:
                 break
-            action = state.filter(msg.message, msg.wParam or 0, msg.time,
-                                  bool(ctl["allow"]) and msg.hWnd == ctl["allow"])
+            to_allow = bool(ctl["allow"]) and msg.hWnd == ctl["allow"]
+            inside = True
+            if to_allow and msg.message == WM_LBUTTONUP:
+                inside = _inside(u32, ctl["allow"], msg.lParam or 0)
+            action = state.filter(msg.message, msg.wParam or 0, msg.time, to_allow, inside, _input_source(u32))
             if action == DROP:
                 continue
             if action == DENY:
@@ -195,6 +234,7 @@ def run(text: str, title: str, state: ConsentState) -> bool:
                 continue
             u32.TranslateMessage(ctypes.byref(msg))
             u32.DispatchMessageW(ctypes.byref(msg))
+            state.dispatched()  # a click is valid only for the BN_CLICKED sent while its button-up is dispatched
         hwnd = None if not u32.IsWindow(hwnd) else hwnd
     finally:
         if hwnd and u32.IsWindow(hwnd):

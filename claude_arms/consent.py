@@ -18,7 +18,10 @@ click can say yes:
   disabled again whenever the window loses activation;
 * input queued before the window was shown is flushed, and any input message stamped earlier is ignored;
 * "Allow" counts only after a real button-down *and* button-up on it came through the message queue while
-  armed (a posted ``WM_COMMAND`` or ``BM_CLICK`` alone does not).
+  armed, the release with the pointer still inside the button, and only for the ``BN_CLICKED`` sent while that
+  release is dispatched (a posted ``WM_COMMAND`` or ``BM_CLICK``, now or later, does not);
+* button messages on "Allow" that Windows does not report as coming from hardware
+  (``GetCurrentInputMessageSource``: posted messages, ``SendInput``) are dropped.
 
 Limit (see SECURITY.md): a model that also has a shell tool can act on the desktop by other means; this
 gate protects the arms path from accidental or injected escalation and from repo-supplied configuration.
@@ -54,6 +57,9 @@ WM_LBUTTONDOWN, WM_LBUTTONUP, WM_LBUTTONDBLCLK = 0x0201, 0x0202, 0x0203
 VK_ESCAPE = 0x1B
 
 PASS, DROP, DENY = "pass", "drop", "deny"
+
+# Where an input message came from (GetCurrentInputMessageSource, Windows 8+).
+SOURCE_HARDWARE, SOURCE_INJECTED, SOURCE_POSTED, SOURCE_UNKNOWN = "hardware", "injected", "posted", "unknown"
 
 _UNSAFE = re.compile("[\x00-\x1f\x7f-\x9f​-‏‪-‮⁦-⁩﻿]+")
 
@@ -172,8 +178,17 @@ class ConsentState:
     def timed_out(self, now: int) -> bool:
         return self.shown_at is not None and _tick_diff(now, self.shown_at) >= self.timeout_ms
 
-    def filter(self, message: int, wparam: int, time: int, to_allow: bool) -> str:
-        """What the message loop does with one queued message: PASS it on, DROP it, or DENY."""
+    def filter(self, message: int, wparam: int, time: int, to_allow: bool, inside: bool = True,
+               source: str = SOURCE_UNKNOWN) -> str:
+        """What the message loop does with one queued message: PASS it on, DROP it, or DENY.
+
+        ``inside``: for a button-up on "Allow", whether the pointer was inside the button. ``source``: where the
+        input came from (GetCurrentInputMessageSource); only :data:`SOURCE_HARDWARE` presses and releases on
+        "Allow" count (:data:`SOURCE_UNKNOWN` means the API is missing and is accepted).
+        """
+        # A click counts only for the BN_CLICKED the button sends while its own button-up is being dispatched;
+        # the next message (or dispatched()) forgets it, so a later BM_CLICK / WM_COMMAND finds nothing.
+        self.real_click = False
         if WM_KEYFIRST <= message <= WM_KEYLAST:
             if message == WM_KEYDOWN and wparam == VK_ESCAPE:
                 return DENY
@@ -184,15 +199,24 @@ class ConsentState:
         if self.shown_at is None or _tick_diff(time, self.shown_at) < 0:
             return DROP  # input from before the window was shown
         if to_allow:
+            button = message in (WM_LBUTTONDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONUP)
+            if button and source not in (SOURCE_HARDWARE, SOURCE_UNKNOWN):
+                self.pressed = False  # posted or injected (SendInput) - not a human's own mouse button
+                return DROP
             if message in (WM_LBUTTONDOWN, WM_LBUTTONDBLCLK):
-                self.real_click = False
                 self.pressed = self.armed(time)
                 if not self.pressed:
                     return DROP
             elif message == WM_LBUTTONUP:
-                self.real_click = self.pressed and self.armed(time)
+                # pressed on Allow, dragged off and released outside: the button sends no BN_CLICKED, and this
+                # release must not leave a click behind for one that comes later
+                self.real_click = self.pressed and self.armed(time) and inside
                 self.pressed = False
         return PASS
+
+    def dispatched(self) -> None:
+        """Called after each message has been dispatched: a click is valid only during its own button-up."""
+        self.real_click = False
 
     def allow_clicked(self, now: int) -> bool:
         """BN_CLICKED from "Allow": accepted only after a real, armed click."""

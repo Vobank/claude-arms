@@ -104,6 +104,44 @@ class ConsentStateTest(unittest.TestCase):
         st.result = None
         self.assertFalse(st.allow_clicked(5200))
 
+    def test_release_outside_the_button_does_not_count(self):
+        # The reviewer's repro: press on Allow, drag off, release outside (the button still gets the
+        # WM_LBUTTONUP through capture but sends no BN_CLICKED); a BM_CLICK 30 s later must find nothing.
+        st = self.armed_state()
+        self.assertEqual(st.filter(WM_LBUTTONDOWN, 1, 5000, True), C.PASS)
+        self.assertEqual(st.filter(WM_LBUTTONUP, 0, 5050, True, inside=False), C.PASS)
+        self.assertFalse(st.real_click)
+        self.assertFalse(st.allow_clicked(35050))
+        self.assertIsNone(st.result)
+
+    def test_a_click_is_only_valid_while_its_button_up_is_dispatched(self):
+        st = self.armed_state()
+        click(st, 5000, 5050)
+        st.dispatched()  # the button-up was dispatched, but no BN_CLICKED came (e.g. the button ignored it)
+        self.assertFalse(st.allow_clicked(5060))
+        click(st, 6000, 6050)
+        st.filter(WM_TIMER, 0, 6100, False)  # any later message (a timer tick) forgets it too
+        self.assertFalse(st.allow_clicked(6100))
+        click(st, 7000, 7050)
+        self.assertTrue(st.allow_clicked(7050))  # BN_CLICKED sent during the dispatch of the button-up
+
+    def test_only_hardware_input_presses_allow(self):
+        for source in (C.SOURCE_POSTED, C.SOURCE_INJECTED):
+            st = self.armed_state()
+            self.assertEqual(st.filter(WM_LBUTTONDOWN, 1, 5000, True, source=source), C.DROP, source)
+            self.assertEqual(st.filter(WM_LBUTTONUP, 0, 5050, True, source=source), C.DROP, source)
+            self.assertFalse(st.allow_clicked(5050))
+            # a hardware press followed by an injected release does not count either
+            st.filter(WM_LBUTTONDOWN, 1, 6000, True, source=C.SOURCE_HARDWARE)
+            self.assertEqual(st.filter(WM_LBUTTONUP, 0, 6050, True, source=source), C.DROP)
+            self.assertFalse(st.allow_clicked(6050))
+            # elsewhere in the window (Deny, the text) any source passes: Deny may always be pressed
+            self.assertEqual(st.filter(WM_LBUTTONDOWN, 1, 7000, False, source=source), C.PASS)
+        st = self.armed_state()
+        st.filter(WM_LBUTTONDOWN, 1, 5000, True, source=C.SOURCE_HARDWARE)
+        st.filter(WM_LBUTTONUP, 0, 5050, True, inside=True, source=C.SOURCE_HARDWARE)
+        self.assertTrue(st.allow_clicked(5050))
+
     def test_double_click_press_counts_like_a_press(self):
         st = self.armed_state()
         self.assertEqual(st.filter(WM_LBUTTONDBLCLK, 1, 5000, True), C.PASS)
@@ -159,7 +197,8 @@ class DialogDesignTest(unittest.TestCase):
         self.assertNotIn("MessageBox", src)
         self.assertNotIn("IsDialogMessage", src)  # no dialog-manager keyboard handling (Enter, mnemonics)
         for needed in ("state.filter(", "state.allow_clicked(", "state.activated(", "state.deactivated(",
-                       "state.timed_out(", "state.show(", "SS_NOPREFIX", "WS_DISABLED", "PM_REMOVE"):
+                       "state.timed_out(", "state.show(", "SS_NOPREFIX", "WS_DISABLED", "PM_REMOVE",
+                       "state.dispatched()", "GetCurrentInputMessageSource", "GetClientRect"):
             self.assertIn(needed, src)
         self.assertFalse(re.search(r'"[^"\n]*&[^"\n]*"', src), "no '&' mnemonic in any string")
 
