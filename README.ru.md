@@ -1,6 +1,6 @@
 # claude-arms
 
-[English](README.md) | Русский
+[English](README.md) | [**Русский**](README.ru.md) | [简体中文](README.zh-CN.md) | [Español](README.es.md) | [Português (Brasil)](README.pt-BR.md) | [Deutsch](README.de.md) | [Français](README.fr.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Türkçe](README.tr.md) | [Polski](README.pl.md) | [Українська](README.uk.md)
 
 **Руки и глаза для Claude Code на Windows.** MCP-сервер (плагин Claude Code `arms`), который даёт Claude
 скриншоты, управление мышью, клавиатурой и окнами. По умолчанию Claude работает в **параллельном мире** —
