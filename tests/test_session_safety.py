@@ -273,7 +273,28 @@ class HostConsentTest(Base):
                 s.call("screenshot", {})
         ask.assert_called_once()
         self.assertEqual(ask.call_args[0][1], "ctrl+alt+f12")
+        self.assertEqual(ask.call_args[0][2:], (True, []))  # corner fail-safe on, nothing weakened
         self.assertEqual(self.factory_calls, 0)
+
+    def test_dialog_and_switch_message_follow_the_configuration(self):
+        from claude_arms import consent
+        cfg = Config.from_env({"ARMS_STATE_DIR": self.tmp, "ARMS_ALLOW_HOST": "1", "ARMS_TARGET": "host",
+                               "ARMS_FAILSAFE_CORNER": "0", "ARMS_YIELD_TO_HUMAN": "0"})
+        s = Session(cfg, world=self.world, host_factory=self.factory, sleep=lambda t: None)
+        self.addCleanup(s.close)
+        with mock.patch.object(consent, "ask_host_consent", return_value=True) as ask:
+            s.call("screenshot", {})
+        corner, weakened = ask.call_args[0][2:]
+        self.assertFalse(corner)
+        self.assertTrue(any("ARMS_FAILSAFE_CORNER=0" in w for w in weakened))
+        self.assertTrue(any("ARMS_YIELD_TO_HUMAN=0" in w for w in weakened))
+        s.call("set_target", {"target": "world"})
+        msg = s.call("set_target", {"target": "host"})[0]["text"]
+        self.assertNotIn("screen corner or", msg)
+        self.assertIn("corner fail-safe is OFF", msg)
+        self.assertIn("ARMS_YIELD_TO_HUMAN=0", msg)
+        msg = self.host_session().call("set_target", {"target": "host"})[0]["text"]
+        self.assertIn("move the mouse into any screen corner", msg)
 
 
 class StartupRobustnessTest(Base):

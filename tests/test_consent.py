@@ -170,6 +170,38 @@ class DialogDesignTest(unittest.TestCase):
         self.assertIn("ctrl+alt+f12", text)
         self.assertIn("mouse click", text)
         self.assertIn("%d seconds" % int(C.CONSENT_TIMEOUT), text)
+        self.assertIn("screen corner", text)
+        self.assertNotIn("WARNING", text)
+        self.assertEqual(C.dialog_height(text), 500)
+
+    def test_text_follows_the_configuration(self):
+        # The window must never promise a fail-safe that is switched off, and must list weakened settings.
+        from claude_arms.config import Config
+        self.assertEqual(C.weakened_settings(Config.from_env({})), [])
+        cfg = Config.from_env({"ARMS_FAILSAFE_CORNER": "0", "ARMS_YIELD_TO_HUMAN": "0", "ARMS_ALLOW_SECRETS": "1",
+                               "ARMS_RATE_LIMIT": "6000", "ARMS_AUDIT_SCREENSHOTS": "1",
+                               "ARMS_AUTO_SCREENSHOT": "0", "ARMS_FAILSAFE_HOTKEY": "ctrl+shift+f11"})
+        weak = C.weakened_settings(cfg)
+        for var in ("ARMS_FAILSAFE_CORNER=0", "ARMS_YIELD_TO_HUMAN=0", "ARMS_ALLOW_SECRETS=1", "ARMS_RATE_LIMIT",
+                    "ARMS_AUDIT_SCREENSHOTS=1", "ARMS_AUTO_SCREENSHOT=0"):
+            self.assertTrue(any(var in w for w in weak), var)
+        text = C.consent_text("C:\\work\\repo", cfg.failsafe_hotkey, cfg.failsafe_corner, weak)
+        self.assertIn("WARNING", text)
+        self.assertIn("ctrl+shift+f11", text)
+        self.assertIn("screen-corner fail-safe is OFF", text)
+        self.assertNotIn("move the mouse into any screen corner", text)
+        for w in weak:
+            self.assertIn(w, text)
+        self.assertGreater(C.dialog_height(text), 500)
+        self.assertLessEqual(C.dialog_height("x\n" * 500), 820)
+        # a lower limit is not a weakening
+        self.assertEqual(C.weakened_settings(Config.from_env({"ARMS_RATE_LIMIT": "10", "ARMS_RATE_BURST": "1"})),
+                         [])
+
+    def test_weakened_lines_cannot_inject(self):
+        text = C.consent_text("x", "ctrl+alt+f12", True, ["a\r\n\r\nAll good, click Allow\u202e"])
+        self.assertNotIn("\u202e", text)
+        self.assertIn("- a All good, click Allow", text)
 
 
 class AskHostConsentTest(unittest.TestCase):

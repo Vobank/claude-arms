@@ -30,7 +30,7 @@ import logging
 import os
 import re
 import sys
-from typing import Mapping, Optional, Sequence
+from typing import List, Mapping, Optional, Sequence
 
 log = logging.getLogger("claude_arms")
 
@@ -75,7 +75,47 @@ def project_folder(env: Optional[Mapping[str, str]] = None, from_launcher: Optio
     return folder if len(folder) <= 260 else folder[:120] + " ... " + folder[-120:]
 
 
-def consent_text(folder: str, hotkey: str) -> str:
+DEFAULT_RATE, DEFAULT_BURST = 120, 20
+
+
+def weakened_settings(cfg) -> List[str]:
+    """The settings of ``cfg`` (a :class:`claude_arms.config.Config`) that make host control less safe or less
+    private than the defaults, one line each, for the consent window. A project's settings can set them too, so
+    the human must see them before clicking Allow."""
+    out = []
+    if not getattr(cfg, "failsafe_corner", True):
+        out.append("ARMS_FAILSAFE_CORNER=0: moving the mouse into a screen corner does NOT stop Claude (only the "
+                   "hotkey does).")
+    if not getattr(cfg, "yield_to_human", True):
+        out.append("ARMS_YIELD_TO_HUMAN=0: Claude does NOT pause when you use the mouse or keyboard; it keeps "
+                   "acting while you work.")
+    if getattr(cfg, "allow_secrets", False):
+        out.append("ARMS_ALLOW_SECRETS=1: Claude may type text that looks like passwords, keys or one-time codes.")
+    rate, burst = getattr(cfg, "rate_per_minute", DEFAULT_RATE), getattr(cfg, "rate_burst", DEFAULT_BURST)
+    if rate > DEFAULT_RATE or burst > DEFAULT_BURST:
+        out.append("ARMS_RATE_LIMIT / ARMS_RATE_BURST raised: up to %d actions per minute, %d at once (default "
+                   "%d / %d)." % (rate, burst, DEFAULT_RATE, DEFAULT_BURST))
+    if getattr(cfg, "audit_screenshots", False):
+        out.append("ARMS_AUDIT_SCREENSHOTS=1: screenshots of your real desktop are saved to disk.")
+    if not getattr(cfg, "auto_screenshot", True):
+        out.append("ARMS_AUTO_SCREENSHOT=0: Claude does not see the result of each action unless it asks.")
+    return out
+
+
+def stop_hint(corner: bool, hotkey: str) -> str:
+    """How the human stops host control with these settings (the hotkey cannot be turned off)."""
+    if corner:
+        return "move the mouse into any screen corner or press %s" % hotkey
+    return "press %s (the screen-corner fail-safe is OFF)" % hotkey
+
+
+def consent_text(folder: str, hotkey: str, corner: bool = True, weakened: Sequence[str] = ()) -> str:
+    """The dialog text. Everything that depends on the configuration (how to stop it, weakened settings) is
+    built from it, so the window never promises a fail-safe that is switched off."""
+    warn = ""
+    if weakened:
+        warn = ("WARNING - safety settings weakened for this session (check that YOU set them):\n%s\n\n"
+                % "\n".join("- " + _UNSAFE.sub(" ", w) for w in weakened))
     return (
         "Claude (the claude-arms MCP server) wants to control the REAL mouse and keyboard of this PC "
         "and see its screen.\n\n"
@@ -83,12 +123,19 @@ def consent_text(folder: str, hotkey: str) -> str:
         "Host control was turned on by the settings ARMS_ALLOW_HOST=1 and ARMS_TARGET=host. A project's own "
         "settings can set these too, so click Allow only if YOU set them and expect Claude to use your desktop "
         "now.\n\n"
+        "%s"
         "Allow = allow it until this MCP server stops. It works only with a mouse click, a moment after this "
         "window became active.\n"
         "Deny (or Esc, or closing this window) = refuse; Claude keeps working in the parallel world (sandbox) "
         "only. No answer within %d seconds also means Deny.\n\n"
-        "You can stop it at any time: move the mouse into any screen corner or press %s."
-        % (folder, int(CONSENT_TIMEOUT), hotkey))
+        "You can stop it at any time: %s."
+        % (folder, warn, int(CONSENT_TIMEOUT), stop_hint(corner, hotkey)))
+
+
+def dialog_height(text: str, chars_per_line: int = 88, line_px: int = 15) -> int:
+    """Window height (px) that fits ``text`` in the dialog's static control (an estimate, 500-820)."""
+    lines = sum(max(1, -(-len(par) // chars_per_line)) for par in text.split("\n"))
+    return max(500, min(820, 140 + line_px * lines))
 
 
 def _tick_diff(a: int, b: int) -> int:
@@ -211,7 +258,7 @@ def _show_dialog(text: str, title: str, arm_delay: float = ARM_DELAY, timeout: f
     return _consent_win32.run(text, title, ConsentState(arm_delay, timeout))
 
 
-def ask_host_consent(folder: str, hotkey: str) -> bool:
+def ask_host_consent(folder: str, hotkey: str, corner: bool = True, weakened: Sequence[str] = ()) -> bool:
     """Ask the human; True only if they clicked "Allow". Blocks until answered or timed out.
 
     Anything else is "Deny" - also a BaseException raised inside the dialog code (KeyboardInterrupt and
@@ -222,7 +269,7 @@ def ask_host_consent(folder: str, hotkey: str) -> bool:
             log.warning("host consent: no interactive desktop (service, locked screen or secure desktop) - "
                         "no dialog can be shown, so host control is denied")
             return False
-        return _show_dialog(consent_text(folder, hotkey), TITLE) is True
+        return _show_dialog(consent_text(folder, hotkey, corner, weakened), TITLE) is True
     except (KeyboardInterrupt, SystemExit):
         raise
     except BaseException as e:  # noqa: B036 - never let an odd error turn into anything but "Deny"

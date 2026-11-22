@@ -12,7 +12,7 @@ import itertools
 from ctypes import wintypes as W
 
 from .consent import (ALLOW_LABEL, ALLOW_WAIT_LABEL, DENY, DENY_LABEL, DROP, WM_KEYFIRST, WM_KEYLAST,
-                      WM_MOUSEFIRST, WM_MOUSELAST, ConsentState)
+                      WM_MOUSEFIRST, WM_MOUSELAST, ConsentState, dialog_height)
 
 LRESULT = ctypes.c_ssize_t
 WNDPROC = ctypes.WINFUNCTYPE(LRESULT, W.HWND, W.UINT, W.WPARAM, W.LPARAM)
@@ -26,7 +26,7 @@ WS_EX_DLGMODALFRAME, WS_EX_TOPMOST, WS_EX_APPWINDOW = 0x00000001, 0x00000008, 0x
 SS_LEFT, SS_NOPREFIX, BS_PUSHBUTTON, BN_CLICKED = 0x0000, 0x0080, 0x0000, 0
 SW_SHOWNORMAL, SM_CXSCREEN, SM_CYSCREEN, COLOR_BTNFACE, DEFAULT_GUI_FONT = 1, 0, 1, 15, 17
 ID_ALLOW, ID_DENY, ID_TIMER = 101, 102, 1
-WIDTH, HEIGHT = 660, 500
+WIDTH = 660  # the height follows the text (consent.dialog_height): weakened settings add lines
 
 _counter = itertools.count(1)
 
@@ -85,6 +85,7 @@ def run(text: str, title: str, state: ConsentState) -> bool:
     hinst = k32.GetModuleHandleW(None)
     cls_name = "claude-arms-consent-%d" % next(_counter)
     ctl = {"allow": None, "deny": None}
+    HEIGHT = dialog_height(text)  # noqa: N806 - replaces the old module constant
 
     def set_allow(enabled: bool) -> None:
         h = ctl["allow"]

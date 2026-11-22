@@ -43,7 +43,12 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
   folder Claude Code was started in (recorded by the launchers as `ARMS_LAUNCH_CWD`, stripped of line breaks and
   bidi characters; the variable is trusted only when the server was started with the launchers' own
   `--from-launcher` flag, since the launchers always overwrite it - otherwise `CLAUDE_PROJECT_DIR` or the
-  working directory is shown). It is a custom Win32 window (`claude_arms/_consent_win32.py`; the rules are in
+  working directory is shown). Everything in the text that depends on the configuration is built from it
+  (`consent.consent_text`, `consent.weakened_settings`): how to stop host control (the corner is not offered
+  when `ARMS_FAILSAFE_CORNER=0`), and a WARNING block listing each setting that weakens the defaults -
+  `ARMS_FAILSAFE_CORNER=0`, `ARMS_YIELD_TO_HUMAN=0`, `ARMS_ALLOW_SECRETS=1`, a rate limit or burst above 120/20,
+  `ARMS_AUDIT_SCREENSHOTS=1`, `ARMS_AUTO_SCREENSHOT=0` - since a repository's settings can set those too; the
+  window grows with the text. `set_target host` tells the model the same. It is a custom Win32 window (`claude_arms/_consent_win32.py`; the rules are in
   `consent.ConsentState` and unit-tested) rather than `MessageBoxW`, whose "Yes" has the accelerator Y: no label
   has an accelerator and the text is `SS_NOPREFIX`; every keyboard message is dropped (the keyboard can never
   allow; Esc denies); **Allow** is disabled until the window has been active for 1.5 s and is disabled again when
