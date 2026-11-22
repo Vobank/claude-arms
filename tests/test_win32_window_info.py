@@ -311,6 +311,77 @@ class FolderLookupTest(unittest.TestCase):
             self.assertFalse(E.usable_folder(path), path)
         self.assertIn(E.hide_file_ext(), (True, False, None))
 
+    def setUp(self):
+        from claude_arms import _exts_win32 as E
+        E._reset_lookups()
+        self.addCleanup(E._reset_lookups)
+
+    def test_removable_cd_rom_and_cloud_only_folders_are_not_looked_into(self):
+        """Review #12: a removable / CD-ROM drive or a folder whose contents are elsewhere (cloud-only, offline) could
+        stall the listing - such folders count as unknown (fake drive types and attributes)."""
+        from claude_arms import _exts_win32 as E
+        drives = {"C:\\": 3, "R:\\": 6, "E:\\": 2, "F:\\": 5, "N:\\": 4}
+        attrs = {"C:\\d": 0x10, "R:\\d": 0x10, "E:\\d": 0x10, "F:\\d": 0x10, "N:\\d": 0x10, "C:\\file": 0x20,
+                 "C:\\cloud": 0x10 | 0x400000, "C:\\offline": 0x10 | 0x1000, "C:\\recall": 0x10 | 0x40000,
+                 "C:\\pinned": 0x10 | 0x80000}
+        with mock.patch.object(E, "_drive_type", lambda root: drives.get(root, 0)), \
+                mock.patch.object(E, "_attributes", attrs.get):
+            for path, ok in (("C:\\d", True), ("R:\\d", True), ("E:\\d", False), ("F:\\d", False), ("N:\\d", False),
+                             ("C:\\file", False), ("C:\\missing", False), ("C:\\cloud", False),
+                             ("C:\\offline", False), ("C:\\recall", False), ("C:\\pinned", True)):
+                self.assertIs(E.usable_folder(path), ok, path)
+
+    def test_folder_lookups_are_cached_and_bounded_in_time(self):
+        """Review #12 (c): one action reads the window in front several times - a listing is kept for a moment; a
+        lookup that stalls counts as unknown after LOOKUP_TIMEOUT, and while it is stuck others are unknown at once."""
+        import threading
+        import time
+        from claude_arms import _exts_win32 as E
+        calls = []
+
+        def listing(folder, name):
+            calls.append((folder, name))
+            return [name + ".txt"]
+        with mock.patch.object(E, "_list_named", listing):
+            for _ in range(3):
+                self.assertEqual(E.named_files("C:\\d", "run"), ["run.txt"])
+            self.assertEqual(E.named_files("C:\\D", "RUN"), ["run.txt"])  # case-insensitive, like the file system
+            self.assertEqual(calls, [("C:\\d", "run")])
+            self.assertEqual(E.named_files("C:\\d", "notes"), ["notes.txt"])
+            with mock.patch.object(E, "CACHE_SECONDS", 0.0):
+                E.named_files("C:\\d", "run")
+            self.assertEqual(len(calls), 3)
+        release = threading.Event()
+
+        def stuck(folder, name):
+            release.wait(5)
+            return ["run.bat"]
+        with mock.patch.object(E, "_list_named", stuck), mock.patch.object(E, "LOOKUP_TIMEOUT", 0.2), \
+                mock.patch.object(E, "_folder_ok", lambda path: True):
+            t = time.monotonic()
+            self.assertIsNone(E.named_files("E:\\d", "run"))  # unknown: a bare name fails closed
+            self.assertLess(time.monotonic() - t, 1.0)
+            t = time.monotonic()
+            self.assertIsNone(E.named_files("C:\\d", "other"))
+            self.assertIs(E.usable_folder("C:\\d"), False)
+            self.assertLess(time.monotonic() - t, 0.1)  # while one is stuck: unknown at once
+            release.set()
+            for _ in range(50):
+                if not E._lookup_stuck[0]:
+                    break
+                time.sleep(0.02)
+            self.assertEqual(E._lookup_stuck[0], 0)
+            E._reset_lookups()
+            self.assertIs(E.usable_folder("C:\\d"), True)
+        # the total time spent waiting is bounded too
+        with mock.patch.object(E, "_list_named", lambda f, n: time.sleep(0.15) or []), \
+                mock.patch.object(E, "LOOKUP_BUDGET", 0.25):
+            t = time.monotonic()
+            got = [E.named_files("C:\\d", "n%d" % i) for i in range(10)]
+            self.assertLess(time.monotonic() - t, 0.8)
+            self.assertEqual(got[:2], [[], []])
+            self.assertEqual(got[-1], None)
+
 
 class KnownFolderMapTest(unittest.TestCase):
     """Review #12: the map of known folders by the names an address bar shows (pure functions; one read-only call)."""
