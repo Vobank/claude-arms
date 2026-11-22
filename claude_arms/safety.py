@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import fnmatch
 import math
 import os
 import re
@@ -195,20 +196,31 @@ _SHIFT_KEYS = frozenset({"shift", "lshift", "rshift"})
 _OTHER_MODS = frozenset({"ctrl", "lctrl", "rctrl", "alt", "lalt", "ralt", "altgr", "win", "rwin"})
 
 
-def spell_keys(combos: Sequence[Sequence[str]], prefix: str = "") -> str:
+# Put into the spelled text where a key could have moved the caret or edited text in a way that is not
+# modelled (home, arrows, delete, ctrl+backspace, any ctrl/alt/win shortcut) and where a click may have moved the
+# caret. Text around it may be in any order on screen, so check_host_text then also looks for the parts of a
+# command in any order.
+EDIT_MARK = "\x00"
+
+
+def spell_keys(combos: Sequence[Sequence[str]], prefix: str = "", mark_edits: bool = False) -> str:
     """``prefix`` followed by the text that pressing ``combos`` types (US layout), for the checks.
 
     Single keys and shift+key produce characters, backspace deletes one, shortcuts with ctrl/alt/win
-    type nothing. A heuristic: other layouts (AltGr), IMEs and dead keys are not modelled.
+    type nothing. A heuristic: other layouts (AltGr), IMEs and dead keys are not modelled. With
+    ``mark_edits`` every key that types nothing (other than plain backspace) adds :data:`EDIT_MARK`.
     """
     out = list(prefix)
+    mark = [EDIT_MARK] if mark_edits else []
     for combo in combos:
         names = list(combo)
         if any(n in _OTHER_MODS for n in names):
+            out += mark
             continue
         shift = any(n in _SHIFT_KEYS for n in names)
         rest = [n for n in names if n not in _SHIFT_KEYS]
         if len(rest) != 1:
+            out += mark
             continue
         k = rest[0]
         if k == "backspace":
@@ -222,6 +234,8 @@ def spell_keys(combos: Sequence[Sequence[str]], prefix: str = "") -> str:
             out.append(_SPELL[k])
         elif len(k) == 1:
             out.append(k)
+        else:
+            out += mark
     return "".join(out)
 
 
@@ -259,7 +273,7 @@ def check_host_combos(combos: Sequence[Sequence[str]], foreground_class: Optiona
 def check_host_keys(combos: Sequence[Sequence[str]], foreground_class: Optional[str]) -> None:
     """:func:`check_host_combos` plus the typed-command check on keys spelled out one by one."""
     check_host_combos(combos, foreground_class)
-    spelled = spell_keys(combos)
+    spelled = spell_keys(combos, mark_edits=True)
     if spelled:
         check_host_text(spelled)
 
@@ -268,7 +282,8 @@ def check_host_keys(combos: Sequence[Sequence[str]], foreground_class: Optional[
 # Pattern based - a heuristic against accidents and simple tricks, not a sandbox: a determined
 # obfuscation (variables, encoded commands, scripts written to disk) gets past it.
 _POWER_COMMANDS = [
-    re.compile(r"(?i)shutdown(?:\.exe)?\s*[/-]"),        # shutdown /s, shutdown/l, shutdown -r, psshutdown -k
+    # shutdown /s, shutdown/l, shutdown -r, psshutdown -k, & (shutdown) -s (after quotes were dropped)
+    re.compile(r"(?i)shutdown(?:\.exe)?[)\]}\s]*[/-]"),
     re.compile(r"(?i)\bshutdown\.exe\b"),
     re.compile(r"(?i)\bpsshutdown(?:64)?(?:\.exe)?\b"),
     re.compile(r"(?i)\b(?:stop|restart)-computer\b"),
@@ -282,7 +297,7 @@ _POWER_COMMANDS = [
     re.compile(r"(?i)\bslidetoshutdown(?:\.exe)?\b"),
     re.compile(r"(?i)\bsetsuspendstate\b"),
     re.compile(r"(?i)\bwin32shutdown(?:tracker)?\b"),
-    re.compile(r"(?i)\bexitwindowsex\b"),
+    re.compile(r"(?i)(?:\b|sh)exitwindowsex\b"),  # also rundll32 shell32.dll,SHExitWindowsEx 1
     re.compile(r"(?i)\binitiatesystemshutdown(?:ex)?\b"),
     # WMI / CIM: (Get-WmiObject Win32_OperatingSystem).Shutdown(), Invoke-CimMethod ... -MethodName Reboot,
     # wmic os call shutdown
@@ -293,40 +308,83 @@ _POWER_COMMANDS = [
     re.compile(r"(?i)3080f90d-d7ad-11d9-bd98-00080e3ae7c2"),
 ]
 
-_DASHES = {ord(c): "-" for c in "\u2010\u2011\u2012\u2013\u2014\u2015\u2212\ufe58\ufe63\uff0d"}
-_QUOTES = {ord(c): "'" for c in "\u2018\u2019\u201a\u201b\u201c\u201d\u201e\u201f\u2032\u2033\u00b4"}
-_INVISIBLE = re.compile("[\u00ad\u034f\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]")
+_DASHES = {ord(c): "-" for c in "‐‑‒–—―−﹘﹣－"}
+_QUOTES = {ord(c): "'" for c in "‘’‚‛“”„‟′″´"}
+_INVISIBLE = re.compile("[­͏؜᠎​-‏‪-‮⁠-⁤⁦-⁩﻿]")
 _CONCAT = re.compile(r"['\"]\s*\+\s*['\"]")  # 'shut'+'down', "Stop-" + "Computer"
+_EMPTY_SUBSTRING = re.compile(r"%[^%\r\n]*:~-?\d+,0%")  # cmd: shut%windir:~0,0%down
 _ESCAPES = re.compile(r"[\^`\"']")
+
+# Command lookups with wildcards reach a power command without spelling its name: &(gcm Stop-Comp*),
+# & (Get-Command *-Computer), & (ls $env:windir\system32\shut*.exe).
+_LOOKUP = re.compile(r"(?i)\b(?:gcm|get-command|gal|get-alias|gci|get-childitem|ls|dir|gi|get-item|rvpa|"
+                     r"resolve-path|where(?:\.exe)?)\b")
+_WILDCARD_WORD = re.compile(r"[^\s()\[\]{};|&,'\"`$=]*[*?][^\s()\[\]{};|&,'\"`$=]*")
+_POWER_NAMES = ("shutdown", "shutdown.exe", "stop-computer", "restart-computer", "logoff", "logoff.exe",
+                "tsdiscon", "tsdiscon.exe", "rwinsta", "rwinsta.exe", "psshutdown", "psshutdown.exe",
+                "psshutdown64", "psshutdown64.exe", "slidetoshutdown", "slidetoshutdown.exe")
+
+# Used where the text may have been edited in an unmodelled way (EDIT_MARK): the parts of a command in any order.
+_ANY_ORDER_NEEDS_SWITCH = re.compile(r"(?i)shutdown")
+_SWITCH = re.compile(r"(?i)(?:^|[\s(),;&|])[/-][a-z?](?![a-z])")
+_ANY_ORDER_PAIRS = ((re.compile(r"(?i)\b(?:stop|restart)-"), re.compile(r"(?i)computer")),)
 
 
 def normalize_command(text: str) -> str:
     """Text as a shell would read it, for matching: NFKC (fullwidth letters), Unicode dashes and quotes
-    (PowerShell accepts them), invisible characters removed, string concatenation joined, cmd/PowerShell
-    escapes and quotes dropped."""
+    (PowerShell accepts them), invisible characters removed, string concatenation joined, cmd's empty
+    substrings (``%windir:~0,0%``) removed, cmd/PowerShell escapes and quotes dropped."""
     t = unicodedata.normalize("NFKC", text)
     t = t.translate(_DASHES).translate(_QUOTES)
     t = _INVISIBLE.sub("", t)
     t = _CONCAT.sub("", t)
+    t = _EMPTY_SUBSTRING.sub("", t)
     return _ESCAPES.sub("", t)
+
+
+def _wildcard_lookup(norm: str) -> bool:
+    """A command lookup (gcm, Get-Command, ls, ...) whose wildcard pattern matches a power command's name."""
+    if not _LOOKUP.search(norm):
+        return False
+    for word in _WILDCARD_WORD.findall(norm):
+        name = re.split(r"[\\/:]", word)[-1].lower()
+        if len(name.replace("*", "").replace("?", "")) < 2:
+            continue  # "*" alone, "s*": too unspecific to tell (and too common)
+        if any(fnmatch.fnmatchcase(p, name) for p in _POWER_NAMES):
+            return True
+    return False
+
+
+def _power_command(text: str) -> bool:
+    joined = normalize_command(text.replace(EDIT_MARK, ""))
+    if any(pat.search(joined) for pat in _POWER_COMMANDS) or _wildcard_lookup(joined):
+        return True
+    if EDIT_MARK not in text:
+        return False
+    # The caret may have moved (home, arrows, a click) or text may have been edited (ctrl+backspace, delete):
+    # what is on screen can be the pieces in another order, so a power keyword plus a switch anywhere counts.
+    spaced = normalize_command(text.replace(EDIT_MARK, " "))
+    if _ANY_ORDER_NEEDS_SWITCH.search(joined) and _SWITCH.search(spaced):
+        return True
+    return any(a.search(spaced) and b.search(spaced) for a, b in _ANY_ORDER_PAIRS)
 
 
 def check_host_text(text: str, earlier: bool = False) -> None:
     """Refuse typing commands that would shut down / restart / sign out of / lock the real computer."""
-    norm = normalize_command(text)
-    for pat in _POWER_COMMANDS:
-        if pat.search(norm):
-            raise SafetyError("refused on the user's real desktop: the text%s looks like a command that shuts "
-                              "down, restarts, signs out or locks the computer."
-                              % (" (together with what was typed earlier)" if earlier else "") + _ASK_USER)
+    if _power_command(text):
+        raise SafetyError("refused on the user's real desktop: the text%s looks like a command that shuts "
+                          "down, restarts, signs out or locks the computer."
+                          % (" (together with what was typed earlier)" if earlier else "") + _ASK_USER)
 
 
 class HostTypingTail:
     """The last :attr:`SIZE` characters typed or spelled on the host, across calls.
 
     A command split over several ``type_text`` / ``press_keys`` calls ("shut", then "down /l") is
-    checked as a whole. Still a heuristic: clicks and focus changes are not tracked, so the tail may
-    join text from different fields (which only makes the check stricter).
+    checked as a whole. Keys that may move the caret or edit text in a way that is not modelled (home, arrows,
+    delete, ctrl/alt shortcuts) and clicks (:meth:`mark`) leave an :data:`EDIT_MARK`; while one is in the tail,
+    the parts of a command count in any order (``/s``, home, ``shutdown``). Still a heuristic: focus changes
+    are not tracked, so the tail may join text from different fields (which only makes the check stricter).
     """
 
     SIZE = 256
@@ -344,13 +402,18 @@ class HostTypingTail:
 
     def check_keys(self, combos: Sequence[Sequence[str]]) -> str:
         """Check what ``combos`` type after the tail; return the new tail text (pass it to :meth:`add`)."""
-        own = spell_keys(combos)
+        own = spell_keys(combos, mark_edits=True)
         if own:
             check_host_text(own)
-        combined = spell_keys(combos, self.text)
+        combined = spell_keys(combos, self.text, mark_edits=True)
         if self.text and combined:
             check_host_text(combined, earlier=True)
         return combined
+
+    def mark(self) -> None:
+        """A click or drag on the host: the caret may have moved."""
+        if self.text and not self.text.endswith(EDIT_MARK):
+            self.add(self.text + EDIT_MARK)
 
     def add(self, combined: str) -> None:
         self.text = combined[-self.SIZE:]

@@ -542,6 +542,42 @@ class DenylistTest(Base):
         with self.assertRaises(ToolError):
             s.call("type_text", {"text": "Computer", "screenshot": False})
 
+    def test_caret_moves_and_edits_cannot_reorder_a_command(self):
+        # The reviewer's repros: the pieces typed out of order, then put in order on screen by editing keys.
+        s = self.host_session()
+        with self.assertRaises(ToolError):
+            s.call("press_keys", {"keys": "space slash s home s h u t d o w n", "screenshot": False})
+        s = self.host_session()
+        s.call("type_text", {"text": " /s -t 0", "screenshot": False})
+        s.call("screenshot", {})
+        s.call("press_keys", {"keys": "home", "screenshot": False})
+        s.call("screenshot", {})
+        with self.assertRaises(ToolError):
+            s.call("type_text", {"text": "shutdown", "screenshot": False})
+        s = self.host_session()
+        s.call("type_text", {"text": "shutdown xx", "screenshot": False})
+        s.call("screenshot", {})
+        with self.assertRaises(ToolError):
+            s.call("press_keys", {"keys": "ctrl+backspace slash s", "screenshot": False})
+        self.assertNotIn("shutdown /s", self.host.typed)
+
+    def test_a_click_may_move_the_caret_too(self):
+        s = self.host_session()
+        s.call("type_text", {"text": " /r /t 0", "screenshot": False})
+        s.call("screenshot", {})
+        s.call("click", {"x": 100, "y": 100, "screenshot": False})
+        s.call("screenshot", {})
+        with self.assertRaises(ToolError):
+            s.call("type_text", {"text": "shutdown", "screenshot": False})
+        s = self.host_session()  # ordinary editing stays possible
+        s.call("type_text", {"text": "The shutdown went fine.", "screenshot": False})
+        s.call("screenshot", {})
+        s.call("click", {"x": 100, "y": 100, "screenshot": False})
+        s.call("screenshot", {})
+        s.call("press_keys", {"keys": "home ctrl+right", "screenshot": False})
+        s.call("screenshot", {})
+        s.call("type_text", {"text": "re-think: the restart worked", "screenshot": False})
+
     def test_spelled_secrets_are_refused_everywhere(self):
         keys = "p a s s w o r d shift+semicolon space shift+h u n t e r 2 shift+1"
         for s in (self.session(), self.host_session()):

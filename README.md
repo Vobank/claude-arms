@@ -162,8 +162,11 @@ Environment variables, read when the MCP server starts. Out-of-range numbers are
   back does not forget your input from meanwhile, and Claude must take a fresh host screenshot before it acts.
 - Host denylist: `win+l`, `win+x`, `ctrl+alt+delete`, `alt+f4` on the desktop/taskbar (re-checked right before
   sending), and typed shutdown/restart/sign-out/lock commands are refused on the real desktop - also when spelled
-  key by key (shift, numpad, backspace), written with Unicode dashes/quotes or split over several calls. It is a
-  heuristic: a determined obfuscation gets past it.
+  key by key (shift, numpad, backspace), written with Unicode dashes/quotes, concatenated (`('shut'+'down')`),
+  looked up by wildcard (`&(gcm Stop-Comp*)`), split over several calls, or put together out of order with
+  editing keys or clicks (after `home`, arrows, `ctrl+backspace`, any ctrl/alt shortcut or a click, a power
+  command name plus a switch anywhere in the recent text is refused). It is a heuristic: a determined obfuscation
+  gets past it.
 - Secret heuristics refuse to type text that looks like a password, key, PIN or one-time code, also when it is
   spelled out with `press_keys` (a heuristic, not a guarantee).
 - Audit log of every action; on the host typed text and pressed keys are stored only as length + a keyed

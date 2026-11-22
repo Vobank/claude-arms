@@ -510,7 +510,11 @@ class Session:
                for m in mods):
             raise ToolError("modifiers may only contain ctrl, alt, shift, win")
 
+        host = self.target == "host"
+
         def do(be: Backend, abort) -> str:
+            if host:
+                self.host_tail.mark()  # the caret may move: later text counts in any order (denylist)
             be.click(px, py, button, count, mods)
             return "%s%s-clicked at (%g, %g)%s." % ("double " if count == 2 else "", button, x, y,
                                                     " with " + "+".join(mods) if mods else "")
@@ -535,7 +539,11 @@ class Session:
         if button not in BUTTONS:
             raise ToolError("button must be left, right or middle")
 
+        host = self.target == "host"
+
         def do(be: Backend, abort) -> str:
+            if host:
+                self.host_tail.mark()
             be.drag(p1[0], p1[1], p2[0], p2[1], button, abort=abort)
             return "Dragged from (%g, %g) to (%g, %g)." % (x, y, x2, y2)
         return self._act("drag", args, do)

@@ -356,6 +356,42 @@ class HostDenylistTest(unittest.TestCase):
                      "computer: stop", "WMI is a management API", "reset the session timer"):
             S.check_host_text(text)
 
+    def test_parenthesised_concatenated_and_looked_up_commands(self):
+        for text in ('& ("shutdown") -s -t 0', "& ('shut'+'down') /s", "& ( 'shut' + \"down\" ) -r",
+                     "&(gcm Stop-Comp*)", "& (Get-Command *-Computer)", "&(gcm Res*-Comp*) -Force",
+                     "& (ls C:\\Windows\\System32\\shut*.exe) /s", "& (gci $env:windir/system32/shutd?wn.exe)",
+                     "rundll32 shell32.dll,SHExitWindowsEx 1", 'cmd /c "shut%windir:~0,0%down /s"',
+                     "[shutdown] /s", "{shutdown} -l"):
+            with self.assertRaises(S.SafetyError, msg=repr(text)):
+                S.check_host_text(text)
+        for text in ("gcm notepad*", "ls *.txt", "dir s*", "Get-Command Get-*", "gcm *", "(shutdown) went fine",
+                     "Get-ChildItem *-computer-notes.md"):
+            S.check_host_text(text)
+
+    def test_any_order_after_an_edit_key(self):
+        for spec in ("space slash s home s h u t d o w n", "space minus r left left left s h u t d o w n",
+                     "s h u t d o w n space x x ctrl+backspace slash l", "c o m p u t e r home s t o p minus",
+                     "space slash s ctrl+a s h u t d o w n"):
+            self.refused_keys(spec)
+        t = S.HostTypingTail()
+        t.add_text(" /s -t 0")
+        t.add(t.check_keys(K.parse_keys("home")))
+        with self.assertRaises(S.SafetyError):
+            t.check_text("shutdown")
+        t = S.HostTypingTail()
+        t.add_text("-l")
+        t.mark()  # a click
+        with self.assertRaises(S.SafetyError):
+            t.check_text("shutdown")
+        # without an edit key the order still matters, and ordinary prose passes after one
+        S.check_host_text(" /s shutdown")
+        for spec in ("s h u t d o w n home shift+t h e space", "h o m e space r e minus t h i n k home"):
+            self.keys(spec)
+        t = S.HostTypingTail()
+        t.add_text("Shutdown planned")
+        t.mark()
+        t.check_text(" for re-thinking - see the notes")
+
     def test_typing_tail_catches_commands_split_over_calls(self):
         t = S.HostTypingTail()
         t.check_text("shut")

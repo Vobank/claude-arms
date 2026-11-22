@@ -101,8 +101,16 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
   `'shut'+'down'` joined, cmd/PowerShell escapes and quotes dropped. Keys pressed one by one are turned into the
   text they type (`safety.spell_keys`: shifted letters and symbols, numpad digits and operators, backspace), and
   the last 256 characters typed or spelled on the host are kept across calls, so `shut` followed by `down /l`
-  in a later call is refused too. **This remains a heuristic**: variables, encoded commands, scripts written to
-  disk, other keyboard layouts or a shell tool outside claude-arms get past it.
+  in a later call is refused too. Keys that may move the caret or edit text in a way that is not modelled
+  (`home`, arrows, `delete`, `ctrl+backspace`, any ctrl/alt/win shortcut) and host clicks/drags leave an edit
+  mark in that text; while a mark is in the last 256 characters, the pieces count in any order - `shutdown`
+  anywhere plus a switch (`/s`, `-r`, ...) anywhere, or `stop-`/`restart-` plus `computer` - so ` /s`, `home`,
+  `shutdown` or `shutdown xx`, `ctrl+backspace`, `/s` are refused. Parentheses or brackets between the name and
+  the switch (`& ("shutdown") -s`), `SHExitWindowsEx`, cmd's empty substrings (`shut%windir:~0,0%down`) and
+  command lookups whose wildcard matches a power command (`&(gcm Stop-Comp*)`, `& (Get-Command *-Computer)`,
+  `ls ...\shut*.exe`; patterns with fewer than two literal characters are not judged) are caught as well.
+  **This remains a heuristic**: variables, encoded commands, scripts written to disk, other keyboard layouts,
+  pasting, or a shell tool outside claude-arms get past it.
 - **Secret heuristics** (`safety.looks_secret`, `safety.secret_guard`): `type_text` refuses text that looks like
   a credential (known token formats, `password:`/`pass:`/`pwd=`/"password is ...", PINs, OTP/2FA codes, long
   random strings) unless `ARMS_ALLOW_SECRETS=1`. `press_keys` is checked on the text its keys spell
