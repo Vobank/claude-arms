@@ -1,0 +1,235 @@
+"""The host-consent window: its rules (ConsentState) and ask_host_consent, all without a real window.
+
+No test here creates a window or sends input: ``consent._show_dialog`` is mocked (or hits the trap in
+tests/__init__.py) and the dialog's decisions are exercised on ConsentState with synthetic messages.
+"""
+
+import ast
+import os
+import re
+import unittest
+from unittest import mock
+
+import tests
+from claude_arms import consent as C
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+WM_KEYDOWN, WM_KEYUP, WM_CHAR, WM_SYSKEYDOWN, WM_SYSCHAR = 0x100, 0x101, 0x102, 0x104, 0x106
+WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_LBUTTONDBLCLK = 0x200, 0x201, 0x202, 0x203
+WM_NCLBUTTONDOWN, WM_PAINT, WM_TIMER = 0xA1, 0x0F, 0x113
+VK_RETURN, VK_SPACE, VK_ESCAPE, VK_Y, VK_A = 0x0D, 0x20, 0x1B, 0x59, 0x41
+
+
+def click(st, t_down, t_up, to_allow=True):
+    """A real click as the message loop sees it; returns the filter results for down and up."""
+    return st.filter(WM_LBUTTONDOWN, 1, t_down, to_allow), st.filter(WM_LBUTTONUP, 0, t_up, to_allow)
+
+
+class ConsentStateTest(unittest.TestCase):
+    def armed_state(self, shown=1000, active=1000):
+        st = C.ConsentState(arm_delay=1.5, timeout=120)
+        st.show(shown)
+        st.activated(active)
+        return st
+
+    def test_the_keyboard_can_never_allow(self):
+        st = self.armed_state()
+        now = 10000  # long after arming
+        for msg, vk in ((WM_KEYDOWN, VK_Y), (WM_CHAR, ord("y")), (WM_CHAR, ord("Y")), (WM_KEYDOWN, VK_RETURN),
+                        (WM_KEYDOWN, VK_SPACE), (WM_KEYUP, VK_SPACE), (WM_SYSKEYDOWN, VK_Y),
+                        (WM_SYSCHAR, ord("a")), (WM_KEYDOWN, VK_A)):
+            self.assertEqual(st.filter(msg, vk, now, to_allow=True), C.DROP, (hex(msg), vk))
+            self.assertEqual(st.filter(msg, vk, now, to_allow=False), C.DROP, (hex(msg), vk))
+        self.assertFalse(st.allow_clicked(now))
+        self.assertIsNone(st.result)
+
+    def test_escape_denies(self):
+        st = self.armed_state()
+        self.assertEqual(st.filter(WM_KEYDOWN, VK_ESCAPE, 1100, to_allow=False), C.DENY)
+
+    def test_allow_is_disabled_for_the_arm_delay(self):
+        st = self.armed_state(shown=1000, active=1000)
+        self.assertFalse(st.armed(1000))
+        self.assertFalse(st.armed(2499))
+        self.assertTrue(st.armed(2500))
+        self.assertEqual(click(st, 1200, 1300), (C.DROP, C.PASS))  # too early: the press never reaches it
+        self.assertFalse(st.allow_clicked(1300))
+        self.assertEqual(click(st, 2600, 2700), (C.PASS, C.PASS))
+        self.assertTrue(st.allow_clicked(2700))
+        self.assertIs(st.result, True)
+
+    def test_not_armed_until_the_window_is_active(self):
+        st = C.ConsentState(arm_delay=1.5, timeout=120)
+        st.show(1000)
+        self.assertFalse(st.armed(99999))  # shown but never activated (no foreground rights)
+        click(st, 99999, 100000)
+        self.assertFalse(st.allow_clicked(100000))
+        st.activated(200000)  # the human clicked the window: the delay starts now
+        self.assertFalse(st.armed(201000))
+        self.assertTrue(st.armed(201500))
+
+    def test_losing_activation_disarms_and_restarts_the_delay(self):
+        st = self.armed_state()
+        self.assertTrue(st.armed(3000))
+        st.filter(WM_LBUTTONDOWN, 1, 3000, True)
+        st.deactivated()  # another window popped up in front
+        self.assertFalse(st.armed(3100))
+        self.assertEqual(st.filter(WM_LBUTTONUP, 0, 3100, True), C.PASS)
+        self.assertFalse(st.allow_clicked(3100))
+        st.activated(4000)
+        self.assertFalse(st.armed(5000))
+        self.assertTrue(st.armed(5500))
+
+    def test_a_press_before_arming_does_not_count_when_released_after(self):
+        st = self.armed_state()
+        st.filter(WM_LBUTTONDOWN, 1, 2000, True)  # dropped: not armed yet
+        self.assertEqual(st.filter(WM_LBUTTONUP, 0, 2600, True), C.PASS)
+        self.assertFalse(st.allow_clicked(2600))
+
+    def test_bn_clicked_without_a_real_click_is_ignored(self):
+        st = self.armed_state()
+        # a posted WM_COMMAND / BM_CLICK never passes through the queue as button-down + button-up
+        self.assertFalse(st.allow_clicked(5000))
+        st.filter(WM_LBUTTONUP, 0, 5000, True)  # an up without a down
+        self.assertFalse(st.allow_clicked(5000))
+        click(st, 5000, 5100, to_allow=False)  # a click somewhere else in the window
+        self.assertFalse(st.allow_clicked(5100))
+        self.assertIsNone(st.result)
+
+    def test_a_click_is_used_once(self):
+        st = self.armed_state()
+        click(st, 5000, 5100)
+        self.assertTrue(st.allow_clicked(5100))
+        st.result = None
+        self.assertFalse(st.allow_clicked(5200))
+
+    def test_double_click_press_counts_like_a_press(self):
+        st = self.armed_state()
+        self.assertEqual(st.filter(WM_LBUTTONDBLCLK, 1, 5000, True), C.PASS)
+        st.filter(WM_LBUTTONUP, 0, 5050, True)
+        self.assertTrue(st.allow_clicked(5050))
+
+    def test_input_from_before_the_window_was_shown_is_ignored(self):
+        st = self.armed_state(shown=50000, active=50000)
+        for msg in (WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCLBUTTONDOWN):
+            self.assertEqual(st.filter(msg, 0, 49990, False), C.DROP, hex(msg))
+        self.assertEqual(st.filter(WM_MOUSEMOVE, 0, 50010, False), C.PASS)
+        unshown = C.ConsentState()
+        self.assertEqual(unshown.filter(WM_LBUTTONDOWN, 1, 5, False), C.DROP)
+
+    def test_other_messages_pass(self):
+        st = self.armed_state()
+        for msg in (WM_PAINT, WM_TIMER):
+            self.assertEqual(st.filter(msg, 0, 0, False), C.PASS)
+
+    def test_timeout(self):
+        st = C.ConsentState(arm_delay=1.5, timeout=120)
+        self.assertFalse(st.timed_out(10 ** 9))  # not shown yet
+        st.show(1000)
+        self.assertFalse(st.timed_out(120999))
+        self.assertTrue(st.timed_out(121000))
+
+    def test_tick_wraparound(self):
+        st = C.ConsentState(arm_delay=1.5, timeout=120)
+        st.show(0xFFFFFF00)
+        st.activated(0xFFFFFF00)
+        self.assertFalse(st.armed(0x100))      # 512 ms later, across the 32-bit wrap
+        self.assertTrue(st.armed(0x600))       # 1792 ms later
+        self.assertEqual(st.filter(WM_MOUSEMOVE, 0, 0x10, False), C.PASS)
+        self.assertFalse(st.timed_out(0x600))
+
+
+class DialogDesignTest(unittest.TestCase):
+    def test_no_accelerators_anywhere(self):
+        for label in (C.ALLOW_LABEL, C.ALLOW_WAIT_LABEL, C.DENY_LABEL, C.TITLE):
+            self.assertNotIn("&", label)
+        self.assertNotIn("Yes", C.ALLOW_LABEL + C.DENY_LABEL)  # no "Y" button to hit by accident
+
+    def test_arm_delay_and_timeout(self):
+        self.assertGreaterEqual(C.ARM_DELAY, 1.0)
+        self.assertLessEqual(C.ARM_DELAY, 2.0)
+        self.assertGreater(C.CONSENT_TIMEOUT, 10)
+        self.assertLessEqual(C.CONSENT_TIMEOUT, 600)
+
+    def test_window_code_uses_the_rules_and_no_message_box(self):
+        with open(os.path.join(ROOT, "claude_arms", "_consent_win32.py"), encoding="utf-8") as f:
+            src = f.read()
+        ast.parse(src)  # it must at least compile everywhere (it is only imported on Windows)
+        self.assertNotIn("MessageBox", src)
+        self.assertNotIn("IsDialogMessage", src)  # no dialog-manager keyboard handling (Enter, mnemonics)
+        for needed in ("state.filter(", "state.allow_clicked(", "state.activated(", "state.deactivated(",
+                       "state.timed_out(", "state.show(", "SS_NOPREFIX", "WS_DISABLED", "PM_REMOVE"):
+            self.assertIn(needed, src)
+        self.assertFalse(re.search(r'"[^"\n]*&[^"\n]*"', src), "no '&' mnemonic in any string")
+
+    def test_text(self):
+        text = C.consent_text(r"C:\work\repo", "ctrl+alt+f12")
+        self.assertIn(r"C:\work\repo", text)
+        self.assertIn("REAL mouse and keyboard", text)
+        self.assertIn("ctrl+alt+f12", text)
+        self.assertIn("mouse click", text)
+        self.assertIn("%d seconds" % int(C.CONSENT_TIMEOUT), text)
+
+
+class AskHostConsentTest(unittest.TestCase):
+    def test_only_a_true_from_the_window_counts(self):
+        for ret, want in ((True, True), (False, False), (None, False), (1, False), ("yes", False)):
+            with mock.patch.object(C, "interactive_session", return_value=True), \
+                    mock.patch.object(C, "_show_dialog", return_value=ret) as dlg:
+                self.assertIs(C.ask_host_consent(r"C:\work\repo", "ctrl+alt+f12"), want, ret)
+            text, title = dlg.call_args[0][:2]
+            self.assertIn(r"C:\work\repo", text)
+            self.assertEqual(title, C.TITLE)
+
+    def test_no_interactive_desktop_means_deny_without_a_window(self):
+        with mock.patch.object(C, "interactive_session", return_value=False), \
+                mock.patch.object(C, "_show_dialog", return_value=True) as dlg, \
+                self.assertLogs("claude_arms", "WARNING"):
+            self.assertFalse(C.ask_host_consent("x", "ctrl+alt+f12"))
+        dlg.assert_not_called()
+
+    def test_errors_mean_deny(self):
+        class Odd(BaseException):
+            pass
+        for exc in (OSError("boom"), RuntimeError("x"), Odd("odd")):
+            with mock.patch.object(C, "interactive_session", return_value=True), \
+                    mock.patch.object(C, "_show_dialog", side_effect=exc), \
+                    self.assertLogs("claude_arms", "WARNING"):
+                self.assertFalse(C.ask_host_consent("x", "ctrl+alt+f12"), exc)
+        with mock.patch.object(C, "interactive_session", side_effect=OSError("x")), \
+                self.assertLogs("claude_arms", "WARNING"):
+            self.assertFalse(C.ask_host_consent("x", "ctrl+alt+f12"))
+
+    def test_ctrl_c_is_passed_on(self):
+        with mock.patch.object(C, "interactive_session", return_value=True), \
+                mock.patch.object(C, "_show_dialog", side_effect=KeyboardInterrupt()):
+            with self.assertRaises(KeyboardInterrupt):
+                C.ask_host_consent("x", "ctrl+alt+f12")
+
+    def test_tests_cannot_reach_the_real_dialog(self):
+        before = len(tests.TRAP_HITS)
+        with mock.patch.object(C, "interactive_session", return_value=True), \
+                self.assertLogs("claude_arms", "WARNING") as logs:
+            self.assertFalse(C.ask_host_consent("x", "y"))
+        self.assertEqual(len(tests.TRAP_HITS), before + 1)
+        self.assertIn("RealDialogTrap", "\n".join(logs.output))
+        self.assertTrue(issubclass(tests.RealDialogTrap, BaseException))
+        self.assertFalse(issubclass(tests.RealDialogTrap, Exception))
+
+    def test_interactive_session_is_false_off_windows(self):
+        with mock.patch.object(C.sys, "platform", "linux"):
+            self.assertFalse(C.interactive_session())
+
+
+class ProjectFolderTest(unittest.TestCase):
+    def test_cannot_inject_lines(self):
+        f = C.project_folder({"ARMS_LAUNCH_CWD": "C:\\repo\r\n\r\nThis is safe, click Allow\u202e"})
+        self.assertNotIn("\n", f)
+        self.assertNotIn("\u202e", f)
+        self.assertLessEqual(len(C.project_folder({"ARMS_LAUNCH_CWD": "x" * 5000})), 260)
+        self.assertEqual(C.project_folder({"CLAUDE_PROJECT_DIR": "D:\\p"}), "D:\\p")
+
+
+if __name__ == "__main__":
+    unittest.main()

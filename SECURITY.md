@@ -36,22 +36,30 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
   needs both `ARMS_ALLOW_HOST=1` and `ARMS_TARGET=host` in the environment that starts Claude Code
   (`tools.Session.host_enabled`); `set_target host` cannot enable it at runtime (in any other server it refuses
   and tells the model to ask the user to restart with those settings).
-- **The human's own "Yes"** (`claude_arms/consent.py`): environment variables can come from a cloned
+- **The human's own "Allow"** (`claude_arms/consent.py`): environment variables can come from a cloned
   repository's `.claude/settings.json` or from a settings file that a tricked model wrote, so they only make the
-  host *possible*. On the first host activation in every server process a native `MessageBoxW` asks the person
-  at the keyboard (`MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_TOPMOST | MB_SETFOREGROUND`: "No" is the
-  default button, so a stray Enter refuses), explaining that Claude wants to control the real mouse and keyboard
-  and showing the folder Claude Code was started in (recorded by the launchers as `ARMS_LAUNCH_CWD`, stripped of
-  line breaks and bidi characters). Only "Yes" creates the host backend, starts the fail-safe and takes the
-  input baseline; the first action after it is refused until the model takes a screenshot. "No", closing the
-  dialog or any error refuses the host for the rest of the process (the dialog is not shown again, so a looping
-  model cannot nag the user into a click) and moves the target to the world. No environment variable or
-  argument skips the dialog and nothing in claude-arms answers it; the tests inject a fake and
-  `tests/__init__.py` replaces `MessageBoxW` so no test can show a real one. MCP elicitation was considered
+  host *possible*. On the first host activation in every server process a native topmost window asks the
+  person at the keyboard, explaining that Claude wants to control the real mouse and keyboard and showing the
+  folder Claude Code was started in (recorded by the launchers as `ARMS_LAUNCH_CWD`, stripped of line breaks and
+  bidi characters). It is a custom Win32 window (`claude_arms/_consent_win32.py`; the rules are in
+  `consent.ConsentState` and unit-tested) rather than `MessageBoxW`, whose "Yes" has the accelerator Y: no label
+  has an accelerator and the text is `SS_NOPREFIX`; every keyboard message is dropped (the keyboard can never
+  allow; Esc denies); **Allow** is disabled until the window has been active for 1.5 s and is disabled again when
+  it loses activation; input queued before the window was shown is flushed and older input messages are ignored;
+  and Allow counts only after a real button-down and button-up on it passed through the message queue while
+  armed (a posted `WM_COMMAND` or `BM_CLICK` alone is ignored). Only Allow creates the host backend, starts the
+  fail-safe and takes the input baseline; the first action after it is refused until the model takes a
+  screenshot. Deny, Esc, closing the window, no answer within 120 s, a session without an interactive desktop
+  (session 0, a non-visible window station, or no input desktop such as a locked screen; then no window is
+  shown) and any error - including a `BaseException` raised in the dialog code - refuse the host for the rest of
+  the process (the window is not shown again, so a looping model cannot nag the user into a click) and move the
+  target to the world. No environment variable or argument skips the window and nothing in claude-arms answers
+  it; the tests inject a fake, and `tests/__init__.py` replaces the window with a trap that raises a
+  `BaseException` subclass (so no `except Exception` can hide it) and records every hit. MCP elicitation was considered
   instead but not used: it needs a server-to-client request in the middle of a tool call, which this
   synchronous server does not do robustly, and the answer would pass through the client the model runs in.
   **What it does not do:** a model that also has a shell tool (Claude Code's Bash) can act on the desktop by
-  other means (PowerShell `SendKeys`, scripts, even pressing "Yes" itself). The dialog protects the arms path
+  other means (PowerShell `SendKeys`, scripts, even clicking Allow itself with injected mouse input). The dialog protects the arms path
   from accidental or injected escalation and from repository-supplied configuration; it is not a sandbox for
   the whole agent. Use Claude Code's permission settings to restrict the shell if that matters to you.
 - **Rate limiting** (`safety.RateLimiter`): token bucket, `ARMS_RATE_LIMIT` per minute, `ARMS_RATE_BURST` burst.
@@ -142,7 +150,7 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
 ## Residual risk
 
 Prompt injection cannot be fully prevented. Use the parallel world, keep your accounts out of the sandbox, do not
-enable host control for untrusted tasks, answer "No" to a host dialog you did not expect, and read the audit
+enable host control for untrusted tasks, answer "Deny" to a host dialog you did not expect, and read the audit
 log. The host gates protect the claude-arms path only: if Claude also has a shell tool, it can reach the desktop
 without claude-arms. The sandbox has network access (the host needs it
 to reach the agent), so a task can reach the internet from there. The sandbox flow is covered by unit tests with a

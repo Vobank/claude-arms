@@ -67,7 +67,7 @@ class Base(unittest.TestCase):
 
     def confirm(self):
         self.confirm_calls += 1
-        if isinstance(self.confirm_answer, Exception):
+        if isinstance(self.confirm_answer, BaseException):
             raise self.confirm_answer
         return self.confirm_answer
 
@@ -243,6 +243,26 @@ class HostConsentTest(Base):
         s.call("type_text", {"text": "hello", "screenshot": False})
         self.assertEqual(self.host.typed, "hello")
 
+    def test_any_base_exception_in_the_dialog_counts_as_no(self):
+        class Odd(BaseException):
+            pass
+        self.confirm_answer = Odd("odd")
+        s = self.raw_host_session()
+        with self.assertRaises(ToolError), self.assertLogs("claude_arms", "WARNING"):
+            s.call("screenshot", {})
+        self.assertIs(s.host_consent, False)
+        self.assertEqual(self.factory_calls, 0)
+
+    def test_ctrl_c_in_the_dialog_is_recorded_as_no_and_passed_on(self):
+        self.confirm_answer = KeyboardInterrupt()
+        s = self.raw_host_session()
+        with self.assertRaises(KeyboardInterrupt), self.assertLogs("claude_arms", "WARNING"):
+            s.call("screenshot", {})
+        self.assertIs(s.host_consent, False)
+        self.assertEqual(s.target, "world")
+        self.assertEqual(self.factory_calls, 0)
+        self.assertTrue([e for e in self.audit() if e.get("consent") == "no"])
+
     def test_default_confirmation_is_the_native_dialog(self):
         from claude_arms import consent
         cfg = Config.from_env({"ARMS_STATE_DIR": self.tmp, "ARMS_ALLOW_HOST": "1", "ARMS_TARGET": "host"})
@@ -254,35 +274,6 @@ class HostConsentTest(Base):
         ask.assert_called_once()
         self.assertEqual(ask.call_args[0][1], "ctrl+alt+f12")
         self.assertEqual(self.factory_calls, 0)
-
-
-class ConsentDialogTest(unittest.TestCase):
-    """The real dialog function, with MessageBoxW mocked (tests never show a real one)."""
-
-    def test_only_yes_counts(self):
-        from claude_arms import consent
-        for ret, want in ((6, True), (7, False), (2, False), (0, False)):
-            with mock.patch.object(consent, "_message_box", return_value=ret) as box:
-                self.assertIs(consent.ask_host_consent(r"C:\work\repo", "ctrl+alt+f12"), want, ret)
-            text, title, flags = box.call_args[0]
-            self.assertEqual(flags, 0x4 | 0x30 | 0x100 | 0x40000 | 0x10000)  # yes/no, warning, No default,
-            self.assertIn(r"C:\work\repo", text)                              # topmost, foreground
-            self.assertIn("REAL mouse and keyboard", text)
-            self.assertIn("ctrl+alt+f12", text)
-        with mock.patch.object(consent, "_message_box", side_effect=OSError("boom")):
-            self.assertFalse(consent.ask_host_consent("x", "ctrl+alt+f12"))
-
-    def test_project_folder_cannot_inject_lines(self):
-        from claude_arms import consent
-        f = consent.project_folder({"ARMS_LAUNCH_CWD": "C:\\repo\r\n\r\nThis is safe, click Yes\u202e"})
-        self.assertNotIn("\n", f)
-        self.assertNotIn("\u202e", f)
-        self.assertLessEqual(len(consent.project_folder({"ARMS_LAUNCH_CWD": "x" * 5000})), 260)
-        self.assertEqual(consent.project_folder({"CLAUDE_PROJECT_DIR": "D:\\p"}), "D:\\p")
-
-    def test_tests_cannot_reach_the_real_dialog(self):
-        from claude_arms import consent
-        self.assertFalse(consent.ask_host_consent("x", "y"))  # tests/__init__ replaced MessageBoxW
 
 
 class StartupRobustnessTest(Base):

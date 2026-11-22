@@ -76,10 +76,13 @@ server started this way (Claude can then move between `world` and `host`); in an
 the user has to restart with those settings.
 
 Those variables only make host control *possible* - a cloned project's `.claude/settings.json` could set them
-too. The first time Claude actually uses the host, a Windows dialog (always on top, "No" as the default button)
-asks you whether Claude may control your real mouse and keyboard, and shows the project folder. Only **Yes**
-enables it, until the MCP server stops; **No** or closing the dialog keeps Claude in the parallel world for the
-rest of the session. Nothing can answer or skip the dialog for you. On the host, fail-safe corners and a hotkey,
+too. The first time Claude actually uses the host, a Windows window (always on top) asks you whether Claude may
+control your real mouse and keyboard, and shows the project folder. Only a mouse click on **Allow** enables it,
+until the MCP server stops. Allow has no keyboard shortcut, the keyboard cannot press it at all, and it becomes
+clickable only about 1.5 s after the window became active, so a key you were typing or a stray click cannot
+answer it. **Deny**, Esc, closing the window or no answer within 2 minutes keep Claude in the parallel world for
+the rest of the session; so does a session without an interactive desktop (locked screen, service), where no
+window can be shown. Nothing can answer or skip the window for you. On the host, fail-safe corners and a hotkey,
 yield-to-human and a denylist for lock / sign-out / shut-down keys and commands protect you (see below).
 
 ## Tools
@@ -99,7 +102,7 @@ yield-to-human and a denylist for lock / sign-out / shut-down keys and commands 
 | `world_status` | State of the world and the active target |
 | `world_start` | Start the parallel world and target it |
 | `world_stop` | Close the world (a sandbox is discarded) |
-| `set_target` | `world` or `host` (host only in a server started with `ARMS_ALLOW_HOST=1` and `ARMS_TARGET=host`, after you click Yes in the dialog) |
+| `set_target` | `world` or `host` (host only in a server started with `ARMS_ALLOW_HOST=1` and `ARMS_TARGET=host`, after you click Allow in the dialog) |
 
 Actions return a fresh screenshot by default (`ARMS_AUTO_SCREENSHOT`). Coordinates refer to the last screenshot.
 
@@ -109,7 +112,7 @@ Environment variables, read when the MCP server starts. Out-of-range numbers are
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `ARMS_ALLOW_HOST` | `0` | Allow the real desktop (needs `ARMS_TARGET=host` too, and your Yes in the dialog) |
+| `ARMS_ALLOW_HOST` | `0` | Allow the real desktop (needs `ARMS_TARGET=host` too, and your Allow in the dialog) |
 | `ARMS_TARGET` | `world` | Initial target; `host` together with `ARMS_ALLOW_HOST=1` enables the real desktop |
 | `ARMS_MAX_SIDE` | `1280` | Screenshot long side in px (256-4096) |
 | `ARMS_AUTO_SCREENSHOT` | `1` | Attach a screenshot to every action |
@@ -135,7 +138,7 @@ Environment variables, read when the MCP server starts. Out-of-range numbers are
 ## Safety
 
 - Parallel world by default; the real desktop needs `ARMS_ALLOW_HOST=1` and `ARMS_TARGET=host` set by you
-  before the server starts **and** your Yes in a native confirmation dialog on first use. The model cannot
+  before the server starts **and** your mouse click on Allow in a native confirmation window on first use. The model cannot
   switch to it. Honest limit: a model that also has a shell (Claude Code's Bash tool) can reach your desktop by
   other means; the dialog protects the arms path from accidental or injected escalation and from settings that
   come with a repository.

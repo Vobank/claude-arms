@@ -36,7 +36,7 @@ class ToolError(Exception):
 HOST_DISABLED = (
     "Host control (the user's real desktop) is disabled - this is the safe default. Use the parallel world "
     "instead (world_start). Only the user can enable host control, by setting ARMS_ALLOW_HOST=1 and "
-    "ARMS_TARGET=host in the environment that starts Claude Code, restarting it and clicking Yes in the "
+    "ARMS_TARGET=host in the environment that starts Claude Code, restarting it and clicking Allow in the "
     "confirmation dialog on their screen; do not ask them to unless the task truly needs their real desktop.")
 
 HOST_NEEDS_RESTART = (
@@ -47,7 +47,8 @@ HOST_NEEDS_RESTART = (
     "(world_start).")
 
 HOST_REFUSED = (
-    "The user declined host control in the confirmation dialog on their screen (or closed it), so claude-arms "
+    "The user declined host control in the confirmation dialog on their screen (or closed it, did not answer in "
+    "time, or no dialog could be shown because there is no interactive desktop), so claude-arms "
     "will not touch their real desktop in this session. The target is the parallel world (world_start). Do not "
     "ask again and do not try to get around this; if the task really needs their desktop, tell the user. The "
     "dialog is shown again only after the user restarts the claude-arms MCP server.")
@@ -167,7 +168,7 @@ TOOLS: List[Dict[str, Any]] = [
     {"name": "set_target",
      "description": "Choose where actions go: 'world' (default, separate desktop) or 'host' (the user's real "
                     "desktop; only possible when the user started the server with ARMS_ALLOW_HOST=1 and "
-                    "ARMS_TARGET=host and then clicks Yes in a dialog on their screen - you cannot enable it).",
+                    "ARMS_TARGET=host and then clicks Allow in a dialog on their screen - you cannot enable it).",
      "inputSchema": _schema({"target": {"type": "string", "enum": ["world", "host"]}}, ["target"], shot=False),
      "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False,
                      "title": "Set target"}},
@@ -246,15 +247,15 @@ class Session:
             world = WorldManager(cfg)
         self.world = world
         self._host_factory = host_factory or _default_host_factory
-        # Asks the human (native topmost dialog) on the first host activation; tests inject a fake.
+        # Asks the human (native topmost window, consent.py) on the first host activation; tests inject a fake.
         self._confirm_host = confirm_host or self._ask_human
-        self.host_consent: Optional[bool] = None  # None: not asked yet; True: "Yes"; False: refused
+        self.host_consent: Optional[bool] = None  # None: not asked yet; True: "Allow"; False: refused
         self._host: Optional[Backend] = None
         self.guard: Optional[HostGuard] = None
         self.sleep = sleep
         self.notes: List[str] = list(cfg.warnings)
         # The real desktop is reachable only if the human chose it in the environment that started the
-        # server (ARMS_ALLOW_HOST=1 *and* ARMS_TARGET=host) AND answers "Yes" in the dialog on first use.
+        # server (ARMS_ALLOW_HOST=1 *and* ARMS_TARGET=host) AND clicks "Allow" in the dialog on first use.
         # set_target cannot enable it at runtime, so a tricked model cannot move itself onto the desktop,
         # and repo-supplied settings alone are not enough either.
         self.host_enabled = cfg.allow_host and cfg.target == "host"
@@ -272,16 +273,22 @@ class Session:
 
     # --- targets ---
     def _activate_host(self) -> None:
-        """First host use in this process: the human's "Yes", then the backend, fail-safe and baseline."""
+        """First host use in this process: the human's "Allow", then the backend, fail-safe and baseline."""
         if self.host_consent is None:
             self.audit.write({"target": "host", "event": "host consent dialog shown"})
+            interrupted: Optional[BaseException] = None
             try:
                 ok = self._confirm_host() is True
-            except Exception as e:
-                log.warning("host consent dialog failed: %s", e)
+            except BaseException as e:  # noqa: B036 - whatever goes wrong in the dialog, the answer is "No"
+                log.warning("host consent dialog failed: %s: %s", type(e).__name__, e)
                 ok = False
+                if isinstance(e, (KeyboardInterrupt, SystemExit)):
+                    interrupted = e
             self.host_consent = ok
             self.audit.write({"target": "host", "event": "host consent", "consent": "yes" if ok else "no"})
+            if interrupted is not None:
+                self.target = "world"
+                raise interrupted  # recorded as "No" first, then the server still stops
         if not self.host_consent:
             self.target = "world"
             raise ToolError(HOST_REFUSED)
@@ -298,7 +305,7 @@ class Session:
             self.notes.append(warning)
         guard = HostGuard(be, corner=self.cfg.failsafe_corner, hotkey=hotkey,
                           yield_to_human=self.cfg.yield_to_human, sleep=self.sleep)
-        guard.settle()  # after the dialog: the click on "Yes" is not mistaken for later human activity
+        guard.settle()  # after the dialog: the click on "Allow" is not mistaken for later human activity
         guard.look_required = HOST_LOOK_FIRST
         guard.start()
         self.guard, self._host = guard, be
