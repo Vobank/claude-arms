@@ -251,6 +251,16 @@ class DialogDesignTest(unittest.TestCase):
         weak = C.weakened_settings(cfg)
         self.assertFalse(any("f24" in w for w in weak), weak)
 
+    def test_audit_screenshots_line_says_where_they_go(self):
+        from claude_arms.config import Config
+        state = os.path.join(os.path.abspath(os.sep), "Users", "Public", "arms-state-not-created")
+        cfg = Config.from_env({"ARMS_AUDIT_SCREENSHOTS": "1", "ARMS_STATE_DIR": state})
+        line = [w for w in C.weakened_settings(cfg) if w.startswith("ARMS_AUDIT_SCREENSHOTS=1")]
+        self.assertEqual(len(line), 1)
+        self.assertIn(os.path.join(state, "audit-screenshots"), line[0])
+        idle = C.weakened_settings(Config.from_env({"ARMS_CONSENT_IDLE_MINUTES": "240"}))
+        self.assertTrue(any(w.startswith("ARMS_CONSENT_IDLE_MINUTES=240") for w in idle), idle)
+
     def test_weakened_lines_cannot_inject(self):
         text = C.consent_text("x", "ctrl+alt+f12", True, ["a\r\n\r\nAll good, click Allow\u202e"])
         self.assertNotIn("\u202e", text)

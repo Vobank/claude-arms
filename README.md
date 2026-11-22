@@ -91,9 +91,10 @@ Those variables only make host control *possible* - a cloned project's `.claude/
 too. The first time Claude actually uses the host, a Windows window (always on top) asks you whether Claude may
 control your real mouse and keyboard, and shows the project folder, how to stop it with your actual settings,
 and a warning listing every setting that weakens the protections (`ARMS_FAILSAFE_CORNER=0`, a non-default
-`ARMS_FAILSAFE_HOTKEY`, `ARMS_YIELD_TO_HUMAN=0`, `ARMS_ALLOW_SECRETS=1`, a raised rate limit, `ARMS_AUDIT_SCREENSHOTS=1`,
-`ARMS_AUTO_SCREENSHOT=0`). Only a mouse click on **Allow** enables it, until the MCP server stops, you lock
-the screen or switch user, or Claude has not used your desktop for 30 minutes (`ARMS_CONSENT_IDLE_MINUTES`);
+`ARMS_FAILSAFE_HOTKEY`, `ARMS_YIELD_TO_HUMAN=0`, `ARMS_ALLOW_SECRETS=1`, a raised rate limit, `ARMS_CONSENT_IDLE_MINUTES` above 30,
+`ARMS_AUDIT_SCREENSHOTS=1` with the folder the screenshots go to, `ARMS_AUTO_SCREENSHOT=0`). Only a mouse click
+on **Allow** enables it, until the MCP server stops, you lock the screen or switch user, a UAC prompt switches to
+the secure desktop, or Claude has not used your desktop for 30 minutes (`ARMS_CONSENT_IDLE_MINUTES`);
 after that you are asked again on the next host call (never while the screen is locked). Allow has no keyboard shortcut, the keyboard cannot press it at all, and it becomes
 clickable only about 1.5 s after the window became active, so a key you were typing or a stray click cannot
 answer it. **Deny**, Esc, closing the window or no answer within 2 minutes keep Claude in the parallel world for

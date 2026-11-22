@@ -47,8 +47,9 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
   (`consent.consent_text`, `consent.weakened_settings`): how to stop host control (the corner is not offered
   when `ARMS_FAILSAFE_CORNER=0`), and a WARNING block listing each setting that weakens the defaults -
   `ARMS_FAILSAFE_CORNER=0`, a non-default `ARMS_FAILSAFE_HOTKEY`, `ARMS_YIELD_TO_HUMAN=0`, `ARMS_ALLOW_SECRETS=1`,
-  a rate limit or burst above 120/20,
-  `ARMS_AUDIT_SCREENSHOTS=1`, `ARMS_AUTO_SCREENSHOT=0` - since a repository's settings can set those too; the
+  a rate limit or burst above 120/20, `ARMS_CONSENT_IDLE_MINUTES` above 30,
+  `ARMS_AUDIT_SCREENSHOTS=1` (with the folder the host screenshots are saved to, `<state dir>\audit-screenshots`),
+  `ARMS_AUTO_SCREENSHOT=0` - since a repository's settings can set those too; the
   window grows with the text. `set_target host` tells the model the same. It is a custom Win32 window (`claude_arms/_consent_win32.py`; the rules are in
   `consent.ConsentState` and unit-tested) rather than `MessageBoxW`, whose "Yes" has the accelerator Y: no label
   has an accelerator and the text is `SS_NOPREFIX`; every keyboard message is dropped (the keyboard can never
@@ -71,7 +72,8 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
   `BaseException` subclass (so no `except Exception` can hide it) and records every hit. **The "Allow" lapses**
   (`tools.Session._lapse_reason`): after `ARMS_CONSENT_IDLE_MINUTES` (default 30, 1-1440; a value above 30 is
   listed in the window as a weakened setting) without a host call, and when the workstation is locked or the
-  session is switched away - `consent.interactive_session` (no input desktop) is polled about once a second by
+  session is switched away - also when a UAC prompt switches to the secure desktop, since then there is no input
+  desktop either - `consent.interactive_session` (no input desktop) is polled about once a second by
   the fail-safe thread and checked at every host call, so a lock that has already ended still counts. Then the
   guard stops, the host backend, the host screenshot and the typing tail are dropped, the lapse is audited, and
   the next host call shows the window again; while the screen is still locked no window is shown and the call is

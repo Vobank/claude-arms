@@ -81,6 +81,12 @@ def project_folder(env: Optional[Mapping[str, str]] = None, from_launcher: Optio
     return folder if len(folder) <= 260 else folder[:120] + " ... " + folder[-120:]
 
 
+def _short(path: str) -> str:
+    """A path for the dialog: no line breaks or bidi tricks, long ones shortened in the middle."""
+    path = _UNSAFE.sub(" ", path).strip()
+    return path if len(path) <= 260 else path[:120] + " ... " + path[-120:]
+
+
 DEFAULT_RATE, DEFAULT_BURST = 120, 20
 DEFAULT_IDLE_MINUTES = 30
 
@@ -112,7 +118,9 @@ def weakened_settings(cfg) -> List[str]:
         out.append("ARMS_CONSENT_IDLE_MINUTES=%d: this permission lapses only after %d minutes without use "
                    "(default %d)." % (idle, idle, DEFAULT_IDLE_MINUTES))
     if getattr(cfg, "audit_screenshots", False):
-        out.append("ARMS_AUDIT_SCREENSHOTS=1: screenshots of your real desktop are saved to disk.")
+        state_dir = getattr(cfg, "state_dir", "")
+        where = (" in %s" % _short(os.path.join(state_dir, "audit-screenshots"))) if state_dir else ""
+        out.append("ARMS_AUDIT_SCREENSHOTS=1: screenshots of your real desktop are saved to disk%s." % where)
     if not getattr(cfg, "auto_screenshot", True):
         out.append("ARMS_AUTO_SCREENSHOT=0: Claude does not see the result of each action unless it asks.")
     return out

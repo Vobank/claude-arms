@@ -35,14 +35,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   always refused; this PC's own IPv6 addresses count as "this PC" too.
 - The sandbox handshake must name the configured `ARMS_GUEST_PORT`; any other port is refused.
 - The host permission lapses after `ARMS_CONSENT_IDLE_MINUTES` (default 30) without host use and when the
-  workstation is locked or the session switched; the next host call asks again (not while locked).
+  workstation is locked, the session switched or a UAC prompt shows the secure desktop; the next host call asks
+  again (not while locked).
 - Consent window: a press on Allow released outside the button no longer leaves a click behind for a later
   `BM_CLICK`/`WM_COMMAND`; a click counts only during the dispatch of its own button-up; posted and
   `SendInput`-injected button messages on Allow are dropped (`GetCurrentInputMessageSource` must report
   hardware).
 - The consent window's text is built from the configuration: it no longer promises the corner fail-safe when
-  `ARMS_FAILSAFE_CORNER=0`, and lists every weakened setting (`ARMS_FAILSAFE_CORNER=0`, `ARMS_YIELD_TO_HUMAN=0`,
-  `ARMS_ALLOW_SECRETS=1`, raised rate limit, `ARMS_AUDIT_SCREENSHOTS=1`, `ARMS_AUTO_SCREENSHOT=0`); the
+  `ARMS_FAILSAFE_CORNER=0`, and lists every weakened setting (`ARMS_FAILSAFE_CORNER=0`, a non-default
+  `ARMS_FAILSAFE_HOTKEY`, `ARMS_YIELD_TO_HUMAN=0`,
+  `ARMS_ALLOW_SECRETS=1`, raised rate limit, `ARMS_CONSENT_IDLE_MINUTES` above 30, `ARMS_AUDIT_SCREENSHOTS=1`
+  with the folder the host screenshots go to, `ARMS_AUTO_SCREENSHOT=0`); the
   `set_target host` message follows the settings too.
 - Host denylist: after an editing key (`home`, arrows, `ctrl+backspace`, any ctrl/alt shortcut) or a click the
   parts of a command count in any order (power keyword plus a switch anywhere); `& ("shutdown") -s`,
