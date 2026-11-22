@@ -908,6 +908,32 @@ class HostShellRuleTest(Base):
         self.refused(s, "press_keys", {"keys": "ctrl+f c m d enter"}, "STOPPED")
         self.assertEqual(self.host.log[-1]["combos"], [["ctrl", "f"]])
 
+    def test_f6_and_tab_cannot_reach_the_address_bar_within_one_call(self):
+        """Review #8: f6 moves the focus to the address bar like alt+d; 'f6 c m d enter' before the focus change
+        shows. f6 only as the last key there; tab cycling is caught by the check before every combo."""
+        s = self.host_session(ARMS_RATE_LIMIT="6000", ARMS_RATE_BURST="1000")
+        for info in (EXPLORER_FILES, SAVE_AS):
+            self.host.fg_info = info
+            for keys in ("f6 c m d enter", "shift+f6 c m d enter", "f6 f6", "ctrl+f6 x"):
+                self.refused(s, "press_keys", {"keys": keys}, "LAST key")
+            s.call("press_keys", {"keys": "f6", "screenshot": False})
+            s.call("press_keys", {"keys": "down shift+f6", "screenshot": False})
+        self.assertEqual([e["combos"] for e in self.sent()], [[["f6"]], [["down"], ["shift", "f6"]]] * 2)
+        # elsewhere f6 is an ordinary key (a browser's address bar is not a shell)
+        self.host.fg_info = dict(NOTEPAD, process="chrome.exe")
+        s.call("press_keys", {"keys": "f6 a", "screenshot": False})
+        # tab moving the focus into the address bar stops the rest of the call
+        for info, address in ((EXPLORER_FILES, ["Windows.UI.Input.InputSite.WindowClass", "CabinetWClass"]),
+                              (SAVE_AS, ["Edit", "ComboBox", "ComboBoxEx32", "Address Band Root", "#32770"])):
+            self.host.fg_info = dict(info)  # a copy: the hook below changes it
+            self.host.after_chunk = lambda a=address: self.host.fg_info.update(focus=a) if (
+                self.host.last_sent == ["tab"] or str(self.host.last_sent).startswith("\t")) else None
+            self.refused(s, "press_keys", {"keys": "tab c m d enter"}, "STOPPED")
+            self.assertEqual(self.host.log[-1]["combos"], [["tab"]])
+            self.host.fg_info = dict(info)
+            self.refused(s, "type_text", {"text": "\tcmd\n"}, "STOPPED")
+            self.host.after_chunk = None
+
     def test_file_dialog_address_bars_in_any_program(self):
         s = self.host_session()
         self.host.fg_info = SAVE_AS

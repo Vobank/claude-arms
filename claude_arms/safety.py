@@ -490,6 +490,10 @@ def _script_matches(text: str):
 _NAME_EDIT_KEYS = frozenset({"backspace", "delete", "left", "right", "home", "end"})
 _NAME_EDIT_COMBOS = (frozenset({"ctrl", "a"}), frozenset({"ctrl", "z"}), frozenset({"esc"}))
 _EXPLORER_ADDRESS_KEYS = (frozenset({"alt", "d"}), frozenset({"ctrl", "l"}), frozenset({"f4"}))
+# F6 cycles the focus between the panes of File Explorer / a file dialog - into the address bar too: allowed there only
+# as the last key of a call (the next call is checked against the new focus). Tab cycling is caught by the check
+# before every combo.
+_FOCUS_CYCLE_KEYS = ("f6",)
 # Keys that bring another window to the front or open a launcher: on the host they must be the last key of a
 # press_keys call, so the next call is checked against the window they bring up.
 _SWITCH_COMBOS = (frozenset({"alt", "tab"}), frozenset({"alt", "esc"}), frozenset({"ctrl", "esc"}),
@@ -805,6 +809,12 @@ def check_host_shell_keys(combos: Sequence[Sequence[str]], info: Optional[Dict],
                                   "what is typed into it. Click into the file list or the file name box instead."
                                   % ("+".join(sorted(fam)), "a file dialog" if file_dialog(info) else "File Explorer")
                                   + HOST_SHELL_HINT)
+        for fam in fams[:-1]:
+            if any(k in fam for k in _FOCUS_CYCLE_KEYS):
+                raise SafetyError("refused on the user's real desktop: %s moves the focus between the panes of %s - "
+                                  "it may land in the address bar, which runs what is typed into it. Send it as the "
+                                  "LAST key of a press_keys call, take a screenshot, and continue in the next call."
+                                  % ("+".join(sorted(fam)), "a file dialog" if file_dialog(info) else "File Explorer"))
     msg = host_keyboard_refusal(info)
     if msg:
         raise SafetyError(msg)
