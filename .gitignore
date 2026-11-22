@@ -7,3 +7,8 @@ dist/
 venv/
 .env
 *.log
+.env.*
+.claude/settings.local.json
+.claude/autopilot/
+*.jks
+keys/
