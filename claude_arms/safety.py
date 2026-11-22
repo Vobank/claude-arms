@@ -693,9 +693,19 @@ def file_name_window(info: Optional[Dict]) -> Optional[str]:
     return None
 
 
+def confirm_of_save(info: Optional[Dict]) -> Optional[Dict]:
+    """The Save dialog that owns the dialog ``info`` (a #32770 that is not a file dialog: the "Confirm Save As - x
+    already exists. Do you want to replace it?" prompt) - ``owner`` from the backend - else None."""
+    if not info or _cls(info) != "#32770" or file_dialog(info):
+        return None
+    owner = info.get("owner")
+    return owner if isinstance(owner, dict) and save_dialog(owner) else None
+
+
 def _name_fields(info: Optional[Dict]) -> List[Any]:
-    """The boxes whose text would become a file name: the file name box of a Save dialog (whatever has the focus)
-    and a focused rename box."""
+    """The boxes whose text would become a file name: the file name box of a Save dialog (whatever has the focus),
+    a focused rename box, and the name box of the Save dialog that owns a confirmation prompt in front (its Yes saves
+    under that name)."""
     out: List[Any] = []
     if not info:
         return out
@@ -703,6 +713,9 @@ def _name_fields(info: Optional[Dict]) -> List[Any]:
         out.append(info.get("filename"))
     if rename_box(info) and "focus_text" in info:
         out.append(info.get("focus_text"))
+    owner = confirm_of_save(info)
+    if owner is not None and "filename" in owner:
+        out.append(owner.get("filename"))
     return out
 
 
@@ -729,6 +742,13 @@ def _field_where(info: Dict) -> str:
 
 
 def _field_message(info: Dict, field: str, what: str) -> str:
+    if confirm_of_save(info) is not None:
+        shown = ("cannot be read" if field == UNREADABLE_FIELD else
+                 "shows %r - a name ending in %s (a script, program or shortcut)" % (field[:80], script_name(field)))
+        return ("refused on the user's real desktop: %s in the dialog asking to replace a file, while the file name "
+                "box of the Save dialog behind it %s. Its Yes / Replace (or a key that presses a button) would save "
+                "over that file - a file that runs commands when it is opened. Only esc is allowed here: press esc "
+                "(= No), then change the name." % (what, shown) + HOST_SHELL_HINT)
     if field == UNREADABLE_FIELD:
         return ("refused on the user's real desktop: %s while the file name box of %s cannot be read (the window did "
                 "not answer within 200 ms) - it might show a script name, which saving or renaming would turn into a "
@@ -768,8 +788,18 @@ def check_host_file_name_text(info: Optional[Dict], text: str, before: str = "")
         if hits:
             raise SafetyError(_script_name_message(where, hits[0]))
     field = _script_field(info)
+    if field and text and confirm_of_save(info) is not None:
+        raise SafetyError(_field_message(info, field, "typing"))  # type: ignore[arg-type]
     if field and any(ch in text for ch in "\r\n\t"):
         raise SafetyError(_field_message(info, field, "typing Enter / tab"))  # type: ignore[arg-type]
+
+
+def _field_key_ok(info: Optional[Dict], fam: frozenset) -> bool:
+    """A key allowed while a file name box shows a script name: one that edits the box (or esc) - only esc in a
+    confirmation prompt owned by the Save dialog (letters press its buttons: y = Yes)."""
+    if confirm_of_save(info) is not None:
+        return fam == frozenset({"esc"})
+    return _edits_name(fam)
 
 
 def _edits_name(fam: frozenset) -> bool:
@@ -794,7 +824,7 @@ def check_host_file_name_keys(combos: Sequence[Sequence[str]], info: Optional[Di
         if hits:
             raise SafetyError(_script_name_message(where, hits[0]))
     field = _script_field(info)
-    if field and not all(_edits_name(_family(c)) for c in combos):
+    if field and not all(_field_key_ok(info, _family(c)) for c in combos):
         raise SafetyError(_field_message(info, field,  # type: ignore[arg-type]
                                          "pressing keys other than ones that edit the name"))
 
@@ -808,8 +838,10 @@ def host_file_name_next_refusal(info: Optional[Dict], combo: Optional[Sequence[s
     field = _script_field(info)
     if not field:
         return None
-    if combo is not None and not _edits_name(_family(combo)):
+    if combo is not None and not _field_key_ok(info, _family(combo)):
         return _field_message(info, field, "the key %s" % "+".join(combo))  # type: ignore[arg-type]
+    if text and confirm_of_save(info) is not None:
+        return _field_message(info, field, "typing")  # type: ignore[arg-type]
     if text is not None and any(ch in text for ch in "\r\n\t"):
         return _field_message(info, field, "typing Enter / tab")  # type: ignore[arg-type]
     return None
@@ -922,7 +954,7 @@ def check_host_script_field_keys(combos: Sequence[Sequence[str]], fg: Optional[D
     """While the file name box / rename box of the foreground window shows a script name, only keys that edit it (and
     esc) - also no keys that leave the window (alt+tab, win+d ...): losing the focus commits a rename."""
     field = _script_field(fg)
-    if field and not all(_edits_name(_family(c)) for c in combos):
+    if field and not all(_field_key_ok(fg, _family(c)) for c in combos):
         raise SafetyError(_field_message(fg, field,  # type: ignore[arg-type]
                                          "pressing keys other than ones that edit the name"))
 

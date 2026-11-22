@@ -221,13 +221,22 @@ def _file_name_box(dialog, controls: List[Tuple[int, str, int]]) -> Tuple[Option
     return None, 0
 
 
-def window_info(hwnd) -> Optional[Dict]:
+def _owner(hwnd):
+    try:
+        return api.GetWindow(hwnd, api.GW_OWNER) or 0
+    except Exception:
+        return 0
+
+
+def window_info(hwnd, look_owner: bool = True) -> Optional[Dict]:
     """What the host shell rule needs about the top-level window ``hwnd`` (see Backend.foreground_info).
 
     Read-only queries: program, class, title; for dialogs their controls (class and id), and for file dialogs the
     text of the file name box (``filename``, None if it cannot be read), the id it was found by (``filename_id``)
-    and, with a 1148 box, the text of the OK button (``ok_text``); for File Explorer and dialogs the focus chain and
-    the text of a focused edit box; for rundll32 and Python the command line."""
+    and, with a 1148 box, the text of the OK button (``ok_text``); for a dialog without a file name box that is owned
+    by another dialog (the "Confirm Save As ... Replace?" prompt of a Save dialog) that dialog as ``owner`` (the same
+    keys, without its focus); for File Explorer and dialogs the focus chain and the text of a focused edit box; for
+    rundll32 and Python the command line."""
     if not hwnd:
         return None
     tid, pid = _thread_process(hwnd)
@@ -245,6 +254,12 @@ def window_info(hwnd) -> Optional[Dict]:
             if box_id == 1148:
                 ok = next((h for h, c, i in controls if i == _OK_BUTTON_ID and c.lower() == "button"), None)
                 info["ok_text"] = _control_text(ok) if ok else None
+        elif look_owner:
+            own = _owner(hwnd)
+            if own and own != hwnd and _class(own) == "#32770":
+                owner = window_info(own, look_owner=False)
+                if owner is not None:
+                    info["owner"] = {k: v for k, v in owner.items() if k not in ("focus", "focus_text")}
     if wants_command_line(proc):
         info["cmdline"] = process_command_line(pid)  # None: could not be read
     if tid and (proc.lower() == "explorer.exe" or cls == "#32770"):

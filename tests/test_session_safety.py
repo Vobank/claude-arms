@@ -1198,6 +1198,44 @@ class HostShellRuleTest(Base):
         self.assertEqual(clicks(), [2])
         self.host.after_chunk = None
 
+    def test_the_replace_prompt_of_a_save_dialog_showing_a_script_name(self):
+        """Review #10: 'Confirm Save As - run.bat already exists. Replace?' - its Yes saves over run.bat. While the
+        Save dialog that owns it shows a script name (or cannot be read) only esc is allowed there: no clicks (not even
+        on No), no Enter, no letters (y presses Yes), no text."""
+        s = self.host_session(ARMS_RATE_LIMIT="6000", ARMS_RATE_BURST="1000")
+        prompts = [L.confirm_replace(L.save_as("run.bat", focus=L.FILE_LIST_SAVE)),
+                   L.confirm_replace(L.old_dialog(True, "tool.vbs"), tree=L.CONFIRM_REPLACE_OLD,
+                                     focus=["Button", "#32770"])]
+        for prompt in prompts:
+            self.host.fg_info = prompt
+            self.host.point_info = lambda x, y, p=prompt: p
+            msg = self.refused(s, "click", {"x": 500, "y": 400}, "dialog asking to replace a file")
+            self.assertIn("press esc", msg)
+            for keys in ("enter", "y", "alt+y", "space", "n", "tab", "alt+tab"):
+                self.refused(s, "press_keys", {"keys": keys}, "dialog asking to replace a file")
+            for text in ("y", "\n", " "):
+                self.refused(s, "type_text", {"text": text}, "dialog asking to replace a file")
+            self.host.point_info = lambda x, y: NOTEPAD  # a click elsewhere would leave it open behind: refused too
+            self.refused(s, "click", {"x": 100, "y": 100}, "dialog asking to replace a file")
+            s.call("press_keys", {"keys": "esc", "screenshot": False})
+        self.assertEqual([e["op"] for e in self.sent()], ["keys"] * len(prompts))
+        # an unreadable name box behind it counts as a script name
+        self.host.point_info = None
+        self.host.fg_info = L.confirm_replace(L.save_as(None))
+        self.refused(s, "click", {"x": 500, "y": 400}, "cannot be read")
+        # the prompt coming up mid-call stops the next key
+        self.host.fg_info = NOTEPAD
+        self.host.after_chunk = lambda: setattr(self.host, "fg_info", prompts[0])
+        self.refused(s, "press_keys", {"keys": "a y"}, "STOPPED")
+        self.host.after_chunk = None
+        # an ordinary name, an Open dialog's prompt, or a dialog owned by no Save dialog: fine
+        for prompt in (L.confirm_replace(L.save_as("notes.txt")), L.confirm_replace(OPEN),
+                       L.confirm_replace(dict(OPEN, filename="run.bat")), L.confirm_replace(None)):
+            self.host.fg_info = prompt
+            self.host.point_info = lambda x, y, p=prompt: p
+            s.call("click", {"x": 500, "y": 400, "screenshot": False})
+            s.call("press_keys", {"keys": "y", "screenshot": False})
+
     def test_the_rename_box_of_an_open_dialog_is_still_checked(self):
         """Renaming a file in an Open dialog's file list makes a file like Explorer's rename does."""
         s = self.host_session(ARMS_RATE_LIMIT="6000", ARMS_RATE_BURST="1000")

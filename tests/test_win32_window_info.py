@@ -14,40 +14,57 @@ DIALOG = 1
 
 
 class FakeTree:
-    """A dialog (hwnd 1) with the controls of ``tree`` (hwnd 100 + index)."""
+    """A dialog (hwnd 1) with the controls of ``tree`` (hwnd 100 + index); ``owner``: another FakeTree (with its own
+    ``dialog`` / ``base`` handles) that owns this dialog (GW_OWNER)."""
 
-    def __init__(self, tree, title="Save As", texts=None, focused=None, process="notepad.exe"):
+    def __init__(self, tree, title="Save As", texts=None, focused=None, process="notepad.exe", dialog=DIALOG,
+                 base=100, owner=None):
         self.tree, self.title, self.process = tree, title, process
+        self.dialog, self.base, self.owner = dialog, base, owner
         self.par = L.parents(tree)
         self.texts = dict(texts or {})  # hwnd -> text (None: WM_GETTEXT fails)
         self.focused = focused
 
+    def _who(self, h):
+        o = self.owner
+        if o is not None and (h == o.dialog or o.base <= h < o.base + len(o.tree)):
+            return o
+        return self
+
     def h(self, index):
-        return 100 + index
+        return self.base + index
 
     def _node(self, h):
-        return self.tree[h - 100]
+        return self.tree[h - self.base]
 
     def cls(self, h):
-        return "#32770" if h == DIALOG else self._node(h)[1]
+        f = self._who(h)
+        return "#32770" if h == f.dialog else f._node(h)[1]
 
     def text(self, h):
-        return self.title if h == DIALOG else self._node(h)[3]
+        f = self._who(h)
+        return f.title if h == f.dialog else f._node(h)[3]
 
     def control_text(self, h, limit=520):
-        if h in self.texts:
-            return self.texts[h]
+        f = self._who(h)
+        if h in f.texts:
+            return f.texts[h]
         return self.text(h)
 
     def parent(self, h):
-        if h == DIALOG:
+        f = self._who(h)
+        if h == f.dialog:
             return 0
-        p = self.par[h - 100]
-        return DIALOG if p is None else self.h(p)
+        p = f.par[h - f.base]
+        return f.dialog if p is None else f.h(p)
 
     def controls(self, hwnd, limit=160):
-        assert hwnd == DIALOG
-        return [(self.h(i), n[1], n[2]) for i, n in enumerate(self.tree)][:limit]
+        f = self._who(hwnd)
+        assert hwnd == f.dialog
+        return [(f.h(i), n[1], n[2]) for i, n in enumerate(f.tree)][:limit]
+
+    def owner_of(self, hwnd):
+        return self.owner.dialog if self.owner is not None and hwnd == self.dialog else 0
 
     def patches(self):
         return [mock.patch.object(WN, "_thread_process", lambda hwnd: (7, 42)),
@@ -57,6 +74,7 @@ class FakeTree:
                 mock.patch.object(WN, "_control_text", self.control_text),
                 mock.patch.object(WN, "_parent", self.parent),
                 mock.patch.object(WN, "_controls", self.controls),
+                mock.patch.object(WN, "_owner", self.owner_of),
                 mock.patch.object(WN, "_focused", lambda tid: self.focused)]
 
     def info(self):
@@ -64,7 +82,7 @@ class FakeTree:
         for p in ps:
             p.start()
         try:
-            return WN.window_info(DIALOG)
+            return WN.window_info(self.dialog)
         finally:
             for p in reversed(ps):
                 p.stop()
@@ -138,6 +156,25 @@ class FileNameBoxLookupTest(unittest.TestCase):
         info = FakeTree(tree, title="Open", focused=100 + view + 1).info()
         self.assertEqual(info["focus"], L.rename_chain(L.VISTA_OPEN))
         self.assertEqual(info["focus_text"], "a.txt")
+
+
+    def test_a_prompt_owned_by_a_save_dialog_reports_its_owner(self):
+        """Review #10: the 'Confirm Save As ... Replace?' prompt has no file name box of its own - the name box of
+        the Save dialog that owns it (GW_OWNER) is read with it."""
+        save = L.VISTA_SAVE
+        owner = FakeTree(save, texts={1000 + L.find(save, "Edit", 1001): "run.bat"}, dialog=2, base=1000)
+        yes = 100 + L.find(L.CONFIRM_REPLACE, "Button", 6)
+        info = FakeTree(L.CONFIRM_REPLACE, title="Confirm Save As", focused=yes, owner=owner).info()
+        self.assertEqual(info, L.confirm_replace(L.save_as("run.bat")))
+        self.assertEqual(info["owner"]["filename"], "run.bat")
+        self.assertNotIn("focus", info["owner"])
+        # unreadable name box of the owner: None, like the dialog's own
+        owner.texts = {1000 + L.find(save, "Edit", 1001): None}
+        info = FakeTree(L.CONFIRM_REPLACE, title="Confirm Save As", focused=yes, owner=owner).info()
+        self.assertIsNone(info["owner"]["filename"])
+        # no owner, or a file dialog itself: no "owner" key (a file dialog's owner is its program's window)
+        self.assertNotIn("owner", FakeTree(L.CONFIRM_REPLACE, title="Confirm Save As", focused=yes).info())
+        self.assertNotIn("owner", FakeTree(save, owner=FakeTree(L.CONFIRM_REPLACE, dialog=2, base=1000)).info())
 
 
 @unittest.skipUnless(sys.platform == "win32", "Windows only")

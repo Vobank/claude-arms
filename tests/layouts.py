@@ -199,6 +199,32 @@ def old_dialog(save: bool, name: Optional[str] = "notes.txt", ok_text: Optional[
                        ("&Save" if save else "&Open"), title="Save As" if save else "Open", **kw)
 
 
+# The "Confirm Save As - x already exists. Do you want to replace it?" prompt of a Save dialog (a task dialog, owned by
+# the Save dialog: GW_OWNER): no file dialog markers, Yes / No buttons (IDYES 6, IDNO 7). Modelled on the task dialog
+# layout, not read from a real one.
+CONFIRM_REPLACE: List[Node] = [
+    (1, "DirectUIHWND", 0, ""),
+    (2, "CtrlNotifySink", 0, ""),
+    (3, "Button", 6, "&Yes"),
+    (2, "CtrlNotifySink", 0, ""),
+    (3, "Button", 7, "&No"),
+]
+# The old-style prompt (a message box owned by an old-style Save As dialog).
+CONFIRM_REPLACE_OLD: List[Node] = [(1, "Static", 20, ""), (1, "Static", 65535, "x already exists."),
+                                   (1, "Button", 6, "&Yes"), (1, "Button", 7, "&No")]
+
+
+def confirm_replace(owner: Optional[Dict], tree: Sequence[Node] = CONFIRM_REPLACE,
+                    focus: Sequence[str] = ("Button", "CtrlNotifySink", "DirectUIHWND", "#32770")) -> Dict:
+    """What window_info reports for the replace prompt in front, owned by the dialog ``owner`` (None: no owner)."""
+    info: Dict = {"process": (owner or {}).get("process", "notepad.exe"), "class": "#32770",
+                  "title": "Confirm Save As", "children": [n[1] for n in tree], "controls": [[n[1], n[2]] for n in tree],
+                  "focus": list(focus)}
+    if owner is not None:
+        info["owner"] = {k: v for k, v in owner.items() if k not in ("focus", "focus_text")}
+    return info
+
+
 EXPLORER_RENAME = ["Edit", "DirectUIHWND", "SHELLDLL_DefView", "DUIViewWndClassName", "DirectUIHWND",
                    "ShellTabWindowClass", "CabinetWClass"]
 
