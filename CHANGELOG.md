@@ -7,6 +7,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ## [Unreleased]
 
 ### Security
+- Host denylist: `(New-Object -ComObject Shell.Application).ShutdownWindows()` / `.WindowsSecurity()` /
+  `.Suspend()`, `tscon`, `InitiateShutdown`, `NtShutdownSystem` and similar native power calls, and a screen saver
+  started directly (`scrnsave.scr`, `*.scr /s`) are refused; empty PowerShell subexpressions (`"shut$()down"`,
+  `$($null)`, `${null}`, `$null`) are removed before matching.
 - `ARMS_WORLD_TOKEN_FILE` must be an absolute local path and hold exactly one Bearer token (32-512 characters
   of letters, digits and `- . _ ~ + /`); any other file (e.g. a credentials JSON named by a repository's
   settings) is refused with a clear error and never sent to the world URL. `ARMS_WORLD_TOKEN` and the

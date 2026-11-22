@@ -298,7 +298,18 @@ _POWER_COMMANDS = [
     re.compile(r"(?i)\bsetsuspendstate\b"),
     re.compile(r"(?i)\bwin32shutdown(?:tracker)?\b"),
     re.compile(r"(?i)(?:\b|sh)exitwindowsex\b"),  # also rundll32 shell32.dll,SHExitWindowsEx 1
-    re.compile(r"(?i)\binitiatesystemshutdown(?:ex)?\b"),
+    # InitiateShutdown(W), InitiateSystemShutdown(Ex)(A/W); the native NtShutdownSystem / power-state calls
+    re.compile(r"(?i)\binitiate(?:system)?shutdown(?:ex)?[aw]?\b"),
+    re.compile(r"(?i)\b(?:nt|zw)?(?:shutdownsystem|setsystempowerstate|initiatepoweraction)\b"),
+    # tscon 2 /dest:console moves this session away (the desktop is disconnected)
+    re.compile(r"(?i)\btscon(?:\.exe)?\b"),
+    # Shell.Application COM object: .ShutdownWindows() (the Shut Down dialog), .WindowsSecurity() (the
+    # ctrl+alt+delete screen), .Suspend()
+    re.compile(r"(?i)\b(?:shutdownwindows|windowssecurity)\b"),
+    re.compile(r"(?is)\bshell\.application\b.*\bsuspend\b"),
+    # a screen saver started directly (it locks the session when "On resume, display logon screen" is set)
+    re.compile(r"(?i)\bscrnsave\.scr\b"),
+    re.compile(r"(?i)\.scr\s*[/-]s\b"),
     # WMI / CIM: (Get-WmiObject Win32_OperatingSystem).Shutdown(), Invoke-CimMethod ... -MethodName Reboot,
     # wmic os call shutdown
     re.compile(r"(?is)\bwin32_operatingsystem\b.*\b(?:shutdown|reboot)\b"),
@@ -312,6 +323,9 @@ _DASHES = {ord(c): "-" for c in "‐‑‒–—―−﹘﹣－"}
 _QUOTES = {ord(c): "'" for c in "‘’‚‛“”„‟′″´"}
 _INVISIBLE = re.compile("[­͏؜᠎​-‏‪-‮⁠-⁤⁦-⁩﻿]")
 _CONCAT = re.compile(r"['\"]\s*\+\s*['\"]")  # 'shut'+'down', "Stop-" + "Computer"
+# PowerShell expressions that expand to nothing inside a string or a bare word: "shut$()down", "shut$($null)down",
+# "shut${null}down", "shut$null"+"down"
+_EMPTY_SUBEXPR = re.compile(r"(?i)\$\(\s*(?:\$null|\[string\]::empty|''|\"\")?\s*\)|\$\{\s*null\s*\}|\$null\b")
 _EMPTY_SUBSTRING = re.compile(r"%[^%\r\n]*:~-?\d+,0%")  # cmd: shut%windir:~0,0%down
 _ESCAPES = re.compile(r"[\^`\"']")
 
@@ -322,7 +336,7 @@ _LOOKUP = re.compile(r"(?i)\b(?:gcm|get-command|gal|get-alias|gci|get-childitem|
 _WILDCARD_WORD = re.compile(r"[^\s()\[\]{};|&,'\"`$=]*[*?][^\s()\[\]{};|&,'\"`$=]*")
 _POWER_NAMES = ("shutdown", "shutdown.exe", "stop-computer", "restart-computer", "logoff", "logoff.exe",
                 "tsdiscon", "tsdiscon.exe", "rwinsta", "rwinsta.exe", "psshutdown", "psshutdown.exe",
-                "psshutdown64", "psshutdown64.exe", "slidetoshutdown", "slidetoshutdown.exe")
+                "psshutdown64", "psshutdown64.exe", "slidetoshutdown", "slidetoshutdown.exe", "tscon", "tscon.exe")
 
 # Used where the text may have been edited in an unmodelled way (EDIT_MARK): the parts of a command in any order.
 _ANY_ORDER_NEEDS_SWITCH = re.compile(r"(?i)shutdown")
@@ -332,11 +346,13 @@ _ANY_ORDER_PAIRS = ((re.compile(r"(?i)\b(?:stop|restart)-"), re.compile(r"(?i)co
 
 def normalize_command(text: str) -> str:
     """Text as a shell would read it, for matching: NFKC (fullwidth letters), Unicode dashes and quotes
-    (PowerShell accepts them), invisible characters removed, string concatenation joined, cmd's empty
-    substrings (``%windir:~0,0%``) removed, cmd/PowerShell escapes and quotes dropped."""
+    (PowerShell accepts them), invisible characters removed, empty PowerShell subexpressions (``$()``,
+    ``$($null)``, ``${null}``, ``$null``) removed, string concatenation joined, cmd's empty substrings
+    (``%windir:~0,0%``) removed, cmd/PowerShell escapes and quotes dropped."""
     t = unicodedata.normalize("NFKC", text)
     t = t.translate(_DASHES).translate(_QUOTES)
     t = _INVISIBLE.sub("", t)
+    t = _EMPTY_SUBEXPR.sub("", t)
     t = _CONCAT.sub("", t)
     t = _EMPTY_SUBSTRING.sub("", t)
     return _ESCAPES.sub("", t)

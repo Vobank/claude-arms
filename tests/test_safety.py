@@ -368,6 +368,25 @@ class HostDenylistTest(unittest.TestCase):
                      "Get-ChildItem *-computer-notes.md"):
             S.check_host_text(text)
 
+    def test_plain_equivalents_and_empty_subexpressions(self):
+        for text in ("(New-Object -ComObject Shell.Application).Suspend()",
+                     "(New-Object -ComObject Shell.Application).ShutdownWindows()",
+                     "(New-Object -ComObject 'Shell.Application').WindowsSecurity()",
+                     "$s = New-Object -ComObject Shell.Application; $s.ShutdownWindows()",
+                     '& "shut$()down" /s', "& shut$()down /s /t 0", '& "shut$( )down" -r',
+                     '& "shut$($null)down" /s', '& "shut${null}down" /l', '& ("shut$null"+"down") /s',
+                     "tscon 2 /dest:console", "tscon.exe 1", "&(gcm tsco*) 2 /dest:console",
+                     "[void][Win32]::InitiateShutdown($null,$null,0,0x4,0)", "InitiateShutdownW",
+                     "InitiateSystemShutdownExW", "NtShutdownSystem(0)", "ZwSetSystemPowerState",
+                     "NtInitiatePowerAction", "scrnsave.scr /s", "C:\\Windows\\System32\\Bubbles.scr /s"):
+            with self.assertRaises(S.SafetyError, msg=repr(text)):
+                S.check_host_text(text)
+        for text in ("The Shell.Application object is handy", "Windows Security is up to date",
+                     "suspend the meeting", "the screensaver starts after 5 minutes", "$x = $null",
+                     "Get-Process | Where-Object { $_.Name -eq $null }", "Write-Host \"$($env:USERNAME)\""):
+            S.check_host_text(text)
+        self.assertEqual(S.normalize_command('"shut$()down"'), "shutdown")
+
     def test_any_order_after_an_edit_key(self):
         for spec in ("space slash s home s h u t d o w n", "space minus r left left left s h u t d o w n",
                      "s h u t d o w n space x x ctrl+backspace slash l", "c o m p u t e r home s t o p minus",

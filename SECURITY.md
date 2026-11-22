@@ -117,12 +117,16 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
   (`Progman`, `WorkerW`, `Shell_TrayWnd`) or an unknown window is in front (or after other keys in the same
   call; the foreground is read again inside the action, right before sending) are refused. So are typed
   commands that shut down, restart, sign out, lock or disconnect: `shutdown /s`, `shutdown/l`, `shutdown.exe`,
-  `psshutdown`, `Stop-Computer`, `Restart-Computer`, `logoff`, `tsdiscon`, `rwinsta`, `reset session`,
-  `SlideToShutDown`, `LockWorkStation`, `SetSuspendState`, WMI/CIM (`Win32_OperatingSystem` ... `Shutdown` /
+  `psshutdown`, `Stop-Computer`, `Restart-Computer`, `logoff`, `tsdiscon`, `tscon`, `rwinsta`, `reset session`,
+  `SlideToShutDown`, `LockWorkStation`, `SetSuspendState`, `InitiateShutdown`/`InitiateSystemShutdown(Ex)`,
+  `NtShutdownSystem`/`NtSetSystemPowerState`/`NtInitiatePowerAction`, the `Shell.Application` methods
+  `ShutdownWindows()`, `WindowsSecurity()` and `Suspend()`, a screen saver started directly (`scrnsave.scr`,
+  `*.scr /s`), WMI/CIM (`Win32_OperatingSystem` ... `Shutdown` /
   `Reboot` / `Win32Shutdown`, `Invoke-CimMethod`/`Invoke-WmiMethod` ... `Shutdown|Reboot`, `wmic ... shutdown`)
   and the shut-down dialog's shell CLSID. Before matching, text is normalised (`safety.normalize_command`):
   NFKC (fullwidth letters), Unicode dashes and quotes (PowerShell accepts them), invisible characters removed,
-  `'shut'+'down'` joined, cmd/PowerShell escapes and quotes dropped. Keys pressed one by one are turned into the
+  empty PowerShell subexpressions (`shut$()down`, `$($null)`, `${null}`, `$null`) removed, `'shut'+'down'`
+  joined, cmd/PowerShell escapes and quotes dropped. Keys pressed one by one are turned into the
   text they type (`safety.spell_keys`: shifted letters and symbols, numpad digits and operators, backspace), and
   the last 256 characters typed or spelled on the host are kept across calls, so `shut` followed by `down /l`
   in a later call is refused too. Keys that may move the caret or edit text in a way that is not modelled
