@@ -18,10 +18,11 @@ class FakeTree:
     ``dialog`` / ``base`` handles) that owns this dialog (GW_OWNER)."""
 
     def __init__(self, tree, title="Save As", texts=None, focused=None, process="notepad.exe", dialog=DIALOG,
-                 base=100, owner=None, files=None, folders=(L.DOCUMENTS,), hide_ext=True):
+                 base=100, owner=None, files=None, folders=(L.DOCUMENTS,), hide_ext=True, known=None):
         self.tree, self.title, self.process = tree, title, process
         self.files = list(files or [])  # names in every folder of ``folders`` (the fake file system)
         self.folders, self.hide_ext = set(folders), hide_ext
+        self.known = dict(L.KNOWN_FOLDERS if known is None else known)  # the known folders by display name
         self.listed = []  # (folder, name) of every directory query
         self.dialog, self.base, self.owner = dialog, base, owner
         self.par = L.parents(tree)
@@ -87,7 +88,8 @@ class FakeTree:
                 mock.patch.object(WN, "_focused", lambda tid: self.focused),
                 mock.patch.object(WN, "_usable_folder", lambda path: path in self.folders),
                 mock.patch.object(WN, "_named_files", self.named_files),
-                mock.patch.object(WN, "_hide_ext", lambda: self.hide_ext)]
+                mock.patch.object(WN, "_hide_ext", lambda: self.hide_ext),
+                mock.patch.object(WN, "_known_folders", lambda: self.known)]
 
     def info(self):
         ps = self.patches()
@@ -201,11 +203,18 @@ class FileNameBoxLookupTest(unittest.TestCase):
             fake.texts = {edit: text}
             self.assertEqual(fake.info()["named_files"], [], text)
             self.assertEqual(fake.listed, [])
-        # the address bar names no existing local folder (a library, "This PC", a network folder): unknown
-        for address in ("Address: Libraries\\Documents", "Address: This PC", "", None):
+        # the address bar names no existing local folder ("This PC", a network folder, a name that is no known folder,
+        # a known folder that is not a usable folder): unknown, and the address text is passed on for the message
+        fake.known["music"] = "C:\\Users\\u\\Music"  # not in fake.folders
+        for address in ("Address: This PC", "Address: \\\\server\\share", "Address: Network", "Address: Music",
+                        "Address: C:\\Users\\u\\Documents\\gone", "Address: Libraries\\Videos"):
             fake.texts = {edit: "run", crumb: address}
             info = fake.info()
-            self.assertEqual((info["folder"], info["named_files"]), (None, None), address)
+            self.assertEqual((info["folder"], info["named_files"], info["address"]), (None, None, address), address)
+        for address in ("", None):
+            fake.texts = {edit: "run", crumb: address}
+            info = fake.info()
+            self.assertEqual((info["folder"], info["named_files"], info["address"]), (None, None, None), address)
         # ... unless the box holds a full path to a local folder
         fake.texts = {edit: "C:\\Users\\u\\Documents\\run", crumb: None}
         self.assertEqual(fake.info()["named_files"], ["run.bat", "run.x.bat"])
@@ -226,6 +235,37 @@ class FileNameBoxLookupTest(unittest.TestCase):
         # an old-style Save As shows only a folder name: the folder is unknown
         info = FakeTree(L.OLD_SAVE, texts={100 + L.find(L.OLD_SAVE, "Edit", 1148): "run"}, files=files).info()
         self.assertEqual((info["folder"], info["named_files"]), (None, None))
+
+    def test_known_folders_shown_by_their_names_are_found(self):
+        """Review #12: a real Save dialog shows a known folder by its (localised) name - "Address: Desktop",
+        "Address: Documents", "Address: Downloads", the account name for the profile folder - so the folder is looked
+        up among the known folders by that name (case-insensitively; a full-width "：" separates the prefix too)."""
+        tree = L.VISTA_SAVE
+        edit = 100 + L.find(tree, "Edit", 1001)
+        crumb = 100 + L.find(tree, "ToolbarWindow32", 1001)
+        folders = (L.DESKTOP, L.DOCUMENTS, L.DOWNLOADS, "C:\\Users\\u")
+        fake = FakeTree(tree, files=["run.bat", "notes.txt"], folders=folders)
+        for address, folder in (("Address: Desktop", L.DESKTOP), ("Address: Documents", L.DOCUMENTS),
+                                ("Address: Downloads", L.DOWNLOADS), ("Address: U User", "C:\\Users\\u"),
+                                ("Address: Libraries\\Documents", L.DOCUMENTS),
+                                ("Адрес: Рабочий стол", L.DESKTOP), ("Adresse : Documents", L.DOCUMENTS),
+                                ("地址：Загрузки", L.DOWNLOADS), ("アドレス： Desktop", L.DESKTOP),
+                                ("Downloads", L.DOWNLOADS)):  # the address bar's edit box: no prefix
+            fake.listed.clear()
+            fake.texts = {edit: "run", crumb: address}
+            info = fake.info()
+            self.assertEqual((info["folder"], info["named_files"]), (folder, ["run.bat"]), address)
+            self.assertNotIn("address", info)
+            self.assertEqual(fake.listed, [(folder, "run")], address)
+        # a path wins over a name; a path that is not a usable folder is not looked up by name
+        fake.known["c:\\users\\u\\gone"] = L.DESKTOP
+        fake.texts = {edit: "run", crumb: "Address: C:\\Users\\u\\gone"}
+        self.assertIsNone(fake.info()["folder"])
+        # no known folders could be read: a name stays unknown (a bare name then fails closed in safety.py)
+        fake.known = {}
+        fake.texts = {edit: "run", crumb: "Address: Downloads"}
+        info = fake.info()
+        self.assertEqual((info["folder"], info["named_files"], info["address"]), (None, None, "Address: Downloads"))
 
     def test_a_prompt_owned_by_a_save_dialog_reports_its_owner(self):
         """Review #10: the 'Confirm Save As ... Replace?' prompt has no file name box of its own - the name box of
@@ -270,6 +310,54 @@ class FolderLookupTest(unittest.TestCase):
                      "\\no-drive", "C:no-slash", ""):
             self.assertFalse(E.usable_folder(path), path)
         self.assertIn(E.hide_file_ext(), (True, False, None))
+
+
+class KnownFolderMapTest(unittest.TestCase):
+    """Review #12: the map of known folders by the names an address bar shows (pure functions; one read-only call)."""
+
+    def test_name_map_drops_paths_empty_names_and_ambiguous_names(self):
+        from claude_arms import _exts_win32 as E
+        entries = [(["Desktop", "Desktop"], "C:\\Users\\u\\OneDrive\\Desktop"),
+                   (["Documents", "Documents"], "C:\\Users\\u\\Documents"),
+                   (["C:\\Users\\Public\\Documents", "Public Documents"], "C:\\Users\\Public\\Documents"),
+                   (["Libraries\\Documents", "Documents"], "c:\\users\\u\\documents\\"),  # the same folder
+                   (["Libraries\\Music", "Music"], "D:\\Music"), (["Music"], "C:\\Users\\u\\Music"),  # ambiguous
+                   (["::{018D5C66-4533-4307-9B53-224DE2ED1FE6}", ""], "C:\\Users\\u\\OneDrive"),
+                   (["Vova Vova"], "C:\\Users\\u"), (["Saved Games"], None), (["  "], "C:\\x")]
+        self.assertEqual(E.name_map(entries), {
+            "desktop": "C:\\Users\\u\\OneDrive\\Desktop", "documents": "C:\\Users\\u\\Documents",
+            "public documents": "C:\\Users\\Public\\Documents", "libraries\\documents": "c:\\users\\u\\documents",
+            "libraries\\music": "D:\\Music", "vova vova": "C:\\Users\\u"})
+
+    def test_library_default_save_location(self):
+        from claude_arms import _exts_win32 as E
+        def known(guid):
+            return {"FDD39AD0-238F-46AF-ADB4-6C85480369C7": "C:\\Users\\u\\Documents"}.get(guid.strip("{}").upper())
+
+        def lib(*locations):
+            body = "".join(
+                "<searchConnectorDescription><isDefaultSaveLocation>%s</isDefaultSaveLocation><simpleLocation>"
+                "<url>%s</url></simpleLocation></searchConnectorDescription>" % loc for loc in locations)
+            return ('<?xml version="1.0" encoding="UTF-8"?><libraryDescription '
+                    'xmlns="http://schemas.microsoft.com/windows/2009/library"><searchConnectorDescriptionList>%s'
+                    '</searchConnectorDescriptionList></libraryDescription>' % body)
+        kf = "knownfolder:{FDD39AD0-238F-46AF-ADB4-6C85480369C7}"
+        self.assertEqual(E.library_save_folder(lib(("true", kf)), known), "C:\\Users\\u\\Documents")
+        self.assertEqual(E.library_save_folder(lib(("false", kf), ("true", "D:\\Docs")), known), "D:\\Docs")
+        for text in (lib(("false", kf)), lib(("true", kf), ("true", "D:\\Docs")), lib(("true", "\\\\server\\x")),
+                     lib(("true", "knownfolder:{00000000-0000-0000-0000-000000000000}")), lib(), "<not xml"):
+            self.assertIsNone(E.library_save_folder(text, known), text)
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows only")
+    def test_known_folders_reads_absolute_paths(self):
+        from claude_arms import _exts_win32 as E
+        got = E.known_folders()  # read-only shell queries, on a thread of its own
+        self.assertIsInstance(got, dict)
+        for name, path in got.items():
+            self.assertEqual(name, name.casefold())
+            self.assertTrue(len(path) > 2 and path[1] == ":" or path.startswith("\\\\"), path)
+        if got:
+            self.assertIs(E.known_folders(), got)  # read once per process
 
 
 @unittest.skipUnless(sys.platform == "win32", "Windows only")

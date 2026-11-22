@@ -1301,8 +1301,8 @@ class HostShellRuleTest(Base):
             self.host.fg_info = info
             self.host.point_info = lambda x, y, i=info: i
             msg = self.refused(s, "click", {"x": 400, "y": 300}, "shows 'run' - a name without an extension")
-            self.assertIn("folder the dialog shows cannot be read", msg)
-            self.assertIn("full name with its extension", msg)
+            self.assertIn("the folder it shows cannot be read (no readable address bar", msg)
+            self.assertIn("type the name with its extension", msg)
             self.assertIn("showing file name extensions", msg)
             self.refused(s, "press_keys", {"keys": "enter"}, "without an extension")
             self.refused(s, "type_text", {"text": "\n"}, "without an extension")
@@ -1332,6 +1332,49 @@ class HostShellRuleTest(Base):
         self.assertIn("the file 'run.bat'", msg)
         self.assertEqual([e["count"] for e in self.host.log if e["op"] == "click"], [1])
         self.host.after_chunk = None
+
+    @unittest.skipUnless(os.name == "nt", "the Win32 window_info is read on a fake window tree (Windows only)")
+    def test_a_bare_name_in_a_known_folder_shown_by_its_name(self):
+        """Review #12: a real Save dialog shows Desktop, Documents, Downloads (and the profile folder) by their names
+        ("Address: Downloads" - localised), not by path. window_info (on a fake window tree and file system) finds
+        the folder among the known folders: a bare name is allowed there when no <name>.* script is in it, and
+        refused when run.bat is; a name it does not recognise still fails closed, with the address in the message."""
+        from tests.test_win32_window_info import FakeTree
+        s = self.host_session(ARMS_RATE_LIMIT="6000", ARMS_RATE_BURST="1000")
+        tree = L.VISTA_SAVE
+        edit = 100 + L.find(tree, "Edit", 1001)
+        crumb = 100 + L.find(tree, "ToolbarWindow32", 1001)
+        view = 100 + L.find(tree, "SHELLDLL_DefView", 1121) + 1
+        folders = (L.DESKTOP, L.DOCUMENTS, L.DOWNLOADS)
+
+        def show(address, files, name="run"):
+            info = FakeTree(tree, texts={edit: name, crumb: address}, focused=view, files=files,
+                            folders=folders).info()
+            self.host.fg_info = info
+            self.host.point_info = lambda x, y, i=info: i
+            return info
+
+        for address in ("Address: Desktop", "Address: Documents", "Address: Downloads", "Адрес: Загрузки",
+                        "地址：Desktop"):
+            info = show(address, ["run.txt", "notes.txt"])
+            self.assertIn(info["folder"], folders, address)
+            s.call("click", {"x": 400, "y": 300, "screenshot": False})
+            s.call("press_keys", {"keys": "enter", "screenshot": False})
+            s.call("click", {"x": 400, "y": 300, "double": True, "screenshot": False})
+            show(address, ["run.bat", "run.txt"])
+            msg = self.refused(s, "click", {"x": 400, "y": 300}, "the file 'run.bat'")
+            self.assertIn("full name with its extension", msg)
+            self.refused(s, "press_keys", {"keys": "enter"}, "the file 'run.bat'")
+            self.refused(s, "click", {"x": 400, "y": 300, "double": True}, "the file 'run.bat'")
+        # a name that is no known folder (or This PC): still unknown - refused, saying what the address bar shows
+        for address in ("Address: This PC", "Address: Somewhere"):
+            show(address, [])
+            msg = self.refused(s, "click", {"x": 400, "y": 300}, "shows 'run' - a name without an extension")
+            self.assertIn("its address bar shows %r, which this check does not recognise" % address, msg)
+            self.assertIn("type the name with its extension", msg)
+            self.assertNotIn("not a local folder", msg)
+            show(address, [], name="run.txt")  # with an extension it is the name typed: fine
+            s.call("press_keys", {"keys": "enter", "screenshot": False})
 
     def test_images_opened_by_windows_photo_viewer_may_be_saved(self):
         """Review #10: with Windows Photo Viewer as the default for .png (rundll32 PhotoViewer.dll,ImageView_Fullscreen)

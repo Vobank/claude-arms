@@ -242,23 +242,53 @@ def _hide_ext() -> Optional[bool]:
     return _exts_win32.hide_file_ext()
 
 
+def _known_folders() -> Dict[str, str]:
+    return _exts_win32.known_folders()
+
+
+_ADDRESS_SEPARATORS = (": ", "\uff1a")  # "Address: x", "Adresse : x"; the full-width colon of CJK languages
+
+
+def _address_candidates(text: str) -> List[str]:
+    """What an address bar's text may name: the text after its localised prefix ("Address: ", "Адрес: ",
+    "Adresse : ", "地址：") and the whole text."""
+    t = text.strip()
+    out = []
+    for sep in _ADDRESS_SEPARATORS:
+        if sep in t:
+            out.append(t.split(sep, 1)[1].strip())
+    out.append(t)
+    return [c for c in out if c]
+
+
 def _address_folder(text: Optional[str]) -> Optional[str]:
-    """The folder in an address bar's text: "Address: C:\\x" (the prefix is localised - "Адрес: C:\\x" -, so the
-    text after the first ": "), or the bare path; None unless it is an existing local folder (:func:`_usable_folder`).
-    """
+    """The folder in an address bar's text: "Address: C:\\x" (the prefix is localised, so the text after the first
+    ": " or full-width "：") or the bare path; or a known folder shown by its name ("Address: Downloads", the account
+    name for the profile folder, "Libraries\\Documents": :func:`_known_folders`). None unless that is an existing
+    local folder (:func:`_usable_folder`)."""
     if not isinstance(text, str):
         return None
-    t = text.strip()
-    for cand in ((t.split(": ", 1)[1].strip(),) if ": " in t else ()) + (t,):
-        if cand and _usable_folder(cand):
+    cands = _address_candidates(text)
+    for cand in cands:
+        if _usable_folder(cand):
             return ntpath.normpath(cand)
+    known = None
+    for cand in cands:
+        if ntpath.isabs(cand) or (len(cand) >= 2 and cand[1] == ":"):
+            continue  # a path that is not a usable folder is not looked up by name
+        if known is None:
+            known = _known_folders()
+        path = known.get(cand.casefold())
+        if path and _usable_folder(path):
+            return ntpath.normpath(path)
     return None
 
 
-def _save_folder(dialog, controls: List[Tuple[int, str, int]]) -> Optional[str]:
-    """The folder a Vista-style file dialog shows: the text of its address bar's breadcrumb (ToolbarWindow32 1001
-    under "Address Band Root"), else the address bar's edit box if it is open; None if neither names an existing
-    local folder (old-style dialogs show only a folder name, libraries / "This PC" have no path)."""
+def _save_folder(dialog, controls: List[Tuple[int, str, int]]) -> Tuple[Optional[str], Optional[str]]:
+    """The folder a Vista-style file dialog shows - from the text of its address bar's breadcrumb (ToolbarWindow32
+    1001 under "Address Band Root"), else the address bar's edit box if it is open (:func:`_address_folder`) - and
+    the first address text read (None if none could be read). The folder is None if no text names an existing local
+    folder (old-style dialogs show only a folder name; "This PC", network places have no local path)."""
     crumbs, edits = [], []
     for h, c, i in controls:
         cl = c.lower()
@@ -266,19 +296,26 @@ def _save_folder(dialog, controls: List[Tuple[int, str, int]]) -> Optional[str]:
             continue
         if _ADDRESS_ANCESTORS.intersection(p.lower() for p in _ancestor_classes(h, dialog)):
             (crumbs if cl == "toolbarwindow32" else edits).append(h)
+    shown = None
     for h in crumbs + edits:
-        folder = _address_folder(_control_text(h))
+        text = _control_text(h)
+        if shown is None and isinstance(text, str) and text.strip():
+            shown = text.strip()[:200]
+        folder = _address_folder(text)
         if folder:
-            return folder
-    return None
+            return folder, shown
+    return None, shown
 
 
 def _disk_facts(dialog, controls: List[Tuple[int, str, int]], filename: str) -> Dict:
     """For a Save dialog whose name box shows ``filename``: ``folder`` (:func:`_save_folder`), ``hide_ext``
     (HideFileExt) and ``named_files`` - the names of the files ``<name>.*`` next to where it would be saved (one
-    directory query; None if the folder is unknown or they cannot be listed, [] if there is nothing to look up)."""
-    folder = _save_folder(dialog, controls)
+    directory query; None if the folder is unknown or they cannot be listed, [] if there is nothing to look up);
+    when the folder is unknown also ``address``: the address bar's text (None if it could not be read)."""
+    folder, shown = _save_folder(dialog, controls)
     facts: Dict = {"folder": folder, "hide_ext": _hide_ext(), "named_files": None}
+    if folder is None:
+        facts["address"] = shown
     name = name_box_name(filename)
     if name is None:
         facts["named_files"] = []
@@ -301,9 +338,9 @@ def window_info(hwnd, look_owner: bool = True) -> Optional[Dict]:
     Read-only queries: program, class, title; for dialogs their controls (class and id), and for file dialogs the
     text of the file name box (``filename``, None if it cannot be read), the id it was found by (``filename_id``)
     and, with a 1148 box, the text of the OK button (``ok_text``); for a Save dialog with a readable name box also
-    ``folder``, ``hide_ext`` and ``named_files`` (:func:`_disk_facts`); for a dialog without a file name box that is
-    owned by another dialog (the "Confirm Save As ... Replace?" prompt of a Save dialog) that dialog as ``owner`` (the same
-    keys, without its focus); for File Explorer and dialogs the focus chain and the text of a focused edit box; for
+    ``folder``, ``hide_ext`` and ``named_files`` (and ``address`` when the folder is unknown: :func:`_disk_facts`);
+    for a dialog without a file name box that is owned by another dialog (the "Confirm Save As ... Replace?" prompt of
+    a Save dialog) that dialog as ``owner`` (the same keys, without its focus); for File Explorer and dialogs the focus chain and the text of a focused edit box; for
     rundll32 and Python the command line."""
     if not hwnd:
         return None

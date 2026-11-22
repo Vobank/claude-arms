@@ -22,7 +22,10 @@ _ADDRESS_AND_SEARCH: List[Node] = [
     (3, "Address Band Root", 41477, ""),
     (4, "msctls_progress32", 0, ""),
     (5, "Breadcrumb Parent", 0, ""),
-    (6, "ToolbarWindow32", 1001, "Address: C:\\Users\\u\\Documents"),  # also id 1001: not the file name box
+    # also id 1001: not the file name box. A known folder is shown by its name (a real Windows 11 Save dialog shows
+    # "Address: Desktop", "Address: Documents", "Address: Downloads", the account name for the profile folder), an
+    # ordinary folder by its path ("Address: C:\\Users\\u\\Documents\\sub")
+    (6, "ToolbarWindow32", 1001, "Address: Documents"),
     (5, "ToolbarWindow32", 0, "Address band"),
     (3, "SeparatorBand", 0, ""),
     (3, "UniversalSearchBand", 0, ""),
@@ -153,13 +156,24 @@ def rename_chain(tree: Sequence[Node]) -> List[str]:
     return ["Edit"] + chain(tree, view + 1)
 
 
-DOCUMENTS = "C:\\Users\\u\\Documents"  # the folder in the address bar of the Vista-style layouts
+DOCUMENTS = "C:\\Users\\u\\Documents"  # the folder in the address bar of the Vista-style layouts ("Documents")
+DESKTOP = "C:\\Users\\u\\Desktop"
+DOWNLOADS = "C:\\Users\\u\\Downloads"
+# The known folders by the names an address bar shows for them (case-folded; claude_arms._exts_win32.known_folders);
+# "Документы" etc.: a Russian Windows.
+KNOWN_FOLDERS = {"desktop": DESKTOP, "documents": DOCUMENTS, "downloads": DOWNLOADS, "u user": "C:\\Users\\u",
+                 "libraries\\documents": DOCUMENTS, "рабочий стол": DESKTOP, "документы": DOCUMENTS,
+                 "загрузки": DOWNLOADS}  # "загрузки": the Downloads folder of a Russian Windows
 
 
-def disk(named: Optional[List[str]] = None, folder: Optional[str] = DOCUMENTS, hide_ext: Optional[bool] = True) -> Dict:
+def disk(named: Optional[List[str]] = None, folder: Optional[str] = DOCUMENTS, hide_ext: Optional[bool] = True,
+         address: Optional[str] = None) -> Dict:
     """The keys window_info adds for a Save dialog with a readable name box: the folder it shows, HideFileExt and the
-    files ``<name>.*`` in that folder (None: not listed)."""
-    return {"folder": folder, "hide_ext": hide_ext, "named_files": named}
+    files ``<name>.*`` in that folder (None: not listed); with an unknown folder also the address bar's text."""
+    out = {"folder": folder, "hide_ext": hide_ext, "named_files": named}
+    if folder is None:
+        out["address"] = address
+    return out
 
 
 def dialog_info(tree: Sequence[Node], focus: Sequence[str], filename: Optional[str], filename_id: int,

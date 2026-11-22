@@ -11,6 +11,10 @@
 * :func:`usable_folder` / :func:`named_files` - whether a path is a local folder that exists, and the names of the
   files ``<name>.*`` in it (one FindFirstFileExW query, at most :data:`MAX_NAMED` names): with extensions hidden a
   Save dialog's name box shows "run" for run.bat.
+* :func:`known_folders` - the user's known folders (Desktop, Documents, Downloads ...) by the names a Save dialog's
+  address bar shows for them ("Address: Downloads", the account name for the profile folder, "Libraries\\Documents"):
+  SHGetKnownFolderIDList + SHGetNameFromIDList, the path from SHGetKnownFolderPath (a library: its default save
+  location from its .library-ms file).
 
 All only read. Any failure gives an empty / unknown answer (the fixed list in safety.py still applies; an unknown
 folder makes safety.py fail closed for a bare name).
@@ -22,8 +26,11 @@ import ctypes
 import ntpath
 import os
 import sys
+import threading
+import time
+import uuid
 from ctypes import wintypes as W
-from typing import List, Optional
+from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 _ENV_KEY = r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"
 _ADVANCED_KEY = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced"
@@ -169,3 +176,239 @@ def named_files(folder: str, name: str) -> Optional[List[str]]:
                 return out if ctypes.get_last_error() == ERROR_NO_MORE_FILES else None
     finally:
         k.FindClose(h)
+
+
+# Known folders. A Vista-style file dialog's address bar shows a folder by its desktop-absolute editing name
+# (SIGDN_DESKTOPABSOLUTEEDITING; checked on real Windows 11 dialogs): an ordinary folder by its path, but the user's
+# Desktop, Documents, Downloads, Pictures, Music, Videos by their (localised) names, the profile folder by the
+# account's display name (FOLDERID_UsersFiles) and a library as "Libraries\<name>". Both that name and the normal
+# display name (SIGDN_NORMALDISPLAY) are mapped to the folder's path; a name that stands for two different folders is
+# left out (ambiguous: unknown). The Public folders and a few more known folders are read too, only so that a name
+# they share with one of the user's folders counts as ambiguous.
+KNOWN_FOLDERS: Tuple[Tuple[str, str], ...] = (
+    ("Desktop", "B4BFCC3A-DB2C-424C-B029-7FE99A87C641"),
+    ("Documents", "FDD39AD0-238F-46AF-ADB4-6C85480369C7"),
+    ("Downloads", "374DE290-123F-4565-9164-39C4925E467B"),
+    ("Pictures", "33E28130-4E1E-4676-835A-98395C3BC3BB"),
+    ("Music", "4BD8D571-6D19-48D3-BE97-422220080E43"),
+    ("Videos", "18989B1D-99B5-455B-841C-AB7C74E4DDFC"),
+    ("Profile", "5E6C858F-0E22-4760-9AFE-EA3317B67173"),
+    ("UsersFiles", "F3CE0F7C-4901-4ACC-8648-D5D44B04EF8F"),  # the profile folder as shown under Desktop
+    ("SkyDrive", "A52BBA46-E9E1-435F-B3D9-28DAA648C0F6"),  # OneDrive
+    ("PublicDesktop", "C4AA340D-F20F-4863-AFEF-F87EF2E6BA25"),
+    ("PublicDocuments", "ED4824AF-DCE4-45A8-81E2-FC7965083634"),
+    ("Public", "DFDF76A2-C82A-4D63-906A-5644AC457385"),
+    ("PublicDownloads", "3D644C9B-1FB8-4F30-9B45-F670235F79C0"),
+    ("PublicMusic", "3214FAB5-9757-4298-BB61-92A9DEAA44FF"),
+    ("PublicPictures", "B6EBFB86-6907-413C-9AF7-4FC2ABF07CC5"),
+    ("PublicVideos", "2400183A-6185-49FB-A2D8-4A392A602BA3"),
+    ("SavedGames", "4C5C32FF-BB9D-43B0-B5B4-2D72E54EAAA4"),
+    ("Favorites", "1777F761-68AD-4D8A-87BD-30B759FA33DD"),
+    ("Links", "BFB9D5E0-C6A9-404C-B2B2-AE6DB6AF4968"),
+    ("Contacts", "56784854-C6CB-462B-8169-88E350ACB882"),
+    ("Objects3D", "31C0DD25-9439-4F12-BF41-7FF4EDA38722"),
+    ("Screenshots", "B7BEDE81-DF94-4682-A7D8-57A52620B86F"),
+    ("CameraRoll", "AB5FB87B-7CE2-4F83-915D-550846C9537B"),
+)
+# Libraries: their own path is a .library-ms file; files are saved into the library's default save location.
+KNOWN_LIBRARIES: Tuple[Tuple[str, str], ...] = (
+    ("DocumentsLibrary", "7B0DB17D-9CD2-4A93-9733-46CC89022E7C"),
+    ("MusicLibrary", "2112AB0A-C86A-4FFE-A368-0DE96E47012E"),
+    ("PicturesLibrary", "A990AE9F-A03B-4E80-94BC-9912D7504104"),
+    ("VideosLibrary", "491E922F-5643-4AF4-A7EB-4E7A138D8174"),
+)
+SIGDN_NORMALDISPLAY = 0
+SIGDN_DESKTOPABSOLUTEEDITING = ctypes.c_int(0x8004C000).value
+KNOWN_FOLDERS_TIMEOUT = 3.0  # seconds for building the map (once per process)
+KNOWN_FOLDERS_RETRY = 30.0  # seconds before a failed build is tried again
+
+_known: Optional[Dict[str, str]] = None
+_known_failed_at = 0.0
+_known_lock = threading.Lock()
+_known_building = False
+
+
+class _GUID(ctypes.Structure):
+    _fields_ = [("Data1", W.DWORD), ("Data2", W.WORD), ("Data3", W.WORD), ("Data4", ctypes.c_ubyte * 8)]
+
+
+def _guid(text: str) -> _GUID:
+    g = _GUID()
+    ctypes.memmove(ctypes.byref(g), uuid.UUID(text).bytes_le, 16)
+    return g
+
+
+def _looks_like_path(name: str) -> bool:
+    return name.startswith(("\\", "/")) or (len(name) >= 2 and name[1] == ":")
+
+
+def name_map(entries: Iterable[Tuple[Sequence[str], Optional[str]]]) -> Dict[str, str]:
+    """Display name (case-folded) -> folder path from ``entries`` (names, path). Names that are empty or are paths
+    themselves (an address bar showing a path is read as a path) are skipped, and so are entries without a path; a
+    name given for two different paths is left out."""
+    out: Dict[str, str] = {}
+    clash = set()
+    for names, path in entries:
+        if not path:
+            continue
+        p = ntpath.normpath(path)
+        for n in names:
+            if not isinstance(n, str) or not n.strip() or _looks_like_path(n.strip()):
+                continue
+            key = n.strip().casefold()
+            if key in out and out[key].lower() != p.lower():
+                clash.add(key)
+            out.setdefault(key, p)
+    for key in clash:
+        del out[key]
+    return out
+
+
+def library_save_folder(xml_text: str, known_path) -> Optional[str]:
+    """The default save location of a library from the text of its .library-ms file: the url of the one location
+    with isDefaultSaveLocation true - "knownfolder:{GUID}" (``known_path(guid)`` gives its path) or a path; None if
+    there is none, more than one, or it is something else (a network path ...)."""
+    import xml.etree.ElementTree as ET
+    try:
+        root = ET.fromstring(xml_text)
+    except ET.ParseError:
+        return None
+
+    def local(tag) -> str:
+        return str(tag).rsplit("}", 1)[-1]
+
+    urls = []
+    for el in root.iter():
+        if local(el.tag) != "searchConnectorDescription":
+            continue
+        default = [c for c in el if local(c.tag) == "isDefaultSaveLocation"]
+        if not default or (default[0].text or "").strip().lower() != "true":
+            continue
+        urls += [u.text.strip() for loc in el if local(loc.tag) == "simpleLocation"
+                 for u in loc if local(u.tag) == "url" and u.text]
+    if len(urls) != 1:
+        return None
+    url = urls[0]
+    if url.lower().startswith("knownfolder:"):
+        return known_path(url[len("knownfolder:"):].strip())
+    return url if ntpath.isabs(url) and len(url) > 2 and url[1] == ":" else None  # a drive path (no UNC)
+
+
+def _shell_fns():
+    s32 = ctypes.WinDLL("shell32")
+    ole = ctypes.WinDLL("ole32")
+    s32.SHGetKnownFolderPath.restype = ctypes.c_long
+    s32.SHGetKnownFolderPath.argtypes = [ctypes.POINTER(_GUID), W.DWORD, W.HANDLE, ctypes.POINTER(ctypes.c_wchar_p)]
+    s32.SHGetKnownFolderIDList.restype = ctypes.c_long
+    s32.SHGetKnownFolderIDList.argtypes = [ctypes.POINTER(_GUID), W.DWORD, W.HANDLE, ctypes.POINTER(ctypes.c_void_p)]
+    s32.SHGetNameFromIDList.restype = ctypes.c_long
+    s32.SHGetNameFromIDList.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(ctypes.c_wchar_p)]
+    s32.SHGetPathFromIDListW.restype = W.BOOL
+    s32.SHGetPathFromIDListW.argtypes = [ctypes.c_void_p, W.LPWSTR]
+    ole.CoTaskMemFree.restype = None
+    ole.CoTaskMemFree.argtypes = [ctypes.c_void_p]
+    ole.CoInitializeEx.restype = ctypes.c_long
+    ole.CoInitializeEx.argtypes = [ctypes.c_void_p, W.DWORD]
+    ole.CoUninitialize.restype = None
+    ole.CoUninitialize.argtypes = []
+    return s32, ole
+
+
+def _read_known_folders() -> List[Tuple[List[str], Optional[str]]]:
+    """(names, path) of :data:`KNOWN_FOLDERS` and :data:`KNOWN_LIBRARIES`. Needs COM on the calling thread."""
+    s32, ole = _shell_fns()
+
+    def known_path(text: str) -> Optional[str]:
+        try:
+            g = _guid(text)
+        except ValueError:
+            return None
+        p = ctypes.c_wchar_p()
+        hr = s32.SHGetKnownFolderPath(ctypes.byref(g), 0, None, ctypes.byref(p))
+        try:
+            return p.value if hr == 0 and p.value else None
+        finally:
+            if p:
+                ole.CoTaskMemFree(p)
+
+    def names_and_pidl_path(text: str) -> Tuple[List[str], Optional[str]]:
+        g = _guid(text)
+        pidl = ctypes.c_void_p()
+        if s32.SHGetKnownFolderIDList(ctypes.byref(g), 0, None, ctypes.byref(pidl)) != 0 or not pidl:
+            return [], None
+        try:
+            names = []
+            for sigdn in (SIGDN_DESKTOPABSOLUTEEDITING, SIGDN_NORMALDISPLAY):
+                n = ctypes.c_wchar_p()
+                if s32.SHGetNameFromIDList(pidl, sigdn, ctypes.byref(n)) == 0 and n:
+                    names.append(n.value or "")
+                    ole.CoTaskMemFree(n)
+            buf = ctypes.create_unicode_buffer(1024)
+            path = buf.value if s32.SHGetPathFromIDListW(pidl, buf) and buf.value else None
+            return names, path
+        finally:
+            ole.CoTaskMemFree(pidl)
+
+    out: List[Tuple[List[str], Optional[str]]] = []
+    for _, text in KNOWN_FOLDERS:
+        names, pidl_path = names_and_pidl_path(text)
+        out.append((names, known_path(text) or pidl_path))  # FOLDERID_UsersFiles has no known-folder path
+    for _, text in KNOWN_LIBRARIES:
+        names, _ = names_and_pidl_path(text)
+        file = known_path(text)
+        path = None
+        if file and file.lower().endswith(".library-ms"):
+            try:
+                with open(file, "r", encoding="utf-8-sig") as f:
+                    path = library_save_folder(f.read(1 << 20), known_path)
+            except (OSError, UnicodeDecodeError, ValueError):
+                path = None
+        out.append((names, path))
+    return out
+
+
+def _build_known_folders() -> Optional[Dict[str, str]]:
+    """:func:`name_map` of the known folders, read on a thread of its own (COM is initialised there, never on the
+    caller's thread) within :data:`KNOWN_FOLDERS_TIMEOUT`; None if that failed or took too long."""
+    box: List[Dict[str, str]] = []
+
+    def run() -> None:
+        try:
+            _, ole = _shell_fns()
+            hr = ole.CoInitializeEx(None, 0x2 | 0x4)  # COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE
+            try:
+                box.append(name_map(_read_known_folders()))
+            finally:
+                if hr in (0, 1):
+                    ole.CoUninitialize()
+        except Exception:
+            pass
+
+    t = threading.Thread(target=run, name="arms-known-folders", daemon=True)
+    t.start()
+    t.join(KNOWN_FOLDERS_TIMEOUT)
+    return box[0] if box else None
+
+
+def known_folders() -> Dict[str, str]:
+    """The user's known folders by the names a file dialog's address bar may show for them (case-folded name ->
+    path), read once per process; {} if they cannot be read (tried again after :data:`KNOWN_FOLDERS_RETRY` s)."""
+    global _known, _known_failed_at, _known_building
+    if sys.platform != "win32":
+        return {}
+    if _known is not None:
+        return _known
+    with _known_lock:
+        if _known_building or time.monotonic() - _known_failed_at < KNOWN_FOLDERS_RETRY and _known_failed_at:
+            return {}
+        _known_building = True
+    try:
+        got = _build_known_folders()
+    finally:
+        with _known_lock:
+            _known_building = False
+    if got:
+        _known = got
+        return got
+    _known_failed_at = time.monotonic()
+    return {}

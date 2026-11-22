@@ -733,8 +733,10 @@ def confirm_of_save(info: Optional[Dict]) -> Optional[Dict]:
 # With file name extensions hidden (Windows' default, HideFileExt=1 - and always for shortcuts: .lnk .url .pif
 # .website) a Save dialog's name box shows "run" when run.bat is selected in its file list, and Save overwrites run.bat.
 # So for a Save dialog the backend also reports the folder it shows (``folder``: an existing local folder read from
-# the address bar, None if it cannot be read), ``hide_ext`` (HideFileExt; None: unknown) and the names of the files
-# ``<name>.*`` in that folder (``named_files``: one directory query; None if they could not be listed). A name box
+# the address bar - a path, or a known folder's name such as "Downloads" -, None if it cannot be read; then
+# ``address``: the address bar's text, None if unreadable), ``hide_ext`` (HideFileExt; None: unknown) and the names
+# of the files ``<name>.*`` in that folder (``named_files``: one directory query; None if they could not be listed). A
+# name box
 # whose name is such a file with a script / program extension counts as showing that file's name; a bare name (no
 # extension) whose folder could not be looked into fails closed. Keys absent: the backend did not look (other
 # platforms, fakes) - nothing changes.
@@ -854,9 +856,23 @@ def _shown(field: str) -> str:
     return "shows %r - a name ending in %s (a script, program or shortcut)" % (field[:80], script_name(field))
 
 
+def _bare_box(info: Dict) -> Dict:
+    return info if "filename" in info else (confirm_of_save(info) or {})
+
+
 def _bare_shown(info: Dict) -> str:
-    box = info if "filename" in info else (confirm_of_save(info) or {})
-    return str(box.get("filename") or "")[:80]
+    return str(_bare_box(info).get("filename") or "")[:80]
+
+
+def _folder_unknown(info: Dict) -> str:
+    """Why the folder of the Save dialog behind ``info`` could not be looked into (for a bare-name refusal)."""
+    address = _bare_box(info).get("address")
+    if isinstance(address, str) and address.strip():
+        return ("its address bar shows %r, which this check does not recognise as a folder it can look into (it "
+                "reads folders on fixed local drives shown by path or by a known folder's name such as Desktop, "
+                "Documents or Downloads - not This PC or network folders)"
+                % address.strip()[:120])
+    return "the folder it shows cannot be read (no readable address bar: a dialog laid out differently)"
 
 
 HIDE_EXT_HINT = (" (Windows hides known file name extensions - and always those of shortcuts - so a bare name in the "
@@ -871,18 +887,21 @@ def _field_where(info: Dict) -> str:
 def _field_message(info: Dict, field: str, what: str) -> str:
     if confirm_of_save(info) is not None:
         shown = ("cannot be read" if field == UNREADABLE_FIELD else "cannot be found" if field == MISSING_FIELD else
-                 "shows %r without an extension while the folder the dialog shows cannot be read%s" % (
-                     _bare_shown(info), HIDE_EXT_HINT) if field == HIDDEN_EXT_FIELD else _shown(field))
+                 "shows %r without an extension while %s%s" % (
+                     _bare_shown(info), _folder_unknown(info), HIDE_EXT_HINT) if field == HIDDEN_EXT_FIELD
+                 else _shown(field))
         return ("refused on the user's real desktop: %s in the dialog asking to replace a file, while the file name "
                 "box of the Save dialog behind it %s. Its Yes / Replace (or a key that presses a button) would save "
                 "over that file - a file that runs commands when it is opened. Only esc is allowed here: press esc "
                 "(= No), then change the name." % (what, shown) + HOST_SHELL_HINT)
     if field == HIDDEN_EXT_FIELD:
         return ("refused on the user's real desktop: %s while the file name box of %s shows %r - a name without an "
-                "extension - and the folder the dialog shows cannot be read (not a local folder, or a dialog laid out "
-                "differently)%s Saving could overwrite such a file. Until the name has an extension only esc and keys "
-                "that edit the name are allowed: type the full name with its extension (ctrl+a, then e.g. notes.txt)."
-                % (what, _field_where(info), _bare_shown(info), HIDE_EXT_HINT) + HOST_SHELL_HINT)
+                "extension - and %s, so whether that name stands for an existing script there is unknown%s Saving "
+                "could overwrite such a file. Until the name has an extension only esc and keys that edit the name "
+                "are allowed: type the name with its extension (ctrl+a, then e.g. notes.txt) - the full name with its "
+                "extension is checked as typed."
+                % (what, _field_where(info), _bare_shown(info), _folder_unknown(info), HIDE_EXT_HINT)
+                + HOST_SHELL_HINT)
     if field == UNREADABLE_FIELD:
         return ("refused on the user's real desktop: %s while the file name box of %s cannot be read (the window did "
                 "not answer within 200 ms) - it might show a script name, which saving or renaming would turn into a "
