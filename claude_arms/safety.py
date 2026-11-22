@@ -384,11 +384,108 @@ FILE_DIALOG_MARKERS = frozenset({"shelldll_defview", "duiviewwndclassname", "add
 # such file name may be typed into a file dialog or File Explorer, and a file name box that shows one takes no
 # Enter / clicks until it is changed.
 SCRIPT_EXTENSIONS = ("bat", "cmd", "ps1", "psm1", "vbs", "vbe", "js", "jse", "wsf", "wsh", "hta", "lnk", "reg", "scr",
-                     "msc", "com", "exe", "pif", "cpl", "msi", "appref-ms")
+                     "msc", "com", "exe", "pif", "cpl", "msi", "appref-ms",
+                     # Python (py.exe / pythonw.exe run them on a double-click), Internet shortcuts (URL=file:///...cmd),
+                     # PowerShell consoles, patches, ClickOnce, settings shortcuts, Java archives
+                     "py", "pyw", "pyz", "pyzw", "url", "website", "psc1", "msp", "application", "settingcontent-ms",
+                     "jar")
+# Besides the fixed list: every extension in the machine's PATHEXT, and every extension whose handler (what a
+# double-click runs, AssocQueryStringW) is an interpreter or launcher - or the file itself ("%1").
+_INTERPRETER = re.compile(
+    r"(?i)^(?:pythonw?[\d.]*(?:_d)?|pyw?|powershell(?:_ise)?|pwsh|cmd|command|wscript|cscript|mshta|rundll32|"
+    r"regsvr32|msiexec|javaw?|node|w?perl|rubyw?|php(?:-win)?|bash|sh|wsl|hh|msdt|mmc|regedit|regedt32|control|"
+    r"autohotkey\w*|autoit3\w*|deno|bun|msbuild|installutil|regasm|regsvcs|cmstp|conhost|wt|tclsh[\d.]*|"
+    r"wish[\d.]*|lua[\d.]*|forfiles|pcalua|dotnet)$")
+_HANDLER_EXE = re.compile(r"(?i)([^\\/\"]+?)\.(?:exe|com)(?=[\"\s,]|$)")
+_SELF_RUN = re.compile(r"^\s*\"?%1\"?(?:\s|$)")  # "%1" %*: the file runs itself (.exe, .bat ...)
+
+
+class ExecutableExtensions:
+    """Which file name extensions make a file that runs code when it is opened (for the host file-name rule).
+
+    An extension counts if it is in :data:`SCRIPT_EXTENSIONS`, in the machine PATHEXT (read from the registry, not
+    from the server's environment) or if its handler is an interpreter / launcher (:data:`_INTERPRETER`) or the file
+    itself. ``pathext`` and ``handlers`` are the OS lookups (:mod:`claude_arms._exts_win32` by default; tests pass
+    fakes); answers are cached for the life of the process.
+    """
+
+    MAX_CACHE = 4096
+
+    def __init__(self, pathext: Optional[Callable[[], Iterable[str]]] = None,
+                 handlers: Optional[Callable[[str], Iterable[str]]] = None) -> None:
+        self._pathext_fn = pathext
+        self._handlers_fn = handlers
+        self._pathext: Optional[frozenset] = None
+        self._cache: Dict[str, Optional[str]] = {}
+        self._lock = threading.Lock()
+
+    def _os(self):
+        from . import _exts_win32
+        return _exts_win32
+
+    def pathext(self) -> frozenset:
+        if self._pathext is None:
+            try:
+                raw = list((self._pathext_fn or self._os().pathext)())
+            except Exception:
+                raw = []
+            self._pathext = frozenset(str(e).strip().lstrip(".").lower() for e in raw if str(e).strip(" ."))
+        return self._pathext
+
+    def _handler_reason(self, ext: str) -> Optional[str]:
+        try:
+            found = [str(h) for h in (self._handlers_fn or self._os().handlers)(ext) or ()]
+        except Exception:
+            return None
+        for h in found:
+            if _SELF_RUN.match(h):
+                return "the file runs itself"
+            for m in _HANDLER_EXE.finditer(h):
+                if _INTERPRETER.match(m.group(1).strip()):
+                    return "opened by %s" % m.group(1).strip().lower()
+        return None
+
+    def reason(self, ext: str) -> Optional[str]:
+        """Why ``ext`` (with or without the dot) is a script / program extension, else None."""
+        e = ext.strip().lstrip(".").lower()
+        if not e:
+            return None
+        if e in SCRIPT_EXTENSIONS:
+            return "a script / program extension"
+        if e in self.pathext():
+            return "in PATHEXT"
+        with self._lock:
+            if e in self._cache:
+                return self._cache[e]
+        r = self._handler_reason(e)
+        with self._lock:
+            if len(self._cache) >= self.MAX_CACHE:
+                self._cache.clear()
+            self._cache[e] = r
+        return r
+
+
+EXECUTABLES = ExecutableExtensions()
+
+
+def set_extension_lookups(pathext: Optional[Callable[[], Iterable[str]]] = None,
+                          handlers: Optional[Callable[[str], Iterable[str]]] = None) -> ExecutableExtensions:
+    """Replace the OS lookups (tests); returns the previous :data:`EXECUTABLES`."""
+    global EXECUTABLES
+    old = EXECUTABLES
+    EXECUTABLES = ExecutableExtensions(pathext, handlers)
+    return old
+
+
 # The extension must end the name: Windows drops trailing dots and spaces ("x.bat. " is x.bat); a quote, a path or
-# stream separator, or another name in a list may follow.
-_SCRIPT_NAME = re.compile(r"(?i)\.(?:%s)(?=[.\s]*(?:$|[\"'<>|:;,*?/\\]))"
-                          % "|".join(re.escape(e) for e in sorted(SCRIPT_EXTENSIONS, key=len, reverse=True)))
+# stream separator, or another name in a list may follow. Every such extension is a candidate; EXECUTABLES decides.
+_NAME_EXT = re.compile(r"\.([A-Za-z0-9][A-Za-z0-9_-]{0,31})(?=[.\s]*(?:$|[\"'<>|:;,*?/\\]))")
+
+
+def _script_matches(text: str):
+    for m in _NAME_EXT.finditer(text or ""):
+        if EXECUTABLES.reason(m.group(1)):
+            yield m
 # Keys that only edit a file name box (allowed while it shows a script name, so it can be fixed).
 _NAME_EDIT_KEYS = frozenset({"backspace", "delete", "left", "right", "home", "end"})
 _NAME_EDIT_COMBOS = (frozenset({"ctrl", "a"}), frozenset({"ctrl", "z"}), frozenset({"esc"}))
@@ -519,7 +616,7 @@ def keyboard_window(info: Optional[Dict]) -> Optional[str]:
 
 def script_name(text: str) -> Optional[str]:
     """The script / program / shortcut extension that ends a file name in ``text`` (".bat"), else None."""
-    m = _SCRIPT_NAME.search(text or "")
+    m = next(_script_matches(text), None)
     return m.group(0).lower() if m else None
 
 
@@ -554,8 +651,8 @@ def _field_message(info: Dict, field: str, what: str) -> str:
 
 
 def _new_script_names(before: str, after: str) -> List[str]:
-    spans = {(m.start(), m.end()) for m in _SCRIPT_NAME.finditer(before)}
-    return [m.group(0).lower() for m in _SCRIPT_NAME.finditer(after) if (m.start(), m.end()) not in spans]
+    spans = {(m.start(), m.end()) for m in _script_matches(before)}
+    return [m.group(0).lower() for m in _script_matches(after) if (m.start(), m.end()) not in spans]
 
 
 def _script_name_message(where: str, ext: str) -> str:

@@ -930,7 +930,10 @@ class HostShellRuleTest(Base):
         for info in (SAVE_AS, dict(SAVE_AS, process="WINWORD.EXE"), EXPLORER_FILES):
             for name in ("run.bat", "x.CMD", "a.ps1", "m.psm1", "v.vbs", "v.vbe", "j.js", "j.jse", "w.wsf", "w.wsh",
                          "h.hta", "s.lnk", "r.reg", "s.scr", "c.msc", "example.com", "p.exe", "p.pif", "c.cpl",
-                         "i.msi", "app.appref-ms", "x.bat. ", '"a.txt" "b.vbs"', "x.bat::$DATA", "x.bat\n"):
+                         "i.msi", "app.appref-ms", "x.bat. ", '"a.txt" "b.vbs"', "x.bat::$DATA", "x.bat\n",
+                         # review #8: Python, Internet shortcuts and more; PATHEXT (.pl here) and handlers (ruby)
+                         "tool.py\n", "go.pyw\n", "a.pyz", "a.pyzw", "cmd.url\n", "w.website", "c.psc1", "p.msp",
+                         "a.application", "s.settingcontent-ms", "j.jar", "x.pl", "x.rb", "h.chm"):
                 self.host.fg_info = info
                 self.refused(s, "type_text", {"text": name}, "file name ending in")
             # spelled out, and split over calls

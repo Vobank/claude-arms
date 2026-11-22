@@ -25,3 +25,25 @@ def _no_real_dialog(*args, **kwargs):
 
 
 _consent._show_dialog = _no_real_dialog
+
+# The host file-name rule asks the OS which extensions run code (PATHEXT in the registry, file associations). Tests
+# get a fixed, typical answer instead, so they do not depend on what is installed here.
+from claude_arms import safety as _safety  # noqa: E402
+
+FAKE_PATHEXT = ".COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC;.PL".split(";")
+FAKE_HANDLERS = {
+    "txt": [r"C:\Windows\system32\NOTEPAD.EXE", r"C:\Windows\system32\NOTEPAD.EXE %1"],
+    "docx": [r"C:\Program Files\Microsoft Office\root\Office16\WINWORD.EXE"],
+    "html": [r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+             r'"C:\Program Files\Google\Chrome\Application\chrome.exe" --single-argument %1'],
+    "zip": [r"C:\Windows\Explorer.exe", r"C:\Windows\Explorer.exe /idlist,%I,%L"],
+    "chm": [r"C:\Windows\hh.exe", r'"C:\Windows\hh.exe" %1'],
+    "diagcab": [r"C:\Windows\system32\msdt.exe", r'C:\Windows\system32\msdt.exe /cab "%1"'],
+    "rb": [r"C:\Ruby33-x64\bin\ruby.exe", r'"C:\Ruby33-x64\bin\ruby.exe" "%1" %*'],
+    "mjs": [r"C:\Program Files\nodejs\node.exe", r'"C:\Program Files\nodejs\node.exe" "%1"'],
+    "theme": [r"C:\Windows\system32\themecpl.dll",
+              r"C:\Windows\system32\rundll32.exe C:\Windows\system32\themecpl.dll,OpenThemeAction %1"],
+    "ahk": [r"C:\Program Files\AutoHotkey\v2\AutoHotkey64.exe", r'"C:\Program Files\AutoHotkey\v2\AutoHotkey64.exe" "%1"'],
+    "xyz": ['"%1" %*'],
+}
+_safety.set_extension_lookups(lambda: FAKE_PATHEXT, lambda ext: FAKE_HANDLERS.get(ext, []))

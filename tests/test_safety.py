@@ -719,6 +719,74 @@ class DenylistCorpusAndBypassTest(unittest.TestCase):
             S.check_host_text(text)
 
 
+class ExecutableExtensionsTest(unittest.TestCase):
+    """Which extensions the host file-name rule refuses: the fixed list, PATHEXT, interpreter handlers."""
+
+    def test_fixed_list_pathext_and_handlers(self):
+        calls = {"pathext": 0, "handlers": []}
+
+        def pathext():
+            calls["pathext"] += 1
+            return [".COM", ".EXE", ".FOO ", "", "."]
+
+        handlers = {"pl": [r"C:\Strawberry\perl\bin\perl.exe", r'"C:\Strawberry\perl\bin\perl.exe" "%1" %*'],
+                    "url": [r"C:\Windows\System32\ieframe.dll",
+                            r'"C:\Windows\System32\rundll32.exe" "C:\Windows\System32\ieframe.dll",OpenURL %l'],
+                    "py": [r"C:\Windows\py.exe"],
+                    "ps9": [r"C:\Program Files\PowerShell\7\pwsh.exe -File %1"],
+                    "own": ['"%1" %*'],
+                    "txt": [r"C:\Windows\system32\NOTEPAD.EXE", r"C:\Windows\system32\NOTEPAD.EXE %1"],
+                    "zip": [r"C:\Windows\Explorer.exe", r"C:\Windows\Explorer.exe /idlist,%I,%L"],
+                    "bad": RuntimeError("no")}
+
+        def lookup(ext):
+            calls["handlers"].append(ext)
+            v = handlers.get(ext, [])
+            if isinstance(v, Exception):
+                raise v
+            return v
+        x = S.ExecutableExtensions(pathext, lookup)
+        for ext in ("py", "PYW", ".pyz", "pyzw", "url", "website", "psc1", "msp", "application", "settingcontent-ms",
+                    "jar", "bat", "appref-ms"):
+            self.assertEqual(x.reason(ext), "a script / program extension", ext)
+        self.assertEqual(x.reason("foo"), "in PATHEXT")
+        self.assertEqual(x.reason("pl"), "opened by perl")
+        self.assertEqual(x.reason("ps9"), "opened by pwsh")
+        self.assertEqual(x.reason("own"), "the file runs itself")
+        for ext in ("txt", "zip", "bad", "none", ""):
+            self.assertIsNone(x.reason(ext), ext)
+        for _ in range(3):
+            x.reason("pl"), x.reason("txt")
+        self.assertEqual(calls["pathext"], 1)  # read once per process
+        self.assertEqual(sorted(calls["handlers"]), ["bad", "none", "own", "pl", "ps9", "txt", "zip"])  # cached
+        # a failing PATHEXT read leaves the fixed list
+        y = S.ExecutableExtensions(lambda: 1 / 0, lambda e: [])
+        self.assertEqual(y.reason("exe"), "a script / program extension")
+        self.assertIsNone(y.reason("foo"))
+
+    def test_interpreter_names(self):
+        for exe in ("python", "python3.13", "pythonw", "py", "pyw", "powershell", "pwsh", "cmd", "wscript", "cscript",
+                    "mshta", "rundll32", "regsvr32", "msiexec", "java", "javaw", "node", "perl", "ruby", "hh", "msdt",
+                    "AutoHotkey64", "WScript"):
+            self.assertTrue(S._INTERPRETER.match(exe), exe)
+        for exe in ("notepad", "chrome", "winword", "explorer", "code", "pythonista", "nodepad"):
+            self.assertFalse(S._INTERPRETER.match(exe), exe)
+
+    def test_script_name_uses_the_lookups(self):
+        for name in ("tool.py", "go.pyw", "cmd.url", "x.PL", "a.rb", "b.mjs", "help.chm", "c.ahk", "d.xyz",
+                     "x.diagcab", "q.theme", "x.py. ", "x.jar::$DATA"):
+            self.assertTrue(S.script_name(name), name)
+        for name in ("notes.txt", "a.docx", "page.html", "x.zip", "my.py.txt", "v1.2", "e.g. this", "x.unknownext"):
+            self.assertIsNone(S.script_name(name), name)
+
+    @unittest.skipUnless(os.name == "nt", "Windows lookups")
+    def test_real_lookups_only_read_and_never_fail(self):
+        from claude_arms import _exts_win32 as E
+        self.assertIsInstance(E.pathext(), list)
+        self.assertEqual(E.handlers("no-such-ext-claude-arms"), [])
+        self.assertIsInstance(E.handlers("txt"), list)
+
+
 class PressKeysSecretsTest(unittest.TestCase):
     def test_spelled_secrets_are_recognised(self):
         spelled = S.spell_keys(K.parse_keys("p a s s w o r d shift+semicolon space shift+h u n t e r 2 shift+1"))
