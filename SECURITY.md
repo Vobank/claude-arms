@@ -174,7 +174,8 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
     a COM thread of its own: only one such thread runs at a time; the first read is waited for up to 3 s, and while
     a read is in flight - or after one outlived 3 s, for every later retry (every 30 s after a failure) - the
     answer is "unknown" at once instead of waiting; a read that finishes late is still used. A name shared by two
-    different folders is left out. Only an existing folder on a fixed local drive whose contents are on it counts
+    different save folders is left out; a library is known only by its "Libraries\X" address, so plain
+    "Documents" always means the Documents folder (plus the Public Documents/Desktop it shows, where that applies). Only an existing folder on a fixed local drive whose contents are on it counts
     (not network, removable or CD-ROM drives, not folders with `FILE_ATTRIBUTE_OFFLINE` / `RECALL_ON_OPEN` /
     `RECALL_ON_DATA_ACCESS` - cloud-only), for a merged view each of its folders - `HideFileExt` from
     `HKCU\...\Explorer\Advanced`, and the names of the files `<name>.*` in that folder (in each folder of a merged

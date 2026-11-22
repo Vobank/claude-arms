@@ -516,6 +516,10 @@ def _read_known_folders() -> List[Tuple[List[str], object]]:
         out.append((names, path))
     for _, text in KNOWN_LIBRARIES:
         names, _ = names_and_pidl_path(text)
+        # The address bar shows a library as "Libraries\Documents"; its plain display name ("Documents") is the
+        # Documents folder's own address, so it is not mapped here (review #15: it pulled the library's other,
+        # possibly unreadable locations into every save in plain Documents).
+        names = [n for n in names if "\\" in n]
         file = known_path(text)
         path = None
         if file and file.lower().endswith(".library-ms"):

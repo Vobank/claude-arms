@@ -7,7 +7,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ## [Unreleased]
 
 ### Security
-- Review #14: a folder name that a Documents/Pictures/Music/Videos library and the plain folder share (same save location) maps to the union of their folders, so saving a bare name in "Address: Documents" works again when the library has extra locations.
+- Reviews #14–#15: a library is known only by its "Libraries\X" address, not by its plain display name, so "Address: Documents" (Pictures, Music, Videos) means the folder itself again: saving a bare name there works even when the library has extra or unreadable locations. A name shared by two folders with the same save location maps to the union of their folders.
 - Host guard fixed after review #13:
   - **Libraries and Desktop merge several folders**: a library view shows the files of every location in it and
     Desktop also the Public Desktop's items, but only the default save location / the user's Desktop was looked
