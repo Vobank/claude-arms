@@ -961,16 +961,31 @@ def _cls(info: Optional[Dict]) -> str:
     return str((info or {}).get("class") or "").lower()
 
 
-def check_host_taskbar_pointer(info: Optional[Dict], button: str, what: str, fg: Optional[Dict] = None) -> None:
+def tray_right_click(info: Optional[Dict], button: str) -> bool:
+    """A right-click into the notification area of the taskbar (``tray_area`` from the backend: inside
+    ``TrayNotifyWnd``, not on the Start button)."""
+    return button == "right" and _cls(info) in TASKBAR_CLASSES and (info or {}).get("tray_area") is True
+
+
+def explorer_menu(info: Optional[Dict]) -> bool:
+    """A popup menu (#32768) of explorer.exe."""
+    return _proc(info or {}) == "explorer.exe" and _cls(info) == "#32768"
+
+
+def check_host_taskbar_pointer(info: Optional[Dict], button: str, what: str, fg: Optional[Dict] = None,
+                               drag: bool = False, tray_menu: bool = False) -> None:
     """Pointer rules for the taskbar on the host: no right / middle click (or drag) on it - the Start button's context
-    menu is the power-user menu (win+x: Terminal, Run, Shut down), app buttons open jump lists, and where the Start
-    button is cannot be told from the window; no click into a popup menu of explorer.exe unless File Explorer, the
-    desktop or one of its dialogs is in front (otherwise it is a taskbar / Start menu)."""
-    if button != "left" and _cls(info) in TASKBAR_CLASSES:
+    menu is the power-user menu (win+x: Terminal, Run, Shut down), app buttons open jump lists - except right-clicks
+    (not drags) in the notification area (:func:`tray_right_click`: its icons' menus); no click into a popup menu of
+    explorer.exe unless File Explorer, the desktop or one of its dialogs is in front (otherwise it is a taskbar /
+    Start menu), or ``tray_menu`` (the last pointer action was a right-click into the notification area, which
+    opened that menu)."""
+    if button != "left" and _cls(info) in TASKBAR_CLASSES and (drag or not tray_right_click(info, button)):
         raise SafetyError("refused on the user's real desktop: %s on the taskbar - the Start button's context menu is "
                           "the power-user menu (Terminal, Run, Shut down / sign out) and app buttons open jump lists. "
-                          "Use left clicks on the taskbar." % what + _ASK_USER)
-    if _proc(info or {}) == "explorer.exe" and _cls(info) == "#32768":
+                          "Use left clicks on the taskbar; right-clicks are allowed only on the icons of the "
+                          "notification area (next to the clock)." % what + _ASK_USER)
+    if explorer_menu(info) and not tray_menu:
         if _unknown(fg) or _proc(fg) != "explorer.exe" or _cls(fg) not in _EXPLORER_MENU_OWNERS:
             raise SafetyError("refused on the user's real desktop: %s on a menu of the taskbar / Start button (a menu "
                               "of explorer.exe while %s is in front) - it offers Terminal, Run, Task Manager and Shut "

@@ -27,9 +27,10 @@ from .safety import (HOST_SHELL_HINT, AuditLog, HostGuard, HostTypingTail, RateL
                      check_host_combos, check_host_file_name_keys, check_host_file_name_text,
                      check_host_focus_target, check_host_script_field, check_host_script_field_keys,
                      check_host_shell_keys, check_host_shell_pointer, check_host_taskbar_pointer,
-                     check_host_shell_text, check_target_point, file_name_window, has_alt_f4,
+                     check_host_shell_text, check_target_point, explorer_menu, file_name_window, has_alt_f4,
                      host_file_name_next_refusal, host_keyboard_refusal, only_leave_combos,
-                     pointer_may_open_launcher, secret_guard, spell_keys, summarize_args, switch_combo)
+                     pointer_may_open_launcher, secret_guard, spell_keys, summarize_args, switch_combo,
+                     tray_right_click)
 
 log = logging.getLogger("claude_arms")
 
@@ -291,6 +292,10 @@ class Session:
             self.notes.append("ARMS_TARGET=host ignored because ARMS_ALLOW_HOST is not set")
         self.views: Dict[str, View] = {}
         self.host_tail = HostTypingTail()  # what was typed/spelled on the host lately (denylist across calls)
+        # The last host pointer action was a right-click into the taskbar's notification area (or a click into the
+        # explorer.exe menu it opened): a click into a #32768 menu of explorer.exe is that icon's menu, not a taskbar /
+        # Start menu. Any other action clears it (moving the mouse keeps it: menus open submenus on hover).
+        self.tray_menu = False
         self.rate = RateLimiter(cfg.rate_per_minute, cfg.rate_burst)
         self.audit = AuditLog(cfg.audit_log, os.path.join(cfg.state_dir, "audit-screenshots")
                               if cfg.audit_screenshots else None)
@@ -570,6 +575,8 @@ class Session:
         keyboard input that the host shell rule applies to (checked again before every combo / chunk)."""
         be = self.backend()
         guard = self.guard if self.target == "host" else None
+        if tool not in ("click", "move"):
+            self.tray_menu = False
         try:
             self.rate.acquire()  # may sleep: the human check below must come after it
         except SafetyError as e:
@@ -683,7 +690,7 @@ class Session:
         def check_point(be: Backend) -> Optional[Dict]:
             info, fg = self._window_at(be, px, py), self._foreground(be)
             check_host_shell_pointer(info, what, fg)
-            check_host_taskbar_pointer(info, button, what, fg)
+            check_host_taskbar_pointer(info, button, what, fg, tray_menu=self.tray_menu)
             return info
         if pointer_rule:
             try:
@@ -692,8 +699,13 @@ class Session:
                 raise self._refuse("click", args, e)
 
         def do(be: Backend, abort) -> str:
+            info = None
             if pointer_rule:  # again after the rate limiter: the window under the pointer may have changed
-                self._look_after_pointer(check_point(be))
+                info = check_point(be)
+                self._look_after_pointer(info)
+            # set before the click: a tray icon's menu (of explorer.exe) may be clicked next
+            self.tray_menu = pointer_rule and (tray_right_click(info, button) or
+                                               (self.tray_menu and explorer_menu(info)))
             if host:
                 self.host_tail.mark()  # the caret may move: later text counts in any order (denylist)
             be.click(px, py, button, count, mods)
@@ -730,7 +742,7 @@ class Session:
             for (ex, ey), what in ((p1, "a drag that starts"), (p2, "a drag that drops")):
                 info = self._window_at(be, ex, ey)
                 check_host_shell_pointer(info, what, fg)
-                check_host_taskbar_pointer(info, button, what + " (%s button)" % button, fg)
+                check_host_taskbar_pointer(info, button, what + " (%s button)" % button, fg, drag=True)
                 ends.append(info)
         ends: List[Optional[Dict]] = []
         if pointer_rule:

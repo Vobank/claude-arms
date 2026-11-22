@@ -1263,6 +1263,46 @@ class HostShellRuleTest(Base):
         s2 = self.host_session(ARMS_ALLOW_HOST_SHELL="1")
         s2.call("click", {"x": 15, "y": 712, "button": "right", "screenshot": False})
 
+    def test_right_clicks_on_tray_icons_and_their_menus(self):
+        """Review #9: right-clicks inside the notification area (TrayNotifyWnd, not the Start button) open the icons'
+        menus - allowed, and so is a click into the explorer.exe menu such a right-click opened (volume, network)."""
+        s = self.host_session(ARMS_RATE_LIMIT="6000", ARMS_RATE_BURST="1000")
+        tray = dict(L.TASKBAR, tray_area=True)
+        menu = {"process": "explorer.exe", "class": "#32768", "title": ""}
+        where = {"at": tray}
+        self.host.point_info = lambda x, y: where["at"]
+        self.host.fg_info = NOTEPAD
+        s.call("click", {"x": 1200, "y": 710, "button": "right", "screenshot": False})
+        where["at"] = menu
+        s.call("move", {"x": 1150, "y": 650, "screenshot": False})  # hovering opens a submenu
+        s.call("click", {"x": 1150, "y": 650, "screenshot": False})  # a submenu item
+        s.call("click", {"x": 1130, "y": 600, "screenshot": False})  # an item of the submenu
+        self.assertEqual([e.get("button") for e in self.host.log if e["op"] == "click"], ["right", "left", "left"])
+        # anything else in between ends it: a key, a click elsewhere, a scroll
+        for between in (lambda: s.call("press_keys", {"keys": "down", "screenshot": False}),
+                        lambda: (where.update(at=NOTEPAD), s.call("click", {"x": 5, "y": 5, "screenshot": False})),
+                        lambda: s.call("scroll", {"x": 5, "y": 5, "direction": "down", "screenshot": False})):
+            where["at"] = tray
+            s.call("click", {"x": 1200, "y": 710, "button": "right", "screenshot": False})
+            s.call("screenshot", {})  # a click on the taskbar asks for a look before keys; screenshots keep the menu
+            between()
+            s.call("screenshot", {})
+            where["at"] = menu
+            self.refused(s, "click", {"x": 1150, "y": 650}, "menu of the taskbar")
+        # still refused: the Start button / app buttons (tray_area False), middle clicks and right drags in the tray
+        for info in (dict(L.TASKBAR, tray_area=False), L.TASKBAR):
+            where["at"] = info
+            self.refused(s, "click", {"x": 520, "y": 710, "button": "right"}, "on the taskbar")
+        where["at"] = tray
+        self.refused(s, "click", {"x": 1200, "y": 710, "button": "middle"}, "on the taskbar")
+        self.refused(s, "drag", {"x": 1200, "y": 710, "to_x": 300, "to_y": 300, "button": "right"}, "on the taskbar")
+        # a right-click into the tray of an app's icon opens the app's own menu: an explorer menu is not unlocked by
+        # a refused right-click
+        where["at"] = dict(L.TASKBAR, tray_area=False)
+        self.refused(s, "click", {"x": 520, "y": 710, "button": "right"}, "on the taskbar")
+        where["at"] = menu
+        self.refused(s, "click", {"x": 520, "y": 650}, "menu of the taskbar")
+
     def test_a_click_on_the_taskbar_or_desktop_needs_a_look_before_keys(self):
         """Review #8: a click on the Start / search button opens a launcher asynchronously - 'cmd\\n' typed right
         after would land in it while the old window is still reported in front."""

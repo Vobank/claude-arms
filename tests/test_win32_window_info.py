@@ -140,5 +140,35 @@ class FileNameBoxLookupTest(unittest.TestCase):
         self.assertEqual(info["focus_text"], "a.txt")
 
 
+@unittest.skipUnless(sys.platform == "win32", "Windows only")
+class TrayAreaTest(unittest.TestCase):
+    def test_tray_point_on_the_real_windows_11_taskbar(self):
+        parts = L.WIN11_TASKBAR_PARTS
+        for x, y in ((2301, 1440), (2450, 1470), (2559, 1495)):
+            self.assertTrue(WN.tray_point(parts, x, y), (x, y))
+        for x, y in ((1050, 1460),  # the Start button (an invisible child under the XAML button)
+                     (1200, 1460),  # app buttons
+                     (20, 1460),  # widgets
+                     (2299, 1460), (2400, 1437), (2560, 1460)):
+            self.assertFalse(WN.tray_point(parts, x, y), (x, y))
+        # a Start button inside the tray rectangle (whatever the layout) wins
+        self.assertFalse(WN.tray_point(parts + [("Start", False, [2300, 1438, 2350, 1496])], 2310, 1460))
+        # an invisible TrayNotifyWnd does not count
+        hidden = [(c, v and c != "TrayNotifyWnd", r) for c, v, r in parts]
+        self.assertFalse(WN.tray_point(hidden, 2450, 1470))
+
+    def test_window_info_at_reports_tray_area_on_taskbars_only(self):
+        handles = {200 + i: p for i, p in enumerate(L.WIN11_TASKBAR_PARTS)}
+        for cls, expect in (("Shell_TrayWnd", True), ("Notepad", None)):
+            with mock.patch.object(WN.api, "WindowFromPoint", lambda pt: 300), \
+                    mock.patch.object(WN.api, "GetAncestor", lambda h, how: 99), \
+                    mock.patch.object(WN, "window_info", lambda h, c=cls: {"process": "explorer.exe", "class": c}), \
+                    mock.patch.object(WN, "_controls", lambda h, limit=160: [(k, v[0], 0) for k, v in handles.items()]), \
+                    mock.patch.object(WN.api, "IsWindowVisible", lambda h: handles[h][1]), \
+                    mock.patch.object(WN, "_window_rect", lambda h: handles[h][2]):
+                info = WN.window_info_at(2450, 1470)
+            self.assertEqual(info.get("tray_area"), expect)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -259,11 +259,40 @@ def foreground_info() -> Optional[Dict]:
     return window_info(api.GetForegroundWindow())
 
 
+_TASKBARS = frozenset({"shell_traywnd", "shell_secondarytraywnd"})
+
+
+def _window_rect(hwnd) -> List[int]:
+    r = W.RECT()
+    if not api.GetWindowRect(hwnd, ctypes.byref(r)):
+        return [0, 0, 0, 0]
+    return [r.left, r.top, r.right, r.bottom]
+
+
+def tray_point(parts: List[Tuple[str, bool, List[int]]], x: int, y: int) -> bool:
+    """Whether (x, y) is in the notification area of a taskbar: inside a visible ``TrayNotifyWnd`` and not inside the
+    Start button (the ``Start`` child, visible or not - Windows 11 draws the button with XAML over an invisible
+    child that still has its rectangle). ``parts``: (class, visible, [left, top, right, bottom]) of the taskbar's
+    descendants."""
+    def inside(r: List[int]) -> bool:
+        return r[0] <= x < r[2] and r[1] <= y < r[3]
+    if any(c.lower() == "start" and inside(r) for c, _, r in parts):
+        return False
+    return any(c.lower() == "traynotifywnd" and vis and inside(r) for c, vis, r in parts)
+
+
 def window_info_at(x: int, y: int) -> Optional[Dict]:
+    """:func:`window_info` of the top-level window under (x, y); on a taskbar also ``tray_area``: whether the point is
+    in its notification area (:func:`tray_point`)."""
     h = api.WindowFromPoint(W.POINT(x, y))
     if not h:
         return None
-    return window_info(api.GetAncestor(h, api.GA_ROOT) or h)
+    root = api.GetAncestor(h, api.GA_ROOT) or h
+    info = window_info(root)
+    if info is not None and str(info.get("class") or "").lower() in _TASKBARS:
+        parts = [(c, bool(api.IsWindowVisible(ch)), _window_rect(ch)) for ch, c, _ in _controls(root, 64)]
+        info["tray_area"] = tray_point(parts, x, y)
+    return info
 
 
 def _cloaked(hwnd) -> bool:

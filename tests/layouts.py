@@ -201,3 +201,18 @@ def old_dialog(save: bool, name: Optional[str] = "notes.txt", ok_text: Optional[
 
 EXPLORER_RENAME = ["Edit", "DirectUIHWND", "SHELLDLL_DefView", "DUIViewWndClassName", "DirectUIHWND",
                    "ShellTabWindowClass", "CabinetWClass"]
+
+# The children of the real Windows 11 taskbar (Shell_TrayWnd, 2560 px wide, centred icons): (class, visible,
+# [left, top, right, bottom]). The Start button is drawn with XAML over the invisible "Start" child.
+WIN11_TASKBAR_PARTS = [
+    ("Windows.UI.Composition.DesktopWindowContentBridge", False, [0, 1438, 2560, 1496]),
+    ("Windows.UI.Input.InputSite.WindowClass", False, [0, 1438, 0, 1438]),
+    ("Windows.UI.Core.CoreWindow", False, [0, 1438, 65535, 66973]),
+    ("Start", False, [1036, 1438, 1081, 1484]),
+    ("TrayDummySearchControl", True, [0, 1438, 0, 1438]),
+    ("TrayNotifyWnd", True, [2300, 1438, 2560, 1496]),
+    ("ReBarWindow32", True, [1081, 1438, 1345, 1484]),
+    ("MSTaskSwWClass", True, [1081, 1438, 1345, 1484]),
+    ("MSTaskListWClass", False, [1081, 1438, 1345, 1484]),
+]
+TASKBAR = {"process": "explorer.exe", "class": "Shell_TrayWnd", "title": ""}

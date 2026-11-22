@@ -27,6 +27,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
     .crl .cat .theme .themepack .deskthemepack` open through `rundll32` in Windows' certificate viewer / import
     wizard or theme switcher, not as code - for them a `rundll32` handler no longer makes the extension count
     (another interpreter as their handler, `PATHEXT` and the fixed list still do).
+  - **Tray icons can be right-clicked**: right-clicks (not drags or middle clicks) inside the taskbar's
+    notification area (`TrayNotifyWnd`, outside the `Start` child; `window_info_at` reports `tray_area`) are
+    allowed, and so are clicks into the `explorer.exe` menu such a right-click opened (volume, network); the Start
+    button and the rest of the taskbar stay refused.
 - **Threat model stated plainly** (README, README.ru, SECURITY, SKILL): host control, once the human allows it,
   lets Claude do what the user could do with mouse and keyboard; the host guards stop accidental damage and
   obvious model mistakes (typing into a shell, saving and launching scripts, power actions), not a determined

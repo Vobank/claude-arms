@@ -196,11 +196,18 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
     came up is checked too. Scrolling stays allowed.
   - **Taskbar** (`safety.check_host_taskbar_pointer`). Right and middle clicks (and drags with those buttons) on the
     taskbar (`Shell_TrayWnd`, `Shell_SecondaryTrayWnd`) are refused: the Start button's context menu is the
-    power-user menu (the same as `win+x`: Terminal, Run, Task Manager, Shut down / sign out), app buttons open jump
-    lists, and where the Start button is cannot be told from the window. A click into a popup menu (`#32768`) of
+    power-user menu (the same as `win+x`: Terminal, Run, Task Manager, Shut down / sign out) and app buttons open
+    jump lists. Exception: right-clicks (not drags, not middle clicks) inside the notification area - the visible
+    `TrayNotifyWnd` child of the taskbar, outside its `Start` child (on Windows 11 the Start button is XAML over an
+    invisible `Start` child that keeps its rectangle; checked on a real Windows 11 taskbar, `window_info_at`
+    reports `tray_area`) - are allowed, so tray icons' menus can be used. A click into a popup menu (`#32768`) of
     `explorer.exe` is refused unless File Explorer (`CabinetWClass`), the desktop (`Progman` / `WorkerW`) or an
     Explorer dialog is in front - with the taskbar, another program or an unidentified window in front it is a
-    taskbar / Start menu. Left clicks on the taskbar stay allowed, but a click or drag end on the taskbar, the
+    taskbar / Start menu - or the previous pointer actions were such a tray right-click and clicks into that menu
+    (`Session.tray_menu`; moving the mouse keeps it, any other action ends it): the volume / network icons' menus
+    belong to `explorer.exe`. Limit: a right-click on an empty spot of the notification area may open the
+    taskbar's own menu (Task Manager, Taskbar settings) - Task Manager itself is a launcher where nothing may be
+    typed or clicked. Left clicks on the taskbar stay allowed, but a click or drag end on the taskbar, the
     desktop, the task switcher or the notification overflow (`KEYBOARD_ONLY_CLASSES`) means the next keyboard call
     needs a fresh screenshot, like the `win` key: Start and search open asynchronously and take keystrokes before
     they are the foreground window.

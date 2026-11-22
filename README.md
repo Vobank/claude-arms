@@ -220,7 +220,8 @@ Environment variables, read when the MCP server starts. Out-of-range numbers are
     keyboard call needs a fresh screenshot first (Start takes keystrokes as soon as it opens) - also after a click
     on the taskbar or the desktop; no keys while the taskbar, the desktop or the task switcher is in front.
   - **Taskbar**: no right / middle clicks on the taskbar (the Start button's context menu is the power-user menu:
-    Terminal, Run, Shut down), and no clicks into a taskbar / Start menu of Explorer.
+    Terminal, Run, Shut down), and no clicks into a taskbar / Start menu of Explorer - except right-clicks on the
+    icons of the notification area (next to the clock) and clicks into the menu such a right-click opened.
   - **What the guards cannot see** (SECURITY.md has the full list): an Explorer context menu ("Open with",
     "Run with PowerShell"), a double-click on a script that is already on disk, dragging any file onto an
     interpreter in Explorer, apps with their own run features (an editor's Run / Tasks, macros), terminals
