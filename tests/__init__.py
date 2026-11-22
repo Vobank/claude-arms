@@ -41,8 +41,16 @@ FAKE_HANDLERS = {
     "diagcab": [r"C:\Windows\system32\msdt.exe", r'C:\Windows\system32\msdt.exe /cab "%1"'],
     "rb": [r"C:\Ruby33-x64\bin\ruby.exe", r'"C:\Ruby33-x64\bin\ruby.exe" "%1" %*'],
     "mjs": [r"C:\Program Files\nodejs\node.exe", r'"C:\Program Files\nodejs\node.exe" "%1"'],
-    "theme": [r"C:\Windows\system32\themecpl.dll",
-              r"C:\Windows\system32\rundll32.exe C:\Windows\system32\themecpl.dll,OpenThemeAction %1"],
+    # the real associations on Windows 11 (read with AssocQueryStringW): rundll32 viewers / wizards
+    "theme": [r"C:\WINDOWS\system32\themecpl.dll",
+              r"C:\WINDOWS\system32\rundll32.exe C:\WINDOWS\system32\themecpl.dll,OpenThemeAction %1"],
+    "deskthemepack": [r"C:\WINDOWS\system32\themecpl.dll",
+                      r"C:\WINDOWS\system32\rundll32.exe C:\WINDOWS\system32\themecpl.dll,OpenThemeAction %1"],
+    "cer": [r"C:\WINDOWS\system32\cryptext.dll", r"C:\WINDOWS\system32\rundll32.exe cryptext.dll,CryptExtOpenCER %1"],
+    "pfx": [r"C:\WINDOWS\system32\cryptext.dll", r"C:\WINDOWS\system32\rundll32.exe cryptext.dll,CryptExtAddPFX %1"],
+    "p7b": [r"C:\WINDOWS\system32\cryptext.dll",
+            r"C:\WINDOWS\system32\rundll32.exe cryptext.dll,CryptExtOpenPKCS7 %1"],
+    "cpl2": [r"C:\WINDOWS\system32\rundll32.exe", r"C:\WINDOWS\system32\rundll32.exe shell32.dll,Control_RunDLL %1"],
     "ahk": [r"C:\Program Files\AutoHotkey\v2\AutoHotkey64.exe", r'"C:\Program Files\AutoHotkey\v2\AutoHotkey64.exe" "%1"'],
     "xyz": ['"%1" %*'],
 }

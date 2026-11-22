@@ -23,6 +23,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   - **An unreadable name box fails closed**: if `WM_GETTEXT` on a Save dialog's name box or a focused rename box
     times out or fails (a hung dialog), it counts as showing a script name - only esc and editing keys, no
     clicks, Enter or focus changes - with a message saying the box cannot be read.
+  - **Certificates and themes are not scripts**: `.cer .crt .der .pfx .p12 .p7b .p7c .p7r .p7s .spc .sst .stl
+    .crl .cat .theme .themepack .deskthemepack` open through `rundll32` in Windows' certificate viewer / import
+    wizard or theme switcher, not as code - for them a `rundll32` handler no longer makes the extension count
+    (another interpreter as their handler, `PATHEXT` and the fixed list still do).
 - **Threat model stated plainly** (README, README.ru, SECURITY, SKILL): host control, once the human allows it,
   lets Claude do what the user could do with mouse and keyboard; the host guards stop accidental damage and
   obvious model mistakes (typing into a shell, saving and launching scripts, power actions), not a determined

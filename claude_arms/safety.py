@@ -411,6 +411,11 @@ _INTERPRETER = re.compile(
     r"wish[\d.]*|lua[\d.]*|forfiles|pcalua|dotnet)$")
 _HANDLER_EXE = re.compile(r"(?i)([^\\/\"]+?)\.(?:exe|com)(?=[\"\s,]|$)")
 _SELF_RUN = re.compile(r"^\s*\"?%1\"?(?:\s|$)")  # "%1" %*: the file runs itself (.exe, .bat ...)
+# Certificates and themes open through rundll32 (cryptext.dll's certificate viewer / import wizard, themecpl.dll's
+# theme switcher) - a viewer or a wizard the user clicks through, not code the file brings along. For these
+# extensions a rundll32 handler does not count (any other interpreter as their handler still does).
+RUNDLL32_VIEWER_EXTENSIONS = frozenset({"cer", "crt", "der", "pfx", "p12", "p7b", "p7c", "p7r", "p7s", "spc", "sst",
+                                        "stl", "crl", "cat", "theme", "themepack", "deskthemepack"})
 
 
 class ExecutableExtensions:
@@ -454,8 +459,11 @@ class ExecutableExtensions:
             if _SELF_RUN.match(h):
                 return "the file runs itself"
             for m in _HANDLER_EXE.finditer(h):
-                if _INTERPRETER.match(m.group(1).strip()):
-                    return "opened by %s" % m.group(1).strip().lower()
+                name = m.group(1).strip().lower()
+                if name == "rundll32" and ext in RUNDLL32_VIEWER_EXTENSIONS:
+                    continue
+                if _INTERPRETER.match(name):
+                    return "opened by %s" % name
         return None
 
     def reason(self, ext: str) -> Optional[str]:

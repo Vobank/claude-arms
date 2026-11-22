@@ -774,10 +774,24 @@ class ExecutableExtensionsTest(unittest.TestCase):
 
     def test_script_name_uses_the_lookups(self):
         for name in ("tool.py", "go.pyw", "cmd.url", "x.PL", "a.rb", "b.mjs", "help.chm", "c.ahk", "d.xyz",
-                     "x.diagcab", "q.theme", "x.py. ", "x.jar::$DATA"):
+                     "x.diagcab", "x.cpl2", "x.py. ", "x.jar::$DATA"):
             self.assertTrue(S.script_name(name), name)
-        for name in ("notes.txt", "a.docx", "page.html", "x.zip", "my.py.txt", "v1.2", "e.g. this", "x.unknownext"):
+        for name in ("notes.txt", "a.docx", "page.html", "x.zip", "my.py.txt", "v1.2", "e.g. this", "x.unknownext",
+                     # review #9: certificates and themes open in a rundll32 viewer / wizard, not as code
+                     "q.theme", "dark.deskthemepack", "root.cer", "me.pfx", "chain.p7b"):
             self.assertIsNone(S.script_name(name), name)
+
+    def test_certificate_and_theme_extensions_skip_only_the_rundll32_handler(self):
+        handlers = {"cer": [r"C:\WINDOWS\system32\rundll32.exe cryptext.dll,CryptExtOpenCER %1"],
+                    "theme": [r"C:\WINDOWS\system32\wscript.exe //e:vbscript %1"],  # re-associated: still counts
+                    "crt": ['"%1"'],
+                    "foo": [r"C:\WINDOWS\system32\rundll32.exe cryptext.dll,CryptExtOpenCER %1"]}
+        x = S.ExecutableExtensions(lambda: [".CRL"], lambda e: handlers.get(e, []))
+        self.assertIsNone(x.reason("cer"))
+        self.assertEqual(x.reason("theme"), "opened by wscript")
+        self.assertEqual(x.reason("crt"), "the file runs itself")
+        self.assertEqual(x.reason("foo"), "opened by rundll32")  # only the listed extensions are exempt
+        self.assertEqual(x.reason("crl"), "in PATHEXT")
 
     @unittest.skipUnless(os.name == "nt", "Windows lookups")
     def test_real_lookups_only_read_and_never_fail(self):

@@ -222,7 +222,12 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
     double-click runs, `AssocQueryStringW` with `ASSOCSTR_EXECUTABLE` and `ASSOCSTR_COMMAND` - is an interpreter
     or launcher (`python`, `py`, `pyw`, `powershell`, `pwsh`, `cmd`, `wscript`, `cscript`, `mshta`, `rundll32`,
     `regsvr32`, `msiexec`, `java(w)`, `node`, `perl`, `ruby`, `php`, `bash`, `wsl`, `hh`, `msdt`, `mmc`, `regedit`,
-    `control`, AutoHotkey, AutoIt ...) or the file itself (`"%1"`). The lookups are read-only and cached for the
+    `control`, AutoHotkey, AutoIt ...) or the file itself (`"%1"`). Exception, a deliberate decision:
+    certificates and themes (`.cer .crt .der .pfx .p12 .p7b .p7c .p7r .p7s .spc .sst .stl .crl .cat .theme
+    .themepack .deskthemepack`, `safety.RUNDLL32_VIEWER_EXTENSIONS`) open through `rundll32` into Windows' own
+    certificate viewer / import wizard (`cryptext.dll`) or theme switcher (`themecpl.dll`) - a dialog the user
+    clicks through, not code the file brings along - so for them a `rundll32` handler does not count (any other
+    interpreter as their handler still does, and so do `PATHEXT` and the fixed list). The lookups are read-only and cached for the
     life of the server process (`claude_arms/_exts_win32.py`). While the file name box of a Save dialog (`Edit` 1001
     in a `ComboBox`; old style: 1148; 1152) - read whatever has the focus - or a focused rename box (an `Edit`
     inside `SHELLDLL_DefView`) shows such a name - or cannot be read (`WM_GETTEXT` timed out or failed: a hung
