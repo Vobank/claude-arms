@@ -709,32 +709,38 @@ def _name_fields(info: Optional[Dict]) -> List[Any]:
     out: List[Any] = []
     if not info:
         return out
-    if save_dialog(info) and "filename" in info:
-        out.append(info.get("filename"))
+    if save_dialog(info):  # a Save dialog whose name box was not found: it might show anything (fail closed)
+        out.append(info.get("filename") if "filename" in info else _NO_NAME_BOX)
     if rename_box(info) and "focus_text" in info:
         out.append(info.get("focus_text"))
     owner = confirm_of_save(info)
-    if owner is not None and "filename" in owner:
-        out.append(owner.get("filename"))
+    if owner is not None:
+        out.append(owner.get("filename") if "filename" in owner else _NO_NAME_BOX)
     return out
 
 
 # What _script_field returns for a name box whose text cannot be read (WM_GETTEXT timed out: the dialog hangs, or
-# failed): it might show a script name, so it is treated like one - fail closed.
+# failed) or that was not found in a Save dialog (a dialog laid out differently): it might show a script name, so it is
+# treated like one - fail closed.
 UNREADABLE_FIELD = "\x00(unreadable)"
+MISSING_FIELD = "\x00(not found)"
+_NO_NAME_BOX = object()
 
 
 def _script_field(info: Optional[Dict]) -> Optional[str]:
     """The text of the file name box of a Save dialog / of a focused rename box if it shows a script name,
-    :data:`UNREADABLE_FIELD` if one of them cannot be read, else None."""
-    unreadable = False
+    :data:`UNREADABLE_FIELD` if one of them cannot be read, :data:`MISSING_FIELD` if a Save dialog's name box was not
+    found, else None."""
+    unreadable = missing = False
     for v in _name_fields(info):
         if isinstance(v, str):
             if script_name(v):
                 return v
+        elif v is _NO_NAME_BOX:
+            missing = True
         else:
             unreadable = True
-    return UNREADABLE_FIELD if unreadable else None
+    return UNREADABLE_FIELD if unreadable else MISSING_FIELD if missing else None
 
 
 def _field_where(info: Dict) -> str:
@@ -743,7 +749,7 @@ def _field_where(info: Dict) -> str:
 
 def _field_message(info: Dict, field: str, what: str) -> str:
     if confirm_of_save(info) is not None:
-        shown = ("cannot be read" if field == UNREADABLE_FIELD else
+        shown = ("cannot be read" if field == UNREADABLE_FIELD else "cannot be found" if field == MISSING_FIELD else
                  "shows %r - a name ending in %s (a script, program or shortcut)" % (field[:80], script_name(field)))
         return ("refused on the user's real desktop: %s in the dialog asking to replace a file, while the file name "
                 "box of the Save dialog behind it %s. Its Yes / Replace (or a key that presses a button) would save "
@@ -754,6 +760,12 @@ def _field_message(info: Dict, field: str, what: str) -> str:
                 "not answer within 200 ms) - it might show a script name, which saving or renaming would turn into a "
                 "file that runs commands when it is opened. Until it can be read only esc and keys that edit the name "
                 "are allowed: press esc, or wait a moment and take a screenshot." % (what, _field_where(info))
+                + HOST_SHELL_HINT)
+    if field == MISSING_FIELD:
+        return ("refused on the user's real desktop: %s while %s is in front whose file name box cannot be found (it is "
+                "not laid out like the Save As dialogs of Windows) - it might show a script name, which saving would "
+                "turn into a file that runs commands when it is opened. In such a dialog only esc and keys that edit a "
+                "name are allowed: press esc and ask the user to save the file themselves." % (what, _field_where(info))
                 + HOST_SHELL_HINT)
     return ("refused on the user's real desktop: %s while the file name box of %s shows %r - a name ending in %s (a "
             "script, program or shortcut). Saving or renaming it would make a file that runs commands when it is "

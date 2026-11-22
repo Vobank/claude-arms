@@ -1236,6 +1236,31 @@ class HostShellRuleTest(Base):
             s.call("click", {"x": 500, "y": 400, "screenshot": False})
             s.call("press_keys", {"keys": "y", "screenshot": False})
 
+    def test_a_save_dialog_whose_name_box_is_not_found_fails_closed(self):
+        """Review #10 nit: a file dialog that is not an Open dialog counts as Save; if its name box is not found it
+        might show anything - like an unreadable box: only esc and keys that edit a name, no clicks, Enter or tab."""
+        s = self.host_session(ARMS_RATE_LIMIT="6000", ARMS_RATE_BURST="1000")
+        no_box = {k: v for k, v in L.save_as("x", focus=L.FILE_LIST_SAVE).items()
+                  if k not in ("filename", "filename_id", "focus_text")}
+        old_no_box = {k: v for k, v in L.old_dialog(True, "x").items() if k not in ("filename", "filename_id")}
+        for info in (no_box, old_no_box, L.confirm_replace(no_box)):
+            self.host.fg_info = info
+            self.host.point_info = lambda x, y, i=info: i
+            self.refused(s, "click", {"x": 400, "y": 300}, "cannot be found")
+            self.refused(s, "click", {"x": 400, "y": 300, "double": True}, "cannot be found")
+            self.refused(s, "press_keys", {"keys": "enter"}, "cannot be found")
+            self.refused(s, "scroll", {"x": 400, "y": 300, "direction": "down"}, "cannot be found")
+            s.call("press_keys", {"keys": "esc", "screenshot": False})
+        self.host.fg_info = no_box
+        s.call("type_text", {"text": "notes", "screenshot": False})
+        self.refused(s, "type_text", {"text": "notes.txt\n"}, "cannot be found")
+        self.refused(s, "type_text", {"text": "run.bat"}, "file name ending in .bat")
+        # an Open dialog whose name box is not found cannot be told from a Save dialog: the same
+        open_no_box = {k: v for k, v in OPEN.items() if k not in ("filename", "filename_id", "ok_text")}
+        self.host.fg_info = open_no_box
+        self.host.point_info = lambda x, y: open_no_box
+        self.refused(s, "click", {"x": 400, "y": 300}, "cannot be found")
+
     def test_the_rename_box_of_an_open_dialog_is_still_checked(self):
         """Renaming a file in an Open dialog's file list makes a file like Explorer's rename does."""
         s = self.host_session(ARMS_RATE_LIMIT="6000", ARMS_RATE_BURST="1000")
