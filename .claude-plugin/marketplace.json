@@ -1,0 +1,24 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "vobank-arms",
+  "description": "Vobank's Claude Code plugin for seeing and controlling a Windows desktop safely.",
+  "owner": {
+    "name": "Vobank",
+    "url": "https://github.com/Vobank"
+  },
+  "plugins": [
+    {
+      "name": "arms",
+      "source": "./",
+      "description": "Hands and eyes for Claude Code on Windows: screenshots, mouse and keyboard in a parallel world (Windows Sandbox or a VM); the real desktop only after you allow it in a consent window.",
+      "version": "0.1.0",
+      "author": {
+        "name": "Vobank"
+      },
+      "license": "MIT",
+      "category": "productivity",
+      "homepage": "https://github.com/Vobank/claude-arms",
+      "keywords": ["computer-use", "mcp", "windows", "automation", "screenshot", "sandbox"]
+    }
+  ]
+}

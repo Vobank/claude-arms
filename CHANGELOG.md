@@ -7,6 +7,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ## [Unreleased]
 
 ### Documentation
+- The repository is also a one-plugin marketplace (`vobank-arms`), so `arms` can be installed straight from it as well as from the `vobank` marketplace; a clean install was checked to connect.
 - Power-button residual (an app's own Restart now / Shut down button is not intercepted) added to README, SECURITY and the skill; the guards are described as covering power keys and typed power commands; the condensed translations now match the English README on the Python launcher and the consent window; regression test that a library's plain display name is not mapped (336 tests).
 
 ### Security
