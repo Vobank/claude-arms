@@ -24,9 +24,9 @@ from .config import Config, valid_hotkey
 from .geometry import GeometryError, Rect, View, full_view, zoom_view
 from .sanitize import clean
 from .safety import (HOST_SHELL_HINT, AuditLog, HostGuard, HostTypingTail, RateLimiter, SafetyError,
-                     check_host_combos, check_host_shell_keys, check_host_shell_pointer, check_host_shell_text,
-                     check_target_point, has_alt_f4, host_shell_refusal, only_leave_combos, secret_guard, spell_keys,
-                     summarize_args)
+                     check_host_combos, check_host_focus_target, check_host_shell_keys, check_host_shell_pointer,
+                     check_host_shell_text, check_target_point, has_alt_f4, host_shell_refusal, only_leave_combos,
+                     secret_guard, spell_keys, summarize_args)
 
 log = logging.getLogger("claude_arms")
 
@@ -482,6 +482,29 @@ class Session:
         except Exception:
             return None
 
+    @staticmethod
+    def _focus_target(be: Backend, title: Optional[str], process: Optional[str]) -> Optional[Dict]:
+        """The window focus_window would bring up, picked like the Win32 backend does (title substring, process name
+        with or without .exe, an exact title first, topmost first); None if nothing matches (the backend then says
+        so), an empty dict if the window list cannot be read (unknown: refused)."""
+        try:
+            wins = [w for w in be.list_windows() if isinstance(w, dict)]
+        except Exception:
+            return {}
+
+        def norm(p: Any) -> str:
+            n = str(p or "").strip().lower()
+            return n[:-4] if n.endswith(".exe") else n
+        t = (title or "").strip().lower()
+        p = norm(process) if process else None
+        matches = [w for w in wins if (not t or t in str(w.get("title") or "").lower())
+                   and (p is None or norm(w.get("process")) == p)]
+        if not matches:
+            return None
+        exact = [w for w in matches if t and str(w.get("title") or "").lower() == t]
+        w = (exact or matches)[0]
+        return {k: w.get(k) for k in ("process", "class", "title")}
+
     def _shell_watch(self, be: Backend, abort, stopped: List[str]):
         """The abort check for host keyboard input: the guard's watcher plus the shell rule, before every combo /
         text chunk - so input stops as soon as a shell or launcher comes to the front (or the window in front can no
@@ -609,8 +632,9 @@ class Session:
             raise ToolError("modifiers may only contain ctrl, alt, shift, win")
 
         host = self.target == "host"
-        # A right / middle click pastes into consoles and terminals: the shell rule applies to it.
-        pointer_rule = self._shell_rule() and button in ("right", "middle")
+        # Clicks reach shells too (right-click pastes into consoles, left clicks through menus and toolbars:
+        # console icon -> Edit -> Paste, PowerShell ISE's Run Script): the shell rule applies to every button.
+        pointer_rule = self._shell_rule()
         what = "a %s-click" % button
         if pointer_rule:
             try:
@@ -648,18 +672,22 @@ class Session:
             raise ToolError("button must be left, right or middle")
 
         host = self.target == "host"
-        # Dropping onto a console / terminal inserts the dragged text: the shell rule applies to the drop point.
+        # Dropping onto a console / terminal inserts the dragged text, and pressing a button on one (any button: a
+        # right- or middle-button drag starts with a paste) acts like a click: the shell rule applies to both ends.
         pointer_rule = self._shell_rule()
-        what = "a drag that drops"
+
+        def check_ends(be: Backend) -> None:
+            check_host_shell_pointer(self._window_at(be, p1[0], p1[1]), "a drag that starts")
+            check_host_shell_pointer(self._window_at(be, p2[0], p2[1]), "a drag that drops")
         if pointer_rule:
             try:
-                check_host_shell_pointer(self._window_at(self.backend(), p2[0], p2[1]), what)
+                check_ends(self.backend())
             except SafetyError as e:
                 raise self._refuse("drag", args, e)
 
         def do(be: Backend, abort) -> str:
             if pointer_rule:
-                check_host_shell_pointer(self._window_at(be, p2[0], p2[1]), what)
+                check_ends(be)  # again after the rate limiter: the windows under the pointer may have changed
             if host:
                 self.host_tail.mark()
             be.drag(p1[0], p1[1], p2[0], p2[1], button, abort=abort)
@@ -788,11 +816,25 @@ class Session:
             raise ToolError("give title and/or process")
 
         host = self.target == "host"
+        rule = self._shell_rule()
+        if rule:
+            try:
+                target = self._focus_target(self.backend(), title, process)
+                if target is not None:
+                    check_host_focus_target(target)
+            except SafetyError as e:
+                raise self._refuse("focus_window", args, e)
 
         def do(be: Backend, abort) -> str:
             if host:
                 self.host_tail.mark()  # another window, another caret: later text may land anywhere (denylist)
+            if rule:
+                target_now = self._focus_target(be, title, process)
+                if target_now is not None:
+                    check_host_focus_target(target_now)
             w = be.focus_window(title, process)
+            if rule:  # what actually came to the front (a title can match more than one window)
+                check_host_focus_target(self._foreground(be))
             return "Focused %r (%s); verified foreground: %s." % (clean(w.get("title") or "", 200),
                                                                   clean(w.get("process") or "", 100),
                                                                   bool(w.get("foreground")))

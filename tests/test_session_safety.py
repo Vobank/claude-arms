@@ -855,18 +855,75 @@ class HostShellRuleTest(Base):
         self.refused(s, "type_text", {"text": "dir\n"}, "STOPPED")
         self.assertEqual(self.host.typed, "")
 
-    def test_right_and_middle_clicks_and_drops_on_a_shell(self):
+    def test_clicks_of_any_button_and_both_ends_of_drags_on_a_shell(self):
         s = self.host_session()
         self.host.point_info = lambda x, y: CMD if x < 1000 else NOTEPAD
-        for button in ("right", "middle"):
+        for button in ("left", "right", "middle"):
             self.refused(s, "click", {"x": 100, "y": 100, "button": button}, "-click on cmd.exe")
-        self.refused(s, "drag", {"x": 1200, "y": 300, "to_x": 100, "to_y": 100}, "drops on cmd.exe")
+            self.refused(s, "click", {"x": 100, "y": 100, "button": button, "double": True}, "-click on cmd.exe")
+            self.refused(s, "drag", {"x": 1200, "y": 300, "to_x": 100, "to_y": 100, "button": button},
+                         "drops on cmd.exe")
+            # a drag that starts on a terminal presses the button there (right / middle: a paste)
+            self.refused(s, "drag", {"x": 100, "y": 100, "to_x": 1200, "to_y": 300, "button": button},
+                         "starts on cmd.exe")
         self.assertEqual(self.sent(), [])
-        s.call("click", {"x": 100, "y": 100, "screenshot": False})  # a left click only focuses / selects
-        s.call("click", {"x": 1200, "y": 300, "button": "right", "screenshot": False})
-        s.call("drag", {"x": 100, "y": 100, "to_x": 1200, "to_y": 300, "screenshot": False})
+        for button in ("left", "right", "middle"):
+            s.call("click", {"x": 1200, "y": 300, "button": button, "screenshot": False})
+        s.call("drag", {"x": 1200, "y": 300, "to_x": 1250, "to_y": 400, "screenshot": False})
         self.host.point_info = lambda x, y: None
-        self.refused(s, "click", {"x": 100, "y": 100, "button": "right"}, "cannot be identified")
+        for button in ("left", "right"):
+            self.refused(s, "click", {"x": 100, "y": 100, "button": button}, "cannot be identified")
+
+    def test_console_menus_and_shell_toolbars_take_no_clicks(self):
+        """The console window icon opens a #32768 menu of conhost (Edit > Paste); PowerShell ISE has Paste / Run
+        Script buttons and its own file dialogs: left clicks on any of them are refused."""
+        s = self.host_session()
+        for info in ({"process": "conhost.exe", "class": "#32768", "title": ""},
+                     {"process": "conhost.exe", "class": "ConsoleWindowClass", "title": "cmd"},
+                     {"process": "powershell_ise.exe", "class": "HwndWrapper[PowerShell_ISE.exe;;x]",
+                      "title": "Windows PowerShell ISE"},
+                     {"process": "powershell_ise.exe", "class": "#32770", "title": "Open", "children": ["Edit"]},
+                     {"process": "WindowsTerminal.exe", "class": "Microsoft.UI.Content.PopupWindowSiteBridge",
+                      "title": ""}):
+            self.host.point_info = lambda x, y, i=info: i
+            self.refused(s, "click", {"x": 300, "y": 300}, "left-click on")
+        self.assertEqual(self.sent(), [])
+        # the window is checked again right before the click (the rate limiter may have waited)
+        self.host.point_info = lambda x, y: NOTEPAD
+        real = s.rate.acquire
+
+        def acquire():
+            real()
+            self.host.point_info = lambda x, y: {"process": "conhost.exe", "class": "#32768", "title": ""}
+        s.rate.acquire = acquire
+        self.refused(s, "click", {"x": 300, "y": 300}, "left-click on conhost.exe")
+        self.assertEqual(self.sent(), [])
+
+    def test_focus_window_does_not_bring_up_a_shell(self):
+        s = self.host_session()
+        self.host.windows.append({"handle": 103, "title": "Administrator: Command Prompt", "process": "cmd.exe",
+                                  "class": "ConsoleWindowClass", "pid": 1, "rect": [0, 0, 800, 600],
+                                  "minimized": False, "maximized": False, "foreground": False})
+        self.host.windows.append({"handle": 104, "title": "Run", "process": "explorer.exe", "class": "#32770",
+                                  "pid": 2, "rect": [0, 0, 400, 200], "minimized": False, "maximized": False,
+                                  "foreground": False})
+        self.host.windows.append({"handle": 105, "title": "Python", "process": "", "pid": 3,
+                                  "rect": [0, 0, 400, 200], "minimized": False, "maximized": False,
+                                  "foreground": False})
+        for args in ({"title": "command prompt"}, {"process": "cmd"}, {"process": "CMD.EXE"}, {"title": "Run"}):
+            self.refused(s, "focus_window", args, "focus_window to")
+        self.refused(s, "focus_window", {"title": "python"}, "cannot be identified")
+        self.assertFalse(any(e["op"] == "focus" for e in self.host.log))
+        s.call("focus_window", {"title": "notepad", "screenshot": False})
+        # whatever actually came to the front is checked too
+        self.host.fg_info = CMD
+        self.refused(s, "focus_window", {"title": "calculator"}, "focus_window to cmd.exe")
+        self.host.fg_info = NOTEPAD
+        with self.assertRaises(ToolError):
+            s.call("focus_window", {"title": "nothing like this", "screenshot": False})  # the backend's error
+        # the opt-in lifts it
+        s2 = self.host_session(ARMS_ALLOW_HOST_SHELL="1")
+        s2.call("focus_window", {"process": "cmd", "screenshot": False})
 
     def test_opt_in_lifts_the_rule_but_keeps_the_denylist_and_is_listed(self):
         from claude_arms import consent

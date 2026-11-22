@@ -350,9 +350,11 @@ _LAUNCHER_COMBOS = ((frozenset({"win", "r"}), "win+r opens the Run dialog, a com
 
 HOST_SHELL_HINT = (
     " Command shells, terminals and launchers (cmd, PowerShell, Windows Terminal, WSL, the Run dialog, Task Manager, "
-    "MMC, Start/search) are off-limits for keyboard input on the user's real desktop by default: whatever is typed "
-    "there runs as the user. Do shell work in the parallel world (world_start), or ask the user to run the command "
-    "themselves. Only the user can lift this, by starting Claude Code with ARMS_ALLOW_HOST_SHELL=1 (dangerous).")
+    "MMC, Start/search) are off-limits on the user's real desktop by default - no keyboard input, clicks or drags "
+    "there, and focus_window does not bring them up: whatever reaches them runs as the user. Do not work around "
+    "this (no scripts written elsewhere and started, no other launchers). Do shell work in the parallel world "
+    "(world_start), or ask the user to run the command themselves. Only the user can lift this, by starting Claude "
+    "Code with ARMS_ALLOW_HOST_SHELL=1 (dangerous).")
 
 
 def _proc(info: Dict) -> str:
@@ -444,11 +446,27 @@ def check_host_shell_keys(combos: Sequence[Sequence[str]], info: Optional[Dict])
 
 
 def check_host_shell_pointer(info: Optional[Dict], what: str) -> None:
-    """A right / middle click or the end of a drag on a shell window pastes or drops text into it (consoles paste
-    the clipboard on right-click, X-style terminals on middle-click): refused like keyboard input."""
+    """Any click, and the start or the end of a drag, on a shell / launcher window (or one of its popup menus,
+    #32768 windows of the same program): refused like keyboard input. Right-click pastes into consoles,
+    middle-click into X-style terminals, a drop inserts the dragged text, and left clicks reach the same through
+    menus and toolbars (console window icon -> Edit -> Paste, PowerShell ISE's Paste / Run Script buttons, the Run
+    dialog's OK with the last command still in it)."""
     msg = host_shell_refusal(info, what, pointer=True)
     if msg:
         raise SafetyError(msg)
+
+
+def check_host_focus_target(info: Optional[Dict]) -> None:
+    """focus_window on the host: bringing a shell / launcher to the front is refused - nothing may be typed or
+    clicked there anyway, so there is no reason to focus one."""
+    if _unknown(info):
+        raise SafetyError("refused on the user's real desktop: focus_window to a window whose program cannot be "
+                          "identified." + HOST_SHELL_HINT)
+    label = shell_window(info)
+    if label:
+        raise SafetyError("refused on the user's real desktop: focus_window to %s - a command shell or launcher, "
+                          "where no keyboard input or clicks are allowed, so there is no reason to bring it to the "
+                          "front." % label + HOST_SHELL_HINT)
 
 
 # Commands that shut down, restart, sign out, lock or disconnect Windows (and a few Unix ones for WSL).

@@ -185,7 +185,8 @@ def list_windows() -> List[Dict]:
             ex = api.GetWindowLongW(hwnd, api.GWL_EXSTYLE)
             if (ex & api.WS_EX_TOOLWINDOW) and not (ex & api.WS_EX_APPWINDOW):
                 return True
-            if _class(hwnd) in _SKIP_CLASSES or _cloaked(hwnd):
+            cls = _class(hwnd)
+            if cls in _SKIP_CLASSES or _cloaked(hwnd):
                 return True
             pid = W.DWORD()
             api.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
@@ -194,6 +195,7 @@ def list_windows() -> List[Dict]:
                 "title": title,
                 "process": process_name(pid.value),
                 "pid": int(pid.value),
+                "class": cls,  # for the host shell rule (focus_window); not shown to the model
                 "rect": _rect(hwnd),
                 "minimized": bool(api.IsIconic(hwnd)),
                 "maximized": bool(api.IsZoomed(hwnd)),
