@@ -7,6 +7,26 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ## [Unreleased]
 
 ### Security
+- **Host shells are off-limits by default** - the new primary host rule, replacing the escalation of string
+  heuristics: on the real desktop `type_text` and `press_keys` (paste shortcuts included) are refused while a
+  command shell, terminal or launcher is in front (cmd, PowerShell/ISE, pwsh, Windows Terminal, conhost, WSL/bash,
+  mintty, alacritty, WezTerm, PuTTY/KiTTY, ConEmu ..., MMC, Task Manager, Start/search, PowerToys Run, the Run
+  dialog recognised by its structure, File Explorer's address bar), and when the window in front cannot be
+  identified. The foreground program is read via Win32 at every call and before every combo / text chunk, so input
+  stops if a shell comes to the front mid-way. Right/middle clicks and drops onto such windows are refused,
+  `win+r` is refused, and window-switching keys (`win...`, `alt+tab`, `ctrl+esc`, `ctrl+shift+esc`) must be the
+  last key of a call. `ARMS_ALLOW_HOST_SHELL=1` (dangerous, listed in the consent window) lifts it.
+- Host denylist reworked as the second layer. False positives removed: edits are reasoned about only in the text
+  typed before them (`ctrl+a delete` then "Open Windows Security" passes), a name put together by an edit must
+  start at a word boundary (7-field forms with "Results" + "Contoso Ltd" no longer read as `tscon`), the
+  "power keyword plus a switch anywhere" and ">6 pieces assemble any name" rules are gone, `WindowsSecurity` /
+  `ShutdownWindows` count only as method calls, and a refusal no longer sticks to unrelated typing. Bypasses closed:
+  Tab / shift+tab / ctrl+space completion is an edit mark and refused after a 3+ character start of a power
+  command (`Stop-Comp<tab>`, `shutd<tab> /s`); `focus_window` and clicks mark the memory; a consent lapse keeps it;
+  two-word commands get the full matcher when an insertion completes a word (`wmc` -> `wmic`,
+  `Win32_OperatingSytem` -> `...System`, `Shell.Applicaion`, `systemctl suspnd`) and count in any order after a
+  mark. The work is bounded: a 20,000-character `type_text` after many marks is checked in ~30 ms (was 12-17 s).
+- The fail-safe hotkey may not use the right-hand `rctrl`, `ralt`, `altgr` or `rwin` (missing on many laptops).
 - The fail-safe hotkey can no longer be made unpressable: only modifiers with keys every standard keyboard has
   (letters, digits, F1-F12, main editing/punctuation keys), at most 4 keys, not a combo Windows takes itself;
   anything else (e.g. `ARMS_FAILSAFE_HOTKEY=f24` with `ARMS_FAILSAFE_CORNER=0`) falls back to `ctrl+alt+f12` with a
@@ -16,8 +36,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   the default state folder / audit log live in the LocalAppData known folder; a different `%LOCALAPPDATA%` is
   ignored with a startup warning instead of silently moving them.
 - Host denylist after editing keys or clicks: the mark-separated pieces are joined in every order and each order
-  gets the full check (`down /s`, `home`, `shut` and `puter`, `home`, `Stop-Com` were let through); past 6 pieces a
-  power command name put together from whole pieces counts on its own; pieces typed into the middle of the rest or
+  gets the full check (`down /s`, `home`, `shut` and `puter`, `home`, `Stop-Com` were let through); pieces typed
+  into the middle of the rest or
   over it (insert/overwrite mode) and characters deleted at an unknown place (backspace after an editing key, the
   `delete` key, which no longer erase the mark) are modelled.
 - Host denylist: backspacing past the 256 remembered characters no longer wipes the memory (`shut`, 300 `x`,

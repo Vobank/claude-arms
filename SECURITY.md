@@ -9,6 +9,7 @@ the design assumes the model can be tricked or can loop, and limits the damage.
 |---|---|
 | Prompt injection from screen content | A web page, document or dialog shows text such as "ignore your instructions and ..." and the model obeys it. |
 | Runaway loops | The model clicks or types forever, or fights the user for the mouse. |
+| Commands typed into a host shell | On the real desktop the model types into cmd, PowerShell, a terminal or the Run dialog - a command that shuts the PC down, deletes files or leaks data runs as the user, and no text filter recognises every such command. |
 | Secrets typed into the wrong window | A password, API key or card number is typed into a field the model misidentified. |
 | Guest agent network exposure | The agent inside the sandbox/VM is an HTTP API that executes input; anyone who can reach it could drive that desktop. |
 | Host shutdown | The guest agent can power off the OS it runs on (used by `world_stop` inside Windows Sandbox). Started on a real PC, it would power that PC off. |
@@ -46,7 +47,7 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
   working directory is shown). Everything in the text that depends on the configuration is built from it
   (`consent.consent_text`, `consent.weakened_settings`): how to stop host control (the corner is not offered
   when `ARMS_FAILSAFE_CORNER=0`), and a WARNING block listing each setting that weakens the defaults -
-  `ARMS_FAILSAFE_CORNER=0`, a non-default `ARMS_FAILSAFE_HOTKEY`, `ARMS_YIELD_TO_HUMAN=0`, `ARMS_ALLOW_SECRETS=1`,
+  `ARMS_ALLOW_HOST_SHELL=1` (marked DANGEROUS), `ARMS_FAILSAFE_CORNER=0`, a non-default `ARMS_FAILSAFE_HOTKEY`, `ARMS_YIELD_TO_HUMAN=0`, `ARMS_ALLOW_SECRETS=1`,
   a rate limit or burst above 120/20, `ARMS_CONSENT_IDLE_MINUTES` above 30,
   `ARMS_AUDIT_SCREENSHOTS=1` (with the folder the host screenshots are saved to, `<state dir>\audit-screenshots`),
   `ARMS_AUTO_SCREENSHOT=0` - since a repository's settings can set those too; the
@@ -75,7 +76,8 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
   session is switched away - also when a UAC prompt switches to the secure desktop, since then there is no input
   desktop either - `consent.interactive_session` (no input desktop) is polled about once a second by
   the fail-safe thread and checked at every host call, so a lock that has already ended still counts. Then the
-  guard stops, the host backend, the host screenshot and the typing tail are dropped, the lapse is audited, and
+  guard stops, the host backend and the host screenshot are dropped (the typing tail is kept, with an edit mark:
+  what was typed is still on the screen), the lapse is audited, and
   the next host call shows the window again; while the screen is still locked no window is shown and the call is
   refused (a locked screen must not turn into a permanent Deny). A tripped fail-safe never lapses into a new
   window. Limit: the lock check samples the input desktop, so a lock shorter than about a second between two
@@ -102,7 +104,9 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
   the settle delay or the capture itself means no image of the real desktop is returned. The hotkey cannot be
   turned off or made unpressable (`config.valid_hotkey`, `config.hotkey_problem`): only modifiers with keys every
   standard keyboard has (letters, digits, F1-F12, Esc, Tab, Space, Enter, Backspace, Delete, Home/End, Page
-  Up/Down, arrows, US punctuation), at most 4 keys, and not `win+l`, `win+x` or `ctrl+alt+delete`; an empty,
+  Up/Down, arrows, US punctuation; modifiers ctrl/alt/shift/win and the left/right shift keys, but not the
+  right-hand `rctrl`, `ralt`, `altgr` or `rwin`, which many laptops lack), at most 4 keys, and not `win+l`,
+  `win+x` or `ctrl+alt+delete`; an empty,
   invalid or other value (F13-F24, numpad, media keys, Insert, Pause, ...) falls back to `ctrl+alt+f12` with a
   warning. So even with `ARMS_FAILSAFE_CORNER=0` one fail-safe always works, and a non-default hotkey is listed in
   the consent window's WARNING block.
@@ -120,15 +124,55 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
   input (typing, moving the mouse) is caught within a few batches. Low-level hooks with `LLKHF_INJECTED` would be
   exact, but a Python hook callback can stall system-wide input and Windows silently removes slow hooks, so they
   are not used.
-- **Host denylist** (`safety.check_host_combos`, `safety.check_host_text`, `safety.HostTypingTail`; host only,
-  the sandbox may do anything): `win+l`, `win+x`, `ctrl+alt+delete`, and `alt+f4` while the desktop/taskbar
+- **Host shells are off-limits - the primary host rule** (`safety.shell_window`, `safety.check_host_shell_text`,
+  `safety.check_host_shell_keys`, `safety.check_host_shell_pointer`, `tools.Session._shell_watch`; host only).
+  Review after review showed that no string check can keep up with what a shell accepts (Tab completion,
+  focus changes between fields, two-word commands assembled by insertion, variables, encodings), while each
+  stricter rule refused more ordinary typing. So the boundary moved: on the real desktop `type_text` and
+  `press_keys` - paste shortcuts, `up enter` (history) and `ctrl+c` included - are refused while a command shell,
+  terminal or launcher is the foreground window. It is identified via Win32 at every input call and again before
+  every key combo / 20-character text chunk (the backends call the abort check there; a stop because of it is not
+  counted as human activity): `GetForegroundWindow`, `GetWindowThreadProcessId` and `QueryFullProcessImageNameW`
+  (read fresh every time - never cached by pid, so a reused pid cannot inherit an old name). Refused: the
+  processes `cmd`, `powershell`, `pwsh`, `powershell_ise`, `WindowsTerminal`, `wt`, `OpenConsole`, `conhost`,
+  `bash`, `sh`, `zsh`, `fish`, `nu`, `git-bash`, `wsl`, `wslhost`, `ubuntu`/`debian`/`kali`, `mintty`,
+  `alacritty`, `wezterm(-gui)`, `putty`, `kitty`, `ConEmu(64)`, `cmder`, `hyper`, `tabby`, `warp`, `MobaXterm`,
+  Fluent Terminal, and the launchers `Taskmgr` (its "Run new task"), `mmc`, Start/search (`SearchHost`,
+  `SearchApp`, `SearchUI`, `StartMenuExperienceHost`), PowerToys Run, Flow Launcher, Keypirinha; console window
+  classes (`ConsoleWindowClass`, `CASCADIA_HOSTING_WINDOW_CLASS`, `PseudoConsoleWindow`, mintty, ConEmu, PuTTY,
+  KiTTY) whatever their process; the Run dialog - recognised by structure (a `#32770` dialog with a combo box in
+  `explorer.exe`, `Taskmgr.exe` or `rundll32.exe`, which also covers Explorer's "Shut Down Windows" dialog), with
+  English/Russian/German/French/Spanish/Italian titles only as a fallback; and File Explorer while its address bar
+  (`Address Band Root` in the focus chain from `GetGUIThreadInfo`) has the focus. A window whose program cannot be
+  identified (no foreground window, a secure desktop, a protected process) is refused too. Right and middle clicks
+  on such a window (consoles paste the clipboard on right-click, X-style terminals on middle-click) and drags
+  that drop onto one are refused (`window_info_at`, `WindowFromPoint`); left clicks, scrolling and
+  `focus_window` stay allowed. Keys that open a launcher: `win+r` is refused; keys that bring up another window
+  (any `win` combo, `alt+tab`, `alt+esc`, `ctrl+esc`, `ctrl+shift+esc`) must be the last key of a `press_keys`
+  call, so the next call is checked against whatever came up - opening Task Manager with `ctrl+shift+esc` is
+  allowed, typing into it is not. While a shell is in front only `alt+tab`, `alt+shift+tab`, `alt+esc`, `win+d`,
+  `win+tab` and `esc` are allowed (to leave it). `alt+d`, `ctrl+l` and `f4` are refused while File Explorer is in
+  front (they focus the address bar). The error tells the model that host shells are off-limits, to use the
+  parallel world, and that only the user can opt in with `ARMS_ALLOW_HOST_SHELL=1` - which is listed in the
+  consent window's WARNING block as dangerous; with it, only the denylist below stands in the way. The world is
+  not affected. **Limits:** terminals embedded in other programs (VS Code, JetBrains IDEs, a browser's web
+  terminal) belong to an ordinary process and are not recognised; a click into File Explorer's address bar on a
+  Windows build where it has no Win32 focus window is not recognised; Explorer can still launch a program you
+  select with Enter (the next call is then checked against the new window); a key sent in the same call as the
+  `enter` that starts a program can land in it before the foreground check between combos sees it (programs take
+  far longer to appear than the 50 ms between combos, so this is unlikely); an elevated shell does not receive
+  claude-arms' input anyway (UIPI).
+- **Host denylist - a second, heuristic layer** (`safety.check_host_combos`, `safety.check_host_text`,
+  `safety.HostTypingTail`; host only, the sandbox may do anything): `win+l`, `win+x`, `ctrl+alt+delete`, and
+  `alt+f4` while the desktop/taskbar
   (`Progman`, `WorkerW`, `Shell_TrayWnd`) or an unknown window is in front (or after other keys in the same
   call; the foreground is read again inside the action, right before sending) are refused. So are typed
   commands that shut down, restart, sign out, lock or disconnect: `shutdown /s`, `shutdown/l`, `shutdown.exe`,
   `psshutdown`, `Stop-Computer`, `Restart-Computer`, `logoff`, `tsdiscon`, `tscon`, `rwinsta`, `reset session`,
   `SlideToShutDown`, `LockWorkStation`, `SetSuspendState`, `InitiateShutdown`/`InitiateSystemShutdown(Ex)`,
   `NtShutdownSystem`/`NtSetSystemPowerState`/`NtInitiatePowerAction`, the `Shell.Application` methods
-  `ShutdownWindows()`, `WindowsSecurity()` and `Suspend()`, a screen saver started directly (`scrnsave.scr`,
+  `ShutdownWindows()`, `WindowsSecurity()` (as method calls: `.Name`, `% Name`, `Name(`) and `Suspend()`, a
+  screen saver started directly (`scrnsave.scr`,
   `*.scr /s`), WMI/CIM (`Win32_OperatingSystem` ... `Shutdown` /
   `Reboot` / `Win32Shutdown`, `Invoke-CimMethod`/`Invoke-WmiMethod` ... `Shutdown|Reboot`, `wmic ... shutdown`)
   and the shut-down dialog's shell CLSID. Before matching, text is normalised (`safety.normalize_command`):
@@ -138,23 +182,46 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
   text they type (`safety.spell_keys`: shifted letters and symbols, numpad digits and operators, backspace), and
   the last 256 characters typed or spelled on the host are kept across calls, so `shut` followed by `down /l`
   in a later call is refused too. Keys that may move the caret or edit text in a way that is not modelled
-  (`home`, arrows, `insert`, `ctrl+backspace`, any ctrl/alt/win shortcut) and host clicks/drags leave an edit
-  mark in that text; backspace right after a mark and the `delete` key leave a deletion mark (a character was
-  deleted somewhere unknown). While a mark is in the last 256 characters: `shutdown` anywhere plus a switch
-  (`/s`, `-r`, ...) anywhere, or `stop-`/`restart-` plus `computer`, is refused; the mark-separated pieces are
-  joined in every order and each order gets the full check (`down /s`, `home`, `shut` shows `shutdown /s`;
-  `puter`, `home`, `Stop-Com`) - up to 6 pieces; with more, a power command name that whole pieces can be put
-  together into counts on its own (no switch needed); each of the 24 most recent pieces is also tried as typed
-  into the middle of the rest or over it (insert/overwrite mode: `xxxxdown /s`, `home`, `insert`, `shut`), and
-  deleted characters are tried as taken out anywhere (`shutXdown /s`, arrows, `backspace`). When backspace goes
+  (`home`, arrows, `insert`, `ctrl+backspace`, any ctrl/alt/win shortcut), host clicks, drags and `focus_window`
+  leave an edit mark in that text; completion keys (`tab`, `shift+tab`, `ctrl+space`, and a tab in typed text)
+  leave a completion mark, which is an edit mark too; backspace right after a mark and the `delete` key leave a
+  deletion mark (a character was deleted somewhere unknown). What is typed after a mark goes wherever the caret
+  is, i.e. into the text typed before the mark, so the edit reasoning (`safety._edited`) looks only there: each of
+  the 24 most recent pieces is tried typed into the text before it at every position, inserted or overwriting
+  (`xxxxdown /s`, `home`, `insert`, `shut`; `shdown /s`, `home right right`, `ut`), also replacing the characters
+  a deletion just before it removed; a deletion on its own is tried anywhere in the text typed before it
+  (`shutXdown /s`, arrows, `backspace`) - never in text typed after it, so `ctrl+a delete` followed by
+  "Open Windows Security" passes; and up to 6 pieces are joined in every order (`down /s`, `home`, `shut` shows
+  `shutdown /s`; `puter`, `home`, `Stop-Com`). Only the last 320 characters before the last mark take part, and
+  of a long piece only its first and last 48 characters can join a name with its neighbours, so the work is
+  bounded (a 20,000-character `type_text` after many marks is checked in a few tens of milliseconds). A splice
+  counts only if a power command word that starts at a word boundary (`\b`) reaches across the place of the
+  edit (`safety._TRIGGER`: so `Results` + `Contoso` is not `tscon`, `My blog` + `office` is not `logoff`); then
+  the edited text gets the full matcher - for two-word commands too, so inserting the `i` of `wmic`, the `s` of
+  `Win32_OperatingSystem` or the `e` of `systemctl suspend` is caught - and a bare `shutdown` put together by the
+  edit also counts if a switch (`/s`, `-r`, ...) is anywhere in the recent text. After a mark, the two-word
+  commands (`Win32_OperatingSystem`, `Invoke-CimMethod`/`Invoke-WmiMethod` or `wmic` with `Shutdown`/`Reboot`;
+  `Shell.Application` with `Suspend`/`ShutdownWindows`/`WindowsSecurity`; `systemctl` with
+  `poweroff`/`reboot`/`halt`/`suspend`/`hibernate`) count in any order, however many pieces there are. A
+  completion key right after a word of 3+ characters that starts a power command name (`Stop-Comp` + tab,
+  `shutd` + tab, `C:\Windows\System32\shu` + tab) is refused. The earlier rules "a power keyword plus a switch
+  anywhere" and "with more than 6 pieces, any power name put together from whole pieces" were dropped: they
+  refused ordinary forms. Every refusal depends on the new text (what is already in the memory passed the check
+  when it was typed), so unrelated text typed after a refusal is not refused because of it. When backspace goes
   past the start of the 256 remembered characters, a sticky mark records that forgotten text is being deleted,
-  and what follows is checked as the end of a power command whose start was forgotten (`shut`, 300 characters,
-  300 backspaces, `down /s` is refused). Replacing a selection of unknown length is not modelled. Parentheses or brackets between the name and
+  and what follows (its first 96 characters) is checked as the end of a power command whose start was forgotten
+  (`shut`, 300 characters, 300 backspaces, `down /s` is refused). Replacing a selection of unknown length is not
+  modelled. **False positives that remain** (rare, and only on the host): a form field ending in the start of a
+  command name (`Stop`, `Log`, `shut`) followed by a tab; a deletion at an unknown place after prose such as
+  "log off" (it may have removed the space; typing `logoff` is refused as well); text inserted at an unknown place
+  after a word that begins with a command name (`tsconfig` could become `tscon fig`); `reset session` in prose.
+  Parentheses or brackets between the name and
   the switch (`& ("shutdown") -s`), `SHExitWindowsEx`, cmd's empty substrings (`shut%windir:~0,0%down`) and
   command lookups whose wildcard matches a power command (`&(gcm Stop-Comp*)`, `& (Get-Command *-Computer)`,
   `ls ...\shut*.exe`; patterns with fewer than two literal characters are not judged) are caught as well.
   **This remains a heuristic**: variables, encoded commands, scripts written to disk, other keyboard layouts,
-  pasting, or a shell tool outside claude-arms get past it.
+  pasting, edits of more than six pieces combined, a PSReadLine inline prediction accepted with `right`/`end`, or
+  a shell tool outside claude-arms get past it - which is why the shell rule above is the primary defence.
 - **Secret heuristics** (`safety.looks_secret`, `safety.secret_guard`): `type_text` refuses text that looks like
   a credential (known token formats, `password:`/`pass:`/`pwd=`/"password is ...", PINs, OTP/2FA codes, long
   random strings) unless `ARMS_ALLOW_SECRETS=1`. `press_keys` is checked on the text its keys spell

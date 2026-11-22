@@ -90,8 +90,9 @@ the user has to restart with those settings.
 Those variables only make host control *possible* - a cloned project's `.claude/settings.json` could set them
 too. The first time Claude actually uses the host, a Windows window (always on top) asks you whether Claude may
 control your real mouse and keyboard, and shows the project folder, how to stop it with your actual settings,
-and a warning listing every setting that weakens the protections (`ARMS_FAILSAFE_CORNER=0`, a non-default
-`ARMS_FAILSAFE_HOTKEY`, `ARMS_YIELD_TO_HUMAN=0`, `ARMS_ALLOW_SECRETS=1`, a raised rate limit, `ARMS_CONSENT_IDLE_MINUTES` above 30,
+and a warning listing every setting that weakens the protections (`ARMS_ALLOW_HOST_SHELL=1`,
+`ARMS_FAILSAFE_CORNER=0`, a non-default `ARMS_FAILSAFE_HOTKEY`, `ARMS_YIELD_TO_HUMAN=0`, `ARMS_ALLOW_SECRETS=1`, a
+raised rate limit, `ARMS_CONSENT_IDLE_MINUTES` above 30,
 `ARMS_AUDIT_SCREENSHOTS=1` with the folder the screenshots go to, `ARMS_AUTO_SCREENSHOT=0`). Only a mouse click
 on **Allow** enables it, until the MCP server stops, you lock the screen or switch user, a UAC prompt switches to
 the secure desktop, or Claude has not used your desktop for 30 minutes (`ARMS_CONSENT_IDLE_MINUTES`);
@@ -103,8 +104,10 @@ window can be shown. No setting skips the window and nothing in claude-arms answ
 Windows reports as coming from a real mouse counts: clicks injected by software (`SendInput`, window messages,
 UI Automation) are ignored, and a press released outside Allow does not count. Honest limit: a program with
 administrator rights (e.g. a virtual input driver) could still fake a hardware click, and a model with a shell
-tool has other ways to your desktop (see SECURITY.md). On the host, fail-safe corners and a hotkey,
-yield-to-human and a denylist for lock / sign-out / shut-down keys and commands protect you (see below).
+tool has other ways to your desktop (see SECURITY.md). On the host, command shells and launchers are
+off-limits for keyboard input (cmd, PowerShell, terminals, the Run dialog, Task Manager, Start/search), and
+fail-safe corners and a hotkey, yield-to-human and a denylist for lock / sign-out / shut-down keys and commands
+protect you (see below).
 
 ## Tools
 
@@ -142,9 +145,10 @@ Environment variables, read when the MCP server starts. Out-of-range numbers are
 | `ARMS_RATE_LIMIT` | `120` | Actions per minute (1-6000) |
 | `ARMS_RATE_BURST` | `20` | Burst size (1-1000) |
 | `ARMS_FAILSAFE_CORNER` | `1` | Any corner of any screen stops host control |
-| `ARMS_FAILSAFE_HOTKEY` | `ctrl+alt+f12` | Hotkey that stops host control. It cannot be turned off or made unpressable: only modifiers (ctrl, alt, shift, win) with letters, digits, F1-F12 and the main editing/punctuation keys, at most 4 keys, not a combo Windows takes itself (`win+l`, `ctrl+alt+delete`); an empty, invalid or other value (F13-F24, numpad, media keys, ...) falls back to `ctrl+alt+f12` with a warning, so with `ARMS_FAILSAFE_CORNER=0` a working fail-safe remains. A non-default hotkey is listed in the consent window |
+| `ARMS_FAILSAFE_HOTKEY` | `ctrl+alt+f12` | Hotkey that stops host control. It cannot be turned off or made unpressable: only modifiers (ctrl, alt, shift, win - not the right-hand rctrl/ralt/altgr/rwin, which many laptops lack) with letters, digits, F1-F12 and the main editing/punctuation keys, at most 4 keys, not a combo Windows takes itself (`win+l`, `ctrl+alt+delete`); an empty, invalid or other value (F13-F24, numpad, media keys, ...) falls back to `ctrl+alt+f12` with a warning, so with `ARMS_FAILSAFE_CORNER=0` a working fail-safe remains. A non-default hotkey is listed in the consent window |
 | `ARMS_YIELD_TO_HUMAN` | `1` | Stop/refuse host actions when a human uses the PC |
 | `ARMS_ALLOW_SECRETS` | `0` | Allow `type_text` to type secret-looking text |
+| `ARMS_ALLOW_HOST_SHELL` | `0` | **Dangerous.** Allow keyboard input into command shells, terminals and launchers on the real desktop (only the denylist is left in the way); listed in the consent window |
 | `ARMS_CONSENT_IDLE_MINUTES` | `30` | The host permission lapses after this many minutes without host use (1-1440); asked again on next use |
 | `ARMS_STATE_DIR` | `%LOCALAPPDATA%\claude-arms` | State folder (world files, audit log); absolute local path, not in a Startup/autorun folder. The default comes from the LocalAppData known folder; a different `%LOCALAPPDATA%` (e.g. from a project's settings) is ignored with a warning |
 | `ARMS_AUDIT_LOG` | `<state dir>\audit.jsonl` | Audit log path; absolute local path ending in `.jsonl`, not in a Startup/autorun folder |
@@ -172,15 +176,29 @@ Environment variables, read when the MCP server starts. Out-of-range numbers are
 - Yield to human: your own input refuses the next host action and stops a running one (sampled; see SECURITY.md).
   It is checked after the rate limiter's wait, so input during that wait counts too. Switching to the world and
   back does not forget your input from meanwhile, and Claude must take a fresh host screenshot before it acts.
-- Host denylist: `win+l`, `win+x`, `ctrl+alt+delete`, `alt+f4` on the desktop/taskbar (re-checked right before
-  sending), and typed shutdown/restart/sign-out/lock commands are refused on the real desktop - also when spelled
-  key by key (shift, numpad, backspace), written with Unicode dashes/quotes, concatenated (`('shut'+'down')`),
-  looked up by wildcard (`&(gcm Stop-Comp*)`), split over several calls, or put together out of order with
-  editing keys or clicks (after `home`, arrows, `insert`, `delete`, `ctrl+backspace`, any ctrl/alt shortcut or a
-  click, a power command name plus a switch anywhere in the recent text is refused, and the typed pieces are
-  checked joined in every order, typed into or over each other, and with deleted characters taken out anywhere;
-  backspacing past the 256 remembered characters cannot wipe that memory either). It is a heuristic: a
-  determined obfuscation gets past it.
+- **Host shells are off-limits** (the primary host rule): on the real desktop, `type_text` and `press_keys`
+  (paste shortcuts too) are refused while a command shell, terminal or launcher is in front - cmd, PowerShell
+  (also ISE), pwsh, Windows Terminal, conhost/OpenConsole, bash/WSL, mintty, alacritty, WezTerm, PuTTY/KiTTY,
+  ConEmu and similar, MMC, Task Manager (its "Run new task"), Start/search, PowerToys Run, the Run dialog
+  (recognised by its structure, so localised titles do not matter) and File Explorer's address bar. The window in
+  front is identified by its program at every input call and again before every key combo / text chunk, so input
+  stops if a shell comes to the front mid-way; a window whose program cannot be identified counts as a shell.
+  Right/middle clicks and drops onto such windows (they paste) are refused too; `win+r` is refused, and keys that
+  bring up another window (`win...`, `alt+tab`, `ctrl+esc`, `ctrl+shift+esc` - opening Task Manager is fine) must
+  be the last key of a call, so the next call is checked against the new window. Do shell work in the parallel
+  world. Only you can lift this, with `ARMS_ALLOW_HOST_SHELL=1` (dangerous; shown in the consent window).
+- Host denylist (a second, heuristic layer): `win+l`, `win+x`, `ctrl+alt+delete`, `alt+f4` on the desktop/taskbar
+  (re-checked right before sending), and typed shutdown/restart/sign-out/lock commands are refused on the real
+  desktop - also when spelled key by key (shift, numpad, backspace), written with Unicode dashes/quotes,
+  concatenated (`('shut'+'down')`), looked up by wildcard (`&(gcm Stop-Comp*)`), split over several calls, or put
+  together with editing keys, clicks or focus changes: what is typed after one of those is also tried typed into
+  or over the text before it, deleted characters are tried taken out of the text before the deletion, up to six
+  pieces are joined in every order, and two-word commands (`wmic ... shutdown`, `Win32_OperatingSystem` +
+  `Shutdown()`) count in any order. A splice counts only when it puts a command name together at a word boundary,
+  so ordinary forms and prose pass. Tab / ctrl+space (completion) right after the start of a power command name
+  (3+ characters: `Stop-Comp`, `shutd`) are refused - a form field ending in `Stop`, `Log` or `shut` before a tab
+  is refused too. Backspacing past the 256 remembered characters cannot wipe that memory, nor can a lapse of the
+  permission. It is a heuristic: a determined obfuscation gets past it - which is why shells are off-limits.
 - Secret heuristics refuse to type text that looks like a password, key, PIN or one-time code, also when it is
   spelled out with `press_keys` (a heuristic, not a guarantee).
 - Audit log of every action; on the host typed text and pressed keys are stored only as length + a keyed
@@ -231,7 +249,7 @@ value is reported in `world_status` and the default is used instead.
 python -m unittest discover -s tests -t .
 ```
 
-241 tests, fake backends only (nothing touches the real mouse, keyboard or power state, and no real dialog is
+271 tests, fake backends only (nothing touches the real mouse, keyboard or power state, and no real dialog is
 shown). CI runs them on Windows and Ubuntu with Python 3.9 and 3.13; the tests that need Windows (Windows Sandbox
 preparation, the `.cmd` launcher) skip themselves on Ubuntu.
 
@@ -245,7 +263,8 @@ preparation, the `.cmd` launcher) skip themselves on Ubuntu.
   and retry, or use the world.
 - **"STOPPED after N of M ..."**: a host action was interrupted (fail-safe or your input); only the first N
   characters/keys were sent.
-- **"refused on the user's real desktop"**: lock, sign-out and shut-down keys or commands; do it yourself.
+- **"refused on the user's real desktop"**: lock, sign-out and shut-down keys or commands, or keyboard input into
+  a shell / terminal / launcher; do it yourself (or let Claude do shell work in the parallel world).
 - **"switching to the user's real desktop needs the user's own decision"**: restart Claude Code with
   `ARMS_ALLOW_HOST=1` and `ARMS_TARGET=host` if you want host control.
 - **`world_status` says `agent-error`**: the agent answered, but with an error or garbage (wrong token, a
