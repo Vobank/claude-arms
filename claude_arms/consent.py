@@ -42,6 +42,9 @@ DENY_LABEL = "Deny"
 ARM_DELAY = 1.5           # s the window must be active before "Allow" can be clicked
 CONSENT_TIMEOUT = 120.0   # s without an answer = "Deny"
 
+# The launchers pass this flag; only then is ARMS_LAUNCH_CWD (which they always overwrite) trusted.
+LAUNCHER_FLAG = "--from-launcher"
+
 # Window messages (winuser.h)
 WM_KEYFIRST, WM_KEYLAST = 0x0100, 0x0109
 WM_KEYDOWN = 0x0100
@@ -55,10 +58,19 @@ PASS, DROP, DENY = "pass", "drop", "deny"
 _UNSAFE = re.compile("[\x00-\x1f\x7f-\x9f​-‏‪-‮⁦-⁩﻿]+")
 
 
-def project_folder(env: Optional[Mapping[str, str]] = None) -> str:
-    """The folder Claude Code was started in (the launchers record it before they leave it)."""
+def launched_by_launcher(argv: Optional[Sequence[str]] = None) -> bool:
+    argv = sys.argv[1:] if argv is None else argv
+    return LAUNCHER_FLAG in argv
+
+
+def project_folder(env: Optional[Mapping[str, str]] = None, from_launcher: Optional[bool] = None) -> str:
+    """The folder Claude Code was started in. ``ARMS_LAUNCH_CWD`` counts only when our own launcher set it
+    (it passes :data:`LAUNCHER_FLAG` and always overwrites the variable); otherwise it could come from any
+    settings file and would put a misleading folder into the dialog."""
     env = os.environ if env is None else env
-    folder = env.get("ARMS_LAUNCH_CWD") or env.get("CLAUDE_PROJECT_DIR") or os.getcwd()
+    from_launcher = launched_by_launcher() if from_launcher is None else from_launcher
+    folder = (env.get("ARMS_LAUNCH_CWD") if from_launcher else None) or env.get("CLAUDE_PROJECT_DIR") \
+        or os.getcwd()
     folder = _UNSAFE.sub(" ", folder).strip()  # no line breaks or bidi tricks inside the dialog text
     return folder if len(folder) <= 260 else folder[:120] + " ... " + folder[-120:]
 

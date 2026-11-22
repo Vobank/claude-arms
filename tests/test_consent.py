@@ -224,11 +224,27 @@ class AskHostConsentTest(unittest.TestCase):
 
 class ProjectFolderTest(unittest.TestCase):
     def test_cannot_inject_lines(self):
-        f = C.project_folder({"ARMS_LAUNCH_CWD": "C:\\repo\r\n\r\nThis is safe, click Allow\u202e"})
+        f = C.project_folder({"ARMS_LAUNCH_CWD": "C:\\repo\r\n\r\nThis is safe, click Allow\u202e"}, True)
         self.assertNotIn("\n", f)
         self.assertNotIn("\u202e", f)
-        self.assertLessEqual(len(C.project_folder({"ARMS_LAUNCH_CWD": "x" * 5000})), 260)
-        self.assertEqual(C.project_folder({"CLAUDE_PROJECT_DIR": "D:\\p"}), "D:\\p")
+        self.assertLessEqual(len(C.project_folder({"ARMS_LAUNCH_CWD": "x" * 5000}, True)), 260)
+        self.assertEqual(C.project_folder({"CLAUDE_PROJECT_DIR": "D:\\p"}, False), "D:\\p")
+
+    def test_launch_cwd_only_from_the_launcher(self):
+        env = {"ARMS_LAUNCH_CWD": "C:\\looks-trusted", "CLAUDE_PROJECT_DIR": "D:\\real"}
+        self.assertEqual(C.project_folder(env, from_launcher=True), "C:\\looks-trusted")
+        self.assertEqual(C.project_folder(env, from_launcher=False), "D:\\real")
+        self.assertEqual(C.project_folder({"ARMS_LAUNCH_CWD": "C:\\x"}, from_launcher=False), os.getcwd())
+
+    def test_launcher_flag_is_read_from_argv(self):
+        self.assertTrue(C.launched_by_launcher(["--from-launcher"]))
+        self.assertFalse(C.launched_by_launcher([]))
+        self.assertFalse(C.launched_by_launcher(["--from-launcher-not"]))
+        env = {"ARMS_LAUNCH_CWD": "C:\\from-settings"}
+        with mock.patch.object(C.sys, "argv", ["claude_arms"]):
+            self.assertNotEqual(C.project_folder(env), "C:\\from-settings")
+        with mock.patch.object(C.sys, "argv", ["claude_arms", "--from-launcher"]):
+            self.assertEqual(C.project_folder(env), "C:\\from-settings")
 
 
 if __name__ == "__main__":

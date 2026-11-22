@@ -4,14 +4,18 @@
 # It changes into the plugin folder first: "python -m" puts the working directory first on sys.path,
 # and Claude Code starts servers inside the user's (possibly untrusted) project, which could plant a
 # claude_arms/ package or a json.py there.
-# The folder Claude Code started us in is shown in the host-consent dialog (always overwritten here).
+# Python runs with -E -s: PYTHON* variables (PYTHONPATH, PYTHONSTARTUP, ...), which a project's
+# .claude/settings.json can inject, and the user site-packages are ignored; the package is found in the
+# plugin folder, which "-m" puts first on sys.path.
+# The folder Claude Code started us in is shown in the host-consent dialog. It is always overwritten here,
+# and the server trusts it only together with --from-launcher.
 ARMS_LAUNCH_CWD="$(pwd)"
 export ARMS_LAUNCH_CWD
 here="$(cd "$(dirname "$0")/.." && pwd)" || exit 1
 cd "$here" || exit 1
 for py in python3 python; do
-  if command -v "$py" >/dev/null 2>&1 && "$py" -c 'import sys; sys.exit(sys.version_info < (3, 9))' 2>/dev/null; then
-    PYTHONPATH="$here${PYTHONPATH:+:$PYTHONPATH}" exec "$py" -m claude_arms "$@"
+  if command -v "$py" >/dev/null 2>&1 && "$py" -E -s -c 'import sys; sys.exit(sys.version_info < (3, 9))' 2>/dev/null; then
+    exec "$py" -E -s -m claude_arms --from-launcher "$@"
   fi
 done
 echo "claude-arms: Python 3.9+ not found (install it from https://www.python.org/downloads/)" >&2

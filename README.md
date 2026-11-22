@@ -162,7 +162,9 @@ Environment variables, read when the MCP server starts. Out-of-range numbers are
   unauthenticated connections per address.
 - Text from the parallel world (agent errors, window titles, logs) is capped, stripped of control characters and
   labelled as untrusted; the handshake never points the host at one of its own addresses.
-- The launchers run from the plugin folder, so code planted in your project folder is never imported.
+- The launchers run from the plugin folder with `python -E -s`, so code planted in your project folder, a
+  `PYTHONPATH` (or other `PYTHON*` variable) injected by a project's `.claude/settings.json` and your user
+  site-packages are never imported.
 - The agent powers off an OS only inside Windows Sandbox (guard against the host being shut down).
 
 Details and the threat model: [SECURITY.md](SECURITY.md).
