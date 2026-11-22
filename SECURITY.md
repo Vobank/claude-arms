@@ -9,7 +9,7 @@ the design assumes the model can be tricked or can loop, and limits the damage.
 |---|---|
 | Prompt injection from screen content | A web page, document or dialog shows text such as "ignore your instructions and ..." and the model obeys it. |
 | Runaway loops | The model clicks or types forever, or fights the user for the mouse. |
-| Commands typed into a host shell | On the real desktop the model types into cmd, PowerShell, a terminal or the Run dialog - a command that shuts the PC down, deletes files or leaks data runs as the user, and no text filter recognises every such command. |
+| Commands typed into a host shell | On the real desktop the model types into cmd, PowerShell, a terminal or the Run dialog (or pastes into one with a click, or saves a script and starts it) - a command that shuts the PC down, deletes files or leaks data runs as the user, and no text filter recognises every such command. |
 | Secrets typed into the wrong window | A password, API key or card number is typed into a field the model misidentified. |
 | Guest agent network exposure | The agent inside the sandbox/VM is an HTTP API that executes input; anyone who can reach it could drive that desktop. |
 | Host shutdown | The guest agent can power off the OS it runs on (used by `world_stop` inside Windows Sandbox). Started on a real PC, it would power that PC off. |
@@ -124,44 +124,88 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
   input (typing, moving the mouse) is caught within a few batches. Low-level hooks with `LLKHF_INJECTED` would be
   exact, but a Python hook callback can stall system-wide input and Windows silently removes slow hooks, so they
   are not used.
-- **Host shells are off-limits - the primary host rule** (`safety.shell_window`, `safety.check_host_shell_text`,
-  `safety.check_host_shell_keys`, `safety.check_host_shell_pointer`, `tools.Session._shell_watch`; host only).
-  Review after review showed that no string check can keep up with what a shell accepts (Tab completion,
-  focus changes between fields, two-word commands assembled by insertion, variables, encodings), while each
-  stricter rule refused more ordinary typing. So the boundary moved: on the real desktop `type_text` and
-  `press_keys` - paste shortcuts, `up enter` (history) and `ctrl+c` included - are refused while a command shell,
-  terminal or launcher is the foreground window. It is identified via Win32 at every input call and again before
-  every key combo / 20-character text chunk (the backends call the abort check there; a stop because of it is not
-  counted as human activity): `GetForegroundWindow`, `GetWindowThreadProcessId` and `QueryFullProcessImageNameW`
-  (read fresh every time - never cached by pid, so a reused pid cannot inherit an old name). Refused: the
-  processes `cmd`, `powershell`, `pwsh`, `powershell_ise`, `WindowsTerminal`, `wt`, `OpenConsole`, `conhost`,
-  `bash`, `sh`, `zsh`, `fish`, `nu`, `git-bash`, `wsl`, `wslhost`, `ubuntu`/`debian`/`kali`, `mintty`,
-  `alacritty`, `wezterm(-gui)`, `putty`, `kitty`, `ConEmu(64)`, `cmder`, `hyper`, `tabby`, `warp`, `MobaXterm`,
-  Fluent Terminal, and the launchers `Taskmgr` (its "Run new task"), `mmc`, Start/search (`SearchHost`,
-  `SearchApp`, `SearchUI`, `StartMenuExperienceHost`), PowerToys Run, Flow Launcher, Keypirinha; console window
-  classes (`ConsoleWindowClass`, `CASCADIA_HOSTING_WINDOW_CLASS`, `PseudoConsoleWindow`, mintty, ConEmu, PuTTY,
-  KiTTY) whatever their process; the Run dialog - recognised by structure (a `#32770` dialog with a combo box in
-  `explorer.exe`, `Taskmgr.exe` or `rundll32.exe`, which also covers Explorer's "Shut Down Windows" dialog), with
-  English/Russian/German/French/Spanish/Italian titles only as a fallback; and File Explorer while its address bar
-  (`Address Band Root` in the focus chain from `GetGUIThreadInfo`) has the focus. A window whose program cannot be
-  identified (no foreground window, a secure desktop, a protected process) is refused too. Right and middle clicks
-  on such a window (consoles paste the clipboard on right-click, X-style terminals on middle-click) and drags
-  that drop onto one are refused (`window_info_at`, `WindowFromPoint`); left clicks, scrolling and
-  `focus_window` stay allowed. Keys that open a launcher: `win+r` is refused; keys that bring up another window
-  (any `win` combo, `alt+tab`, `alt+esc`, `ctrl+esc`, `ctrl+shift+esc`) must be the last key of a `press_keys`
-  call, so the next call is checked against whatever came up - opening Task Manager with `ctrl+shift+esc` is
-  allowed, typing into it is not. While a shell is in front only `alt+tab`, `alt+shift+tab`, `alt+esc`, `win+d`,
-  `win+tab` and `esc` are allowed (to leave it). `alt+d`, `ctrl+l` and `f4` are refused while File Explorer is in
-  front (they focus the address bar). The error tells the model that host shells are off-limits, to use the
-  parallel world, and that only the user can opt in with `ARMS_ALLOW_HOST_SHELL=1` - which is listed in the
-  consent window's WARNING block as dangerous; with it, only the denylist below stands in the way. The world is
-  not affected. **Limits:** terminals embedded in other programs (VS Code, JetBrains IDEs, a browser's web
-  terminal) belong to an ordinary process and are not recognised; a click into File Explorer's address bar on a
-  Windows build where it has no Win32 focus window is not recognised; Explorer can still launch a program you
-  select with Enter (the next call is then checked against the new window); a key sent in the same call as the
-  `enter` that starts a program can land in it before the foreground check between combos sees it (programs take
-  far longer to appear than the 50 ms between combos, so this is unlikely); an elevated shell does not receive
-  claude-arms' input anyway (UIPI).
+- **Host shells are off-limits - the primary host rule** (`safety.shell_window`, `safety.keyboard_window`,
+  `safety.host_shell_refusal`, `safety.check_host_shell_text`, `safety.check_host_shell_keys`,
+  `safety.check_host_shell_pointer`, `safety.check_host_focus_target`, `safety.check_host_file_name_text` /
+  `_keys`, `tools.Session._shell_watch`; host only). Review after review showed that no string check can keep up
+  with what a shell accepts (Tab completion, focus changes between fields, two-word commands assembled by
+  insertion, variables, encodings), while each stricter rule refused more ordinary typing. So the boundary moved:
+  on the real desktop nothing may reach a command shell, terminal or launcher. Working around the rule (a script
+  written elsewhere and started, another launcher) is forbidden for the model too (`skills/arms/SKILL.md`, and the
+  refusal says so).
+  - **Identification.** The foreground window is identified via Win32 at every input call and again before every
+    key combo / 20-character text chunk (the backends call the abort check there; a stop because of it is not
+    counted as human activity): `GetForegroundWindow`, `GetWindowThreadProcessId` and
+    `QueryFullProcessImageNameW` (read fresh every time - never cached by pid, so a reused pid cannot inherit an
+    old name); for dialogs also their controls (class and id), for File Explorer and dialogs the focus chain
+    (`GetGUIThreadInfo`, focused control up to the window) and the text of a focused edit box or of a file
+    dialog's file name box (`WM_GETTEXT` via `SendMessageTimeoutW`, 200 ms, abort if hung), and for rundll32 and
+    Python their command line (`NtQueryInformationProcess`, `ProcessCommandLineInformation`). All of these are
+    read-only queries. A window whose program cannot be identified (no foreground window, a secure desktop, a
+    protected process) is refused too.
+  - **What counts as a shell or launcher** (a list of known programs - it can never be complete): the processes
+    `cmd`, `powershell`, `pwsh`, `powershell_ise`, `WindowsTerminal`, `wt`, `OpenConsole`, `conhost`, `bash`,
+    `sh`, `zsh`, `fish`, `nu`, `git-bash`, `wsl`, `wslhost`, `ubuntu`/`debian`/`kali`, `mintty`, `alacritty`,
+    `wezterm(-gui)`, `putty`, `kitty`, `ConEmu(64)`, `cmder`, `hyper`, `tabby`, `warp`, `MobaXterm`, Fluent
+    Terminal, WSLg's `msrdc` (and `RAIL_WINDOW` windows); the launchers `Taskmgr` (its "Run new task"), `mmc`,
+    `regedit` (Run keys, associations and debugger entries make commands run), Start/search (`SearchHost`,
+    `SearchApp`, `SearchUI`, `StartMenuExperienceHost`), PowerToys Run and Command Palette
+    (`Microsoft.CmdPal.UI`), Flow Launcher, Keypirinha, Wox, Fluent Search, Raycast, Listary, ueli, and Total
+    Commander (`TOTALCMD(64)` - keys typed in its file panels go to its command line, which cannot be told apart
+    from outside, so the whole program counts); IDLE (a Python process whose command line contains `idlelib`, an
+    `IDLE Shell` title, or a Tk window of Python whose command line cannot be read); console window classes
+    (`ConsoleWindowClass`, `CASCADIA_HOSTING_WINDOW_CLASS`, `PseudoConsoleWindow`, mintty, ConEmu, PuTTY, KiTTY)
+    whatever their process; the Run dialog - a `#32770` dialog whose "Open:" box is a combo box with control id
+    12298 in `explorer.exe`, `Taskmgr.exe` or `rundll32.exe` (or next to the Browse button, id 12288, anywhere),
+    or `rundll32 shell32.dll,#61` / `RunFileDlg`, with English/Russian/German/French/Spanish/Italian titles only as
+    a fallback (the refusal says which of these was detected; Folder Options, Mouse Properties and shortcut
+    Properties are no longer mistaken for it); and the Create Shortcut wizard (`rundll32 appwiz.cpl,NewLinkHere`
+    or its title), whose first page is a command line.
+  - **Keyboard.** `type_text` and `press_keys` - paste shortcuts, `up enter` (history) and `ctrl+c` included - are
+    refused while such a window is in front, and also while the taskbar, the desktop (`Progman`, `WorkerW`), the
+    task switcher or the notification-area overflow is in front (type-ahead there opens Start search or starts the
+    selected icon). In File Explorer keys are allowed only while the focus is in the file list (`SHELLDLL_DefView`,
+    its rename box included), the folder tree (`SysTreeView32` / `NamespaceTreeControl`) or the Windows 10 search
+    box (`SearchEditBoxWrapperClass`): an unknown focus is refused, and so is the Windows 11 XAML bar
+    (`DesktopChildSiteBridge` / `InputSite`), where the address bar and the search box cannot be told apart. The
+    address bar of common file dialogs (`Address Band Root` / `Breadcrumb Parent` in the focus chain of a `#32770`
+    dialog with a shell view or address band) is refused in every program. `alt+d`, `ctrl+l` and `f4` are refused
+    in File Explorer and in file dialogs.
+  - **Mouse.** Clicks of any button (left included: the console window icon opens a `#32768` menu of conhost with
+    Edit > Paste, PowerShell ISE has Paste and Run Script buttons, the Run dialog's OK runs the last command) and
+    both the start and the drop point of drags of any button are refused on such windows and on their popup
+    menus (`window_info_at`: `WindowFromPoint`, then the root window, identified by its program). `focus_window`
+    does not bring one to the front: the target is picked like the backend picks it, and the window that actually
+    came up is checked too. Scrolling stays allowed.
+  - **Write it, then launch it.** A script saved from an editor and then started would get around the rule. So no
+    file name ending in `.bat .cmd .ps1 .psm1 .vbs .vbe .js .jse .wsf .wsh .hta .lnk .reg .scr .msc .com .exe .pif
+    .cpl .msi .appref-ms` (trailing dots, spaces and `::$DATA` count, since Windows drops or ignores them) may be
+    typed or spelled into a file dialog or File Explorer (Save As, rename, type-ahead + Enter), also split over
+    calls or around caret moves; while the file name box (control 1148 / 1152) or the focused edit box shows such
+    a name, only keys that edit it (or esc) are allowed and clicks / drags on that window are refused (so a name
+    pasted with `ctrl+v` or completed by the dialog does not get through either).
+  - **Launchers and switching.** `win+r` is refused; keys that bring up another window (any `win` combo,
+    `alt+tab`, `alt+esc`, `ctrl+esc`, `ctrl+shift+esc`) must be the last key of a `press_keys` call, and after
+    them the next keyboard call needs a fresh screenshot (`HostGuard.keys_look_required`; the automatic follow-up
+    screenshot does not count), because Start and search take keystrokes as soon as they open, before they are
+    the foreground window. Opening Task Manager with `ctrl+shift+esc` is allowed, typing into it is not. While a
+    shell is in front only `alt+tab`, `alt+shift+tab`, `alt+esc`, `win+d`, `win+tab` and `esc` are allowed (to
+    leave it).
+  - The error tells the model that host shells are off-limits, not to work around it, to use the parallel world,
+    and that only the user can opt in with `ARMS_ALLOW_HOST_SHELL=1` - which is listed in the consent window's
+    WARNING block as dangerous; with it, only the denylist below stands in the way. The world is not affected.
+  - **Residual risk - what the rule cannot see:** terminals embedded in other programs (VS Code, JetBrains IDEs, a
+    browser's web terminal) and launchers not on the list belong to an ordinary process and are not recognised;
+    File Explorer's context menu ("Open", "Run with PowerShell", "Run as administrator") and a double-click or
+    Enter on a script file that already exists (its name typed nowhere) cannot be checked - the selected item of
+    File Explorer is not visible to Win32 - so a script that is already on disk can be started with the mouse;
+    the Target field of a shortcut's Properties is a command line that is not recognised; programs with their own
+    save dialogs (not the common file dialog) and editors that add an extension themselves (Save as type "Batch
+    file") can still write a script; file associations, scheduled tasks or startup folders set up through other
+    GUIs (Settings, Control Panel) are not checked; a key sent in the same call as the `enter` that starts a
+    program can land in it before the foreground check between combos sees it (programs take far longer to
+    appear than the 50 ms between combos, so this is unlikely); an elevated shell does not receive claude-arms'
+    input anyway (UIPI).
 - **Host denylist - a second, heuristic layer** (`safety.check_host_combos`, `safety.check_host_text`,
   `safety.HostTypingTail`; host only, the sandbox may do anything): `win+l`, `win+x`, `ctrl+alt+delete`, and
   `alt+f4` while the desktop/taskbar
@@ -220,8 +264,12 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
   command lookups whose wildcard matches a power command (`&(gcm Stop-Comp*)`, `& (Get-Command *-Computer)`,
   `ls ...\shut*.exe`; patterns with fewer than two literal characters are not judged) are caught as well.
   **This remains a heuristic**: variables, encoded commands, scripts written to disk, other keyboard layouts,
-  pasting, edits of more than six pieces combined, a PSReadLine inline prediction accepted with `right`/`end`, or
-  a shell tool outside claude-arms get past it - which is why the shell rule above is the primary defence.
+  pasting, edits of more than six pieces combined, a PSReadLine inline prediction accepted with `right`/`end`,
+  text that is still on the screen but has left the 256-character memory (type `shut`, 300 more characters, then
+  `ctrl+home`, `right` x4 and `down /s` - the caret reaches the old text, the memory no longer holds it), or a
+  shell tool outside claude-arms get past it - which is why the shell rule above is the primary defence; the
+  denylist only matters where the shell rule does not apply (`ARMS_ALLOW_HOST_SHELL=1`, or a shell the rule does
+  not recognise).
 - **Secret heuristics** (`safety.looks_secret`, `safety.secret_guard`): `type_text` refuses text that looks like
   a credential (known token formats, `password:`/`pass:`/`pwd=`/"password is ...", PINs, OTP/2FA codes, long
   random strings) unless `ARMS_ALLOW_SECRETS=1`. `press_keys` is checked on the text its keys spell

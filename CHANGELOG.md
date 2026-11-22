@@ -16,6 +16,29 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   stops if a shell comes to the front mid-way. Right/middle clicks and drops onto such windows are refused,
   `win+r` is refused, and window-switching keys (`win...`, `alt+tab`, `ctrl+esc`, `ctrl+shift+esc`) must be the
   last key of a call. `ARMS_ALLOW_HOST_SHELL=1` (dangerous, listed in the consent window) lifts it.
+- Host shell rule hardened after review #7:
+  - **Clicks too**: clicks of any button (left included - console window icon > Edit > Paste, PowerShell ISE's
+    Paste / Run Script, the Run dialog's OK) and both ends of drags of any button are refused on shell / launcher
+    windows and their popup menus; `focus_window` refuses to bring one to the front; unidentified windows take no
+    clicks.
+  - **Address bars**: File Explorer takes keys only with the focus in its file list, folder tree or Windows 10
+    search box (the Windows 11 XAML address/search bar and an unknown focus are refused); the address bar of
+    common file dialogs is refused in every program, `alt+d` / `ctrl+l` / `f4` in file dialogs too.
+  - **Write it, then launch it**: no file name ending in a script / program / shortcut extension (`.bat .cmd
+    .ps1 .psm1 .vbs .vbe .js .jse .wsf .wsh .hta .lnk .reg .scr .msc .com .exe .pif .cpl .msi .appref-ms`) may be
+    typed into a file dialog or File Explorer; a file name box showing one takes only editing keys and no clicks.
+    What cannot be checked (context menus, a double-click on an existing script, shortcut Properties, own save
+    dialogs) is listed in SECURITY.md, and SKILL.md forbids working around the rule.
+  - **Launcher race**: after a key that may open a launcher or switch windows the next keyboard call needs a
+    fresh screenshot; no keys while the taskbar, the desktop or the task switcher is in front.
+  - **More launchers** (a list of known programs): PowerToys Command Palette, Wox, Fluent Search, Raycast,
+    Listary, ueli, Total Commander, Registry Editor, WSLg (`msrdc.exe`, `RAIL_WINDOW`), IDLE (by command line),
+    the Create Shortcut wizard.
+  - **Run dialog** recognised by its "Open:" box (control 12298) or `rundll32 shell32.dll,#61`, titles as a
+    fallback; the refusal says what was detected (Folder Options, Mouse Properties, shortcut Properties are no
+    longer refused).
+  - SECURITY.md lists the caret reaching text that has left the denylist's memory (`shut`, 300 characters,
+    `ctrl+home`, `right` x4, `down /s`) among what gets past the denylist.
 - Host denylist reworked as the second layer. False positives removed: edits are reasoned about only in the text
   typed before them (`ctrl+a delete` then "Open Windows Security" passes), a name put together by an edit must
   start at a word boundary (7-field forms with "Results" + "Contoso Ltd" no longer read as `tscon`), the

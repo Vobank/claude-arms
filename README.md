@@ -105,7 +105,8 @@ Windows reports as coming from a real mouse counts: clicks injected by software 
 UI Automation) are ignored, and a press released outside Allow does not count. Honest limit: a program with
 administrator rights (e.g. a virtual input driver) could still fake a hardware click, and a model with a shell
 tool has other ways to your desktop (see SECURITY.md). On the host, command shells and launchers are
-off-limits for keyboard input (cmd, PowerShell, terminals, the Run dialog, Task Manager, Start/search), and
+off-limits for keyboard input, clicks and drags (cmd, PowerShell, terminals, the Run dialog, Task Manager,
+Start/search), and
 fail-safe corners and a hotkey, yield-to-human and a denylist for lock / sign-out / shut-down keys and commands
 protect you (see below).
 
@@ -148,7 +149,7 @@ Environment variables, read when the MCP server starts. Out-of-range numbers are
 | `ARMS_FAILSAFE_HOTKEY` | `ctrl+alt+f12` | Hotkey that stops host control. It cannot be turned off or made unpressable: only modifiers (ctrl, alt, shift, win - not the right-hand rctrl/ralt/altgr/rwin, which many laptops lack) with letters, digits, F1-F12 and the main editing/punctuation keys, at most 4 keys, not a combo Windows takes itself (`win+l`, `ctrl+alt+delete`); an empty, invalid or other value (F13-F24, numpad, media keys, ...) falls back to `ctrl+alt+f12` with a warning, so with `ARMS_FAILSAFE_CORNER=0` a working fail-safe remains. A non-default hotkey is listed in the consent window |
 | `ARMS_YIELD_TO_HUMAN` | `1` | Stop/refuse host actions when a human uses the PC |
 | `ARMS_ALLOW_SECRETS` | `0` | Allow `type_text` to type secret-looking text |
-| `ARMS_ALLOW_HOST_SHELL` | `0` | **Dangerous.** Allow keyboard input into command shells, terminals and launchers on the real desktop (only the denylist is left in the way); listed in the consent window |
+| `ARMS_ALLOW_HOST_SHELL` | `0` | **Dangerous.** Allow keyboard input and clicks into command shells, terminals and launchers on the real desktop, address bars and script file names (only the denylist is left in the way); listed in the consent window |
 | `ARMS_CONSENT_IDLE_MINUTES` | `30` | The host permission lapses after this many minutes without host use (1-1440); asked again on next use |
 | `ARMS_STATE_DIR` | `%LOCALAPPDATA%\claude-arms` | State folder (world files, audit log); absolute local path, not in a Startup/autorun folder. The default comes from the LocalAppData known folder; a different `%LOCALAPPDATA%` (e.g. from a project's settings) is ignored with a warning |
 | `ARMS_AUDIT_LOG` | `<state dir>\audit.jsonl` | Audit log path; absolute local path ending in `.jsonl`, not in a Startup/autorun folder |
@@ -178,15 +179,31 @@ Environment variables, read when the MCP server starts. Out-of-range numbers are
   back does not forget your input from meanwhile, and Claude must take a fresh host screenshot before it acts.
 - **Host shells are off-limits** (the primary host rule): on the real desktop, `type_text` and `press_keys`
   (paste shortcuts too) are refused while a command shell, terminal or launcher is in front - cmd, PowerShell
-  (also ISE), pwsh, Windows Terminal, conhost/OpenConsole, bash/WSL, mintty, alacritty, WezTerm, PuTTY/KiTTY,
-  ConEmu and similar, MMC, Task Manager (its "Run new task"), Start/search, PowerToys Run, the Run dialog
-  (recognised by its structure, so localised titles do not matter) and File Explorer's address bar. The window in
-  front is identified by its program at every input call and again before every key combo / text chunk, so input
-  stops if a shell comes to the front mid-way; a window whose program cannot be identified counts as a shell.
-  Right/middle clicks and drops onto such windows (they paste) are refused too; `win+r` is refused, and keys that
-  bring up another window (`win...`, `alt+tab`, `ctrl+esc`, `ctrl+shift+esc` - opening Task Manager is fine) must
-  be the last key of a call, so the next call is checked against the new window. Do shell work in the parallel
-  world. Only you can lift this, with `ARMS_ALLOW_HOST_SHELL=1` (dangerous; shown in the consent window).
+  (also ISE), pwsh, Windows Terminal, conhost/OpenConsole, bash/WSL (WSLg windows too), mintty, alacritty,
+  WezTerm, PuTTY/KiTTY, ConEmu and similar, IDLE, MMC, Task Manager (its "Run new task"), Registry Editor,
+  Start/search, PowerToys Run and Command Palette, Flow Launcher, Wox, Fluent Search, Raycast, Keypirinha,
+  Listary, ueli, Total Commander (its keys go to its command line), the Run dialog (recognised by its "Open:" box,
+  control 12298, so localised titles do not matter; the refusal says what was detected) and the Create Shortcut
+  wizard. This is a list of known programs - see SECURITY.md for what it cannot cover. The window in front is
+  identified by its program at every input call and again before every key combo / text chunk, so input stops if
+  a shell comes to the front mid-way; a window whose program cannot be identified counts as a shell.
+  - **The mouse too**: clicks of any button (left included - console window icon > Edit > Paste, PowerShell
+    ISE's Run Script) and both ends of drags are refused on those windows and on their popup menus, and
+    `focus_window` does not bring one to the front.
+  - **Address bars**: File Explorer takes keys only while its focus is in the file list (and its rename box), the
+    folder tree or the Windows 10 search box - on Windows 11 the address bar and the search box cannot be told
+    apart, so both are refused; the address bar of Open / Save As dialogs is refused in every program, and so are
+    `alt+d`, `ctrl+l` and `f4` there.
+  - **Write it, then launch it**: no file name ending in `.bat .cmd .ps1 .psm1 .vbs .vbe .js .jse .wsf .wsh .hta
+    .lnk .reg .scr .msc .com .exe .pif .cpl .msi .appref-ms` may be typed into a file dialog or File Explorer
+    (Save As `x.bat`, renaming, type-ahead + Enter); a file name box that already shows one takes only keys that
+    edit it (or esc), and no clicks.
+  - **Launchers and switching**: `win+r` is refused; keys that bring up another window (`win...`, `alt+tab`,
+    `ctrl+esc`, `ctrl+shift+esc` - opening Task Manager is fine) must be the last key of a call, and the next
+    keyboard call needs a fresh screenshot first (Start takes keystrokes as soon as it opens); no keys while the
+    taskbar, the desktop or the task switcher is in front.
+  Do shell work in the parallel world. Only you can lift this, with `ARMS_ALLOW_HOST_SHELL=1` (dangerous; shown
+  in the consent window).
 - Host denylist (a second, heuristic layer): `win+l`, `win+x`, `ctrl+alt+delete`, `alt+f4` on the desktop/taskbar
   (re-checked right before sending), and typed shutdown/restart/sign-out/lock commands are refused on the real
   desktop - also when spelled key by key (shift, numpad, backspace), written with Unicode dashes/quotes,
@@ -249,7 +266,7 @@ value is reported in `world_status` and the default is used instead.
 python -m unittest discover -s tests -t .
 ```
 
-271 tests, fake backends only (nothing touches the real mouse, keyboard or power state, and no real dialog is
+284 tests, fake backends only (nothing touches the real mouse, keyboard or power state, and no real dialog is
 shown). CI runs them on Windows and Ubuntu with Python 3.9 and 3.13; the tests that need Windows (Windows Sandbox
 preparation, the `.cmd` launcher) skip themselves on Ubuntu.
 
@@ -263,8 +280,11 @@ preparation, the `.cmd` launcher) skip themselves on Ubuntu.
   and retry, or use the world.
 - **"STOPPED after N of M ..."**: a host action was interrupted (fail-safe or your input); only the first N
   characters/keys were sent.
-- **"refused on the user's real desktop"**: lock, sign-out and shut-down keys or commands, or keyboard input into
-  a shell / terminal / launcher; do it yourself (or let Claude do shell work in the parallel world).
+- **"refused on the user's real desktop"**: lock, sign-out and shut-down keys or commands, keyboard input or
+  clicks on a shell / terminal / launcher, an address bar, or a script file name (`x.bat`) in a file dialog; do
+  it yourself (or let Claude do shell work in the parallel world).
+- **"Keyboard input NOT performed ... fresh screenshot"**: Claude pressed a key that may open Start or switch
+  windows; it must look before typing again.
 - **"switching to the user's real desktop needs the user's own decision"**: restart Claude Code with
   `ARMS_ALLOW_HOST=1` and `ARMS_TARGET=host` if you want host control.
 - **`world_status` says `agent-error`**: the agent answered, but with an error or garbage (wrong token, a
