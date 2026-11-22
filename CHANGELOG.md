@@ -7,6 +7,25 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ## [Unreleased]
 
 ### Security
+- Host guard fixed after review #12:
+  - **Known folders shown by name** (a false positive from #11): a real Save dialog's address bar shows Desktop,
+    Documents, Downloads, Pictures, Music, Videos by their localised names, the profile folder by the account's
+    display name and a library as `Libraries\Documents` - not by path - so a bare name failed closed in the default
+    folder of nearly every app while extensions are hidden. `window_info` now looks such a name up among the user's
+    known folders (`SHGetKnownFolderIDList` + `SHGetNameFromIDList`, `SIGDN_DESKTOPABSOLUTEEDITING` /
+    `SIGDN_NORMALDISPLAY`; the path from `SHGetKnownFolderPath`, a library's default save location from its
+    `.library-ms` file; read once per process on a COM thread of its own; a name shared by two folders is left
+    out) and accepts a full-width `：` after the prefix. Checked read-only on real Windows 11 Save dialogs
+    (Desktop, Documents, Downloads, Music, the profile folder).
+  - **Bare-name refusal message**: quotes what the address bar shows instead of blaming "not a local folder", and
+    says to type the name with its extension.
+  - **Folder lookups bounded**: each folder check / listing runs on a thread of its own and counts as unknown after
+    0.5 s (at most 1 s of waiting within 2 s; none while one is stuck), answers are kept for 1.5 s, and removable /
+    CD-ROM drives and cloud-only / offline folders (`FILE_ATTRIBUTE_OFFLINE`, `RECALL_ON_OPEN`,
+    `RECALL_ON_DATA_ACCESS`) are not looked into.
+  - Docs: which folders still cannot be read (old-style dialogs, "This PC" and other virtual places, other
+    libraries, network, USB, CD/DVD, cloud-only / offline or slow folders, unrecognised address text) - there a
+    bare name fails closed and a second hidden extension (`notes.txt` for `notes.txt.vbs`) stays a residual risk.
 - Host guard fixed after review #11:
   - **Hidden extensions**: with `HideFileExt=1` (Windows' default; `.lnk` `.url` `.pif` `.website` always) a Save
     dialog's name box shows `run` for `run.bat`, so every name-box check was blind - selecting or double-clicking
@@ -16,7 +35,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
     names, no network folders); a file `<name>.<ext>` with a script / program extension (fixed list, `PATHEXT`,
     handler-flagged) makes the box count as showing that file's name. A bare name whose folder cannot be read
     fails closed (only esc and keys that edit the name; the message says to type the full name with its
-    extension).
+    extension). (This also failed closed for known folders shown by name - fixed after review #12, above.)
   - **Consent window hint**: when extensions are hidden it says that showing them makes the file-name guard more
     reliable.
   - Docs: the double-click re-check covers only Save-dialog name boxes and rename boxes (double-clicking an

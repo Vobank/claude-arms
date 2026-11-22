@@ -159,10 +159,21 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
     box that is owned by another dialog - `GetWindow(GW_OWNER)`, the "Confirm Save As ... Replace?" prompt - the
     owning dialog's controls and name box as `owner`; for a Save dialog with a readable name box also the folder
     it shows - the text of the address bar's breadcrumb, `ToolbarWindow32` 1001 under `Address Band Root`,
-    "Address: <path>" with the localised prefix cut at the first ": ", else the address bar's edit box; only an
-    existing folder on a local drive counts - `HideFileExt` from `HKCU\...\Explorer\Advanced`, and the names of the
-    files `<name>.*` in that folder: one `FindFirstFileExW` query, at most 64 names, network folders not looked
-    into), and for rundll32 and Python their command line (`NtQueryInformationProcess`, `ProcessCommandLineInformation`). All of these are
+    "Address: <path>" with the localised prefix cut at the first ": " or full-width "：", else the address bar's
+    edit box. A real Save dialog shows a known folder by its localised name ("Address: Desktop", "Documents",
+    "Downloads", the account's display name for the profile folder, "Libraries\Documents"), so such a name is
+    looked up among the user's known folders (Desktop, Documents, Downloads, Pictures, Music, Videos, the profile,
+    OneDrive, Saved Games, Favorites, Links, Contacts, Screenshots, Camera Roll, the Public folders, and the
+    Documents / Music / Pictures / Videos libraries by their default save location): `SHGetKnownFolderIDList` +
+    `SHGetNameFromIDList` (`SIGDN_DESKTOPABSOLUTEEDITING` - what the breadcrumb shows - and `SIGDN_NORMALDISPLAY`),
+    the path from `SHGetKnownFolderPath` (a library's from its `.library-ms` file), read once per process on a COM
+    thread of its own (3 s at most); a name shared by two different folders is left out. Only an existing folder on
+    a fixed local drive whose contents are on it counts (not network, removable or CD-ROM drives, not folders with
+    `FILE_ATTRIBUTE_OFFLINE` / `RECALL_ON_OPEN` / `RECALL_ON_DATA_ACCESS` - cloud-only) - `HideFileExt` from
+    `HKCU\...\Explorer\Advanced`, and the names of the files `<name>.*` in that folder: one `FindFirstFileExW`
+    query, at most 64 names. Each folder check and listing runs on a thread of its own and counts as unknown after
+    0.5 s; while one is stuck, or after 1 s spent waiting within 2 s, further ones are unknown at once; answers are
+    kept for 1.5 s), and for rundll32 and Python their command line (`NtQueryInformationProcess`, `ProcessCommandLineInformation`). All of these are
     read-only queries. A window whose program cannot be identified (no foreground window, a secure desktop, a
     protected process) is refused too.
   - **What counts as a shell or launcher** (a list of known programs - it can never be complete): the processes
@@ -280,11 +291,18 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
     followed): if one of them is `<name>.<ext>` with a script / program extension - the fixed list, `PATHEXT` or
     one flagged by its handler - the box counts as showing that file's name (`safety.disk_name`; also for a second
     hidden extension: `notes.txt` standing for `notes.txt.vbs`), with a message that names the file and suggests
-    typing the full name with its extension. If the folder cannot be read (an old-style dialog that shows only a
-    folder name, a library, "This PC", a network folder, or the listing fails or holds more than 64 names) and the
-    box shows a bare name (no extension), it fails closed whatever `HideFileExt` says (shortcuts' extensions are
-    always hidden): only esc and keys that edit the name, no Save / Enter / clicks / double-clicks, until a full
-    name with an extension is typed. The consent window adds a hint when extensions are hidden: showing them makes
+    typing the full name with its extension. Ordinary saving in Desktop, Documents, Downloads and the other known
+    folders (shown by name) and in any folder on a fixed drive (shown by path) works with a bare name. The folder
+    cannot be read - and a bare name (no extension) in the box fails closed whatever `HideFileExt` says (shortcuts'
+    extensions are always hidden): only esc and keys that edit the name, no Save / Enter / clicks / double-clicks,
+    until the name is typed with its extension - in: an old-style dialog (it shows only a folder name); "This PC",
+    "Network", "Home", "Gallery", "Quick access" and other virtual places; a library other than Documents / Music /
+    Pictures / Videos, or one whose default save location is not one known folder or drive path; a known folder
+    whose name it shares with another (e.g. a renamed folder); a network folder or mapped drive; a removable
+    (USB) or CD/DVD drive; a cloud-only or offline folder (OneDrive Files On-Demand not yet downloaded, offline
+    files); a folder whose check or listing takes longer than 0.5 s or holds more than 64 matching names; and any
+    address text it does not recognise (a third-party dialog, another shell's names). The refusal quotes what the
+    address bar shows. The consent window adds a hint when extensions are hidden: showing them makes
     this check more reliable.
   - **Launchers and switching.** `win+r` is refused; keys that bring up another window (any `win` combo,
     `alt+tab`, `alt+esc`, `ctrl+esc`, `ctrl+shift+esc`) must be the last key of a `press_keys` call, and after
@@ -322,9 +340,12 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
     than about 30 ms after the first click of a double-click, or while the dialog's thread has not yet processed
     the first click; a replace prompt is recognised only through its owner
     (`GW_OWNER`) - one a program shows without the Save dialog as its owner is not; with extensions hidden, a name
-    box showing a name with a (harmless) extension in a Save dialog whose folder cannot be read is taken as typed -
-    it may stand for a file with a second, hidden script extension (`notes.txt` for `notes.txt.vbs`), and a script
-    created in the dialog's folder between the folder listing and the click is not seen; an
+    box showing a name with a (harmless) extension in a Save dialog whose folder cannot be read (the places listed
+    under hidden extensions above: virtual places, other libraries, network, removable, CD/DVD, cloud-only or slow
+    folders, unrecognised address text) is taken as typed - it may stand for a file with a second, hidden script
+    extension (`notes.txt` for `notes.txt.vbs`); a script created in the dialog's folder between the folder
+    listing and the click (or within the 1.5 s a listing is kept) is not seen; a known folder redirected while the
+    server runs is still looked up at its old path (the map is read once per process); an
     elevated shell does not receive claude-arms' input anyway (UIPI).
 - **Host denylist - a second, heuristic layer** (`safety.check_host_combos`, `safety.check_host_text`,
   `safety.HostTypingTail`; host only, the sandbox may do anything): `win+l`, `win+x`, `ctrl+alt+delete`, and
