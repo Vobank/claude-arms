@@ -163,15 +163,23 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
     edit box. A real Save dialog shows a known folder by its localised name ("Address: Desktop", "Documents",
     "Downloads", the account's display name for the profile folder, "Libraries\Documents"), so such a name is
     looked up among the user's known folders (Desktop, Documents, Downloads, Pictures, Music, Videos, the profile,
-    OneDrive, Saved Games, Favorites, Links, Contacts, Screenshots, Camera Roll, the Public folders, and the
-    Documents / Music / Pictures / Videos libraries by their default save location): `SHGetKnownFolderIDList` +
-    `SHGetNameFromIDList` (`SIGDN_DESKTOPABSOLUTEEDITING` - what the breadcrumb shows - and `SIGDN_NORMALDISPLAY`),
-    the path from `SHGetKnownFolderPath` (a library's from its `.library-ms` file), read once per process on a COM
-    thread of its own (3 s at most); a name shared by two different folders is left out. Only an existing folder on
-    a fixed local drive whose contents are on it counts (not network, removable or CD-ROM drives, not folders with
-    `FILE_ATTRIBUTE_OFFLINE` / `RECALL_ON_OPEN` / `RECALL_ON_DATA_ACCESS` - cloud-only) - `HideFileExt` from
-    `HKCU\...\Explorer\Advanced`, and the names of the files `<name>.*` in that folder: one `FindFirstFileExW`
-    query, at most 64 names. Each folder check and listing runs on a thread of its own and counts as unknown after
+    Saved Games, Favorites, Links, Contacts, Screenshots, Camera Roll, the Public folders, and the Documents /
+    Music / Pictures / Videos libraries; not the OneDrive root, whose names come back only as `::{018D5C66-...}` -
+    folders redirected into OneDrive such as Desktop or Documents are found by their own names):
+    `SHGetKnownFolderIDList` + `SHGetNameFromIDList` (`SIGDN_DESKTOPABSOLUTEEDITING` - what the breadcrumb shows -
+    and `SIGDN_NORMALDISPLAY`), the path from `SHGetKnownFolderPath`. A view that merges several folders stands for
+    all of them: a library for every location in its `.library-ms` file (the default save location - where files
+    are saved - first; at most 8; one location that is not a known folder or drive path makes the library
+    unknown), Desktop for the user's Desktop and the Public Desktop (`FOLDERID_PublicDesktop`). The map is read on
+    a COM thread of its own: only one such thread runs at a time; the first read is waited for up to 3 s, and while
+    a read is in flight - or after one outlived 3 s, for every later retry (every 30 s after a failure) - the
+    answer is "unknown" at once instead of waiting; a read that finishes late is still used. A name shared by two
+    different folders is left out. Only an existing folder on a fixed local drive whose contents are on it counts
+    (not network, removable or CD-ROM drives, not folders with `FILE_ATTRIBUTE_OFFLINE` / `RECALL_ON_OPEN` /
+    `RECALL_ON_DATA_ACCESS` - cloud-only), for a merged view each of its folders - `HideFileExt` from
+    `HKCU\...\Explorer\Advanced`, and the names of the files `<name>.*` in that folder (in each folder of a merged
+    view, as the view shows them all): one `FindFirstFileExW` query per folder, at most 64 names. Each folder
+    check and listing runs on a thread of its own and counts as unknown after
     0.5 s; while one is stuck, or after 1 s spent waiting within 2 s, further ones are unknown at once; answers are
     kept for 1.5 s), and for rundll32 and Python their command line (`NtQueryInformationProcess`, `ProcessCommandLineInformation`). All of these are
     read-only queries. A window whose program cannot be identified (no foreground window, a secure desktop, a
@@ -296,8 +304,10 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
     cannot be read - and a bare name (no extension) in the box fails closed whatever `HideFileExt` says (shortcuts'
     extensions are always hidden): only esc and keys that edit the name, no Save / Enter / clicks / double-clicks,
     until the name is typed with its extension - in: an old-style dialog (it shows only a folder name); "This PC",
-    "Network", "Home", "Gallery", "Quick access" and other virtual places; a library other than Documents / Music /
-    Pictures / Videos, or one whose default save location is not one known folder or drive path; a known folder
+    "Network", "Home", "Gallery", "Quick access" and other virtual places; the OneDrive root (shown by a name
+    the shell does not report); a library other than Documents / Music / Pictures / Videos, or one with a location
+    that is not a known folder or drive path, or that cannot be read (network, removable, cloud-only, slow), or
+    with more than 8 locations; Desktop while the Public Desktop cannot be read; a known folder
     whose name it shares with another (e.g. a renamed folder); a network folder or mapped drive; a removable
     (USB) or CD/DVD drive; a cloud-only or offline folder (OneDrive Files On-Demand not yet downloaded, offline
     files); a folder whose check or listing takes longer than 0.5 s or holds more than 64 matching names; and any
@@ -341,11 +351,12 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
     the first click; a replace prompt is recognised only through its owner
     (`GW_OWNER`) - one a program shows without the Save dialog as its owner is not; with extensions hidden, a name
     box showing a name with a (harmless) extension in a Save dialog whose folder cannot be read (the places listed
-    under hidden extensions above: virtual places, other libraries, network, removable, CD/DVD, cloud-only or slow
-    folders, unrecognised address text) is taken as typed - it may stand for a file with a second, hidden script
+    under hidden extensions above: virtual places, the OneDrive root, other libraries, network, removable, CD/DVD,
+    cloud-only or slow folders, unrecognised address text) is taken as typed - it may stand for a file with a second, hidden script
     extension (`notes.txt` for `notes.txt.vbs`); a script created in the dialog's folder between the folder
     listing and the click (or within the 1.5 s a listing is kept) is not seen; a known folder redirected while the
-    server runs is still looked up at its old path (the map is read once per process); an
+    server runs, or a location added to a library, is still looked up as before (the map is read once per
+    process); an
     elevated shell does not receive claude-arms' input anyway (UIPI).
 - **Host denylist - a second, heuristic layer** (`safety.check_host_combos`, `safety.check_host_text`,
   `safety.HostTypingTail`; host only, the sandbox may do anything): `win+l`, `win+x`, `ctrl+alt+delete`, and

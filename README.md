@@ -224,12 +224,14 @@ Environment variables, read when the MCP server starts. Out-of-range numbers are
     shows one only esc (= No) is allowed. **Hidden extensions**: with Windows' default of hiding file name
     extensions (and always for shortcuts) the name box shows `run` for `run.bat`, so the guard reads the dialog's
     folder from its address bar (a path, or a known folder's localised name such as "Desktop", "Documents",
-    "Downloads", the profile folder's account name, "Libraries\Documents") and looks for `run.*` there - a script /
-    program file of that name counts as the name in the box. Saving with a bare name works in those folders and in
-    any folder on a fixed drive; the folder cannot be read - and a bare name (no extension) takes no Save / Enter /
-    clicks until the name is typed with its extension - in old-style dialogs, "This PC" and other virtual places,
-    other libraries, network folders, USB / CD/DVD drives, cloud-only / offline folders, folders that take longer
-    than 0.5 s to check, and address text it does not recognise (see SECURITY.md). Showing file name extensions in File Explorer makes this more reliable
+    "Downloads", the profile folder's account name, "Libraries\Documents") and looks for `run.*` there - in every
+    folder the view shows: all locations of a library, the Public Desktop with Desktop - a script / program file of
+    that name counts as the name in the box. Saving with a bare name works in those folders and in any folder on a
+    fixed drive; the folder cannot be read - and a bare name (no extension) takes no Save / Enter / clicks until the
+    name is typed with its extension - in old-style dialogs, "This PC" and other virtual places, the OneDrive root
+    (its subfolders such as Desktop or Documents work), other libraries or a library with a location that cannot be
+    read, network folders, USB / CD/DVD drives, cloud-only / offline folders, folders that take longer than 0.5 s to
+    check, and address text it does not recognise (see SECURITY.md). Showing file name extensions in File Explorer makes this more reliable
     (the consent window says so when they are hidden).
   - **Launchers and switching**: `win+r` is refused; keys that bring up another window (`win...`, `alt+tab`,
     `ctrl+esc`, `ctrl+shift+esc` - opening Task Manager is fine) must be the last key of a call, and the next

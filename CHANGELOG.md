@@ -7,6 +7,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ## [Unreleased]
 
 ### Security
+- Host guard fixed after review #13:
+  - **Libraries and Desktop merge several folders**: a library view shows the files of every location in it and
+    Desktop also the Public Desktop's items, but only the default save location / the user's Desktop was looked
+    into - `run.bat` in another location showed as a bare `run` that was allowed. A library now stands for every
+    `simpleLocation` of its `.library-ms` file (default save location first, at most 8) and Desktop for the user's
+    Desktop and `FOLDERID_PublicDesktop`; a bare name is looked up in each folder (bounded as before), and one
+    folder that cannot be resolved, used or listed makes the view unknown - a bare name then fails closed.
+  - **OneDrive root**: its names come back only as `::{018D5C66-...}` (also from
+    `SHGetKnownFolderItem` -> `IShellItem::GetDisplayName`, checked on Windows 11), so it was never found by name
+    although the docs listed it; it is no longer read and is now listed among the folders that cannot be read.
+    Folders redirected into OneDrive (Desktop, Documents, Pictures) still resolve by their own names.
+  - **Known-folder map build**: only one build thread runs at a time; while one is in flight the answer is
+    "unknown" at once (no new thread, no pile-up of hung threads), a late result is still used, and after a build
+    outlived its 3 s no retry blocks an action again.
 - Host guard fixed after review #12:
   - **Known folders shown by name** (a false positive from #11): a real Save dialog's address bar shows Desktop,
     Documents, Downloads, Pictures, Music, Videos by their localised names, the profile folder by the account's
