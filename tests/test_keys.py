@@ -71,6 +71,14 @@ class TextChunksTest(unittest.TestCase):
             self.assertTrue(all(c and not c.startswith("\n") or not c for c in chunks))
             self.assertTrue(all(len(c) <= KK.TEXT_CHUNK + 1 for c in chunks))
 
+    def test_enter_and_tab_start_a_new_piece(self):
+        """The host re-reads the window (a file name box autocompleted to x.bat) before each Enter / tab."""
+        from claude_arms import keys as KK
+        self.assertEqual(KK.text_chunks("x\n"), ["x", "\n"])
+        self.assertEqual(KK.text_chunks("ab\r\ncd\tef\n\ng"), ["ab", "\r\ncd", "\tef", "\n", "\ng"])
+        self.assertEqual(KK.text_chunks("\nabc"), ["\nabc"])
+        self.assertEqual(KK.text_chunks("a" * 19 + "\r\n"), ["a" * 19, "\r\n"])
+
 
 if __name__ == "__main__":
     unittest.main()

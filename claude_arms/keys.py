@@ -162,7 +162,8 @@ TEXT_CHUNK = 20
 def text_chunks(text: str, size: int = TEXT_CHUNK) -> List[str]:
     """Split ``text`` into pieces of about ``size`` characters for interruptible typing.
 
-    A ``\\r\\n`` pair is never split (it is a single Enter). Joining the pieces gives ``text`` back.
+    A ``\\r\\n`` pair is never split (it is a single Enter), and an Enter or tab always starts a new piece (the host
+    checks the window in front again before each piece). Joining the pieces gives ``text`` back.
     """
     out: List[str] = []
     i = 0
@@ -170,6 +171,10 @@ def text_chunks(text: str, size: int = TEXT_CHUNK) -> List[str]:
         j = min(len(text), i + max(1, size))
         if j < len(text) and text[j - 1] == "\r" and text[j] == "\n":
             j += 1
+        for k in range(i + 1, j):  # Enter / tab start a new piece: the host checks the window again before them
+            if text[k] in "\r\t" or (text[k] == "\n" and text[k - 1] != "\r"):
+                j = k
+                break
         out.append(text[i:j])
         i = j
     return out

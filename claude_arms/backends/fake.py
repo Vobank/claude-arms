@@ -37,6 +37,7 @@ class FakeBackend(Backend):
         self.fg_info: Optional[Dict] = {"process": "notepad.exe", "class": "Notepad", "title": "Untitled - Notepad"}
         self.point_info = None  # callable (x, y) -> info for window_info_at; default: the foreground window
         self.after_chunk = None  # tests: called after each typed chunk / key combo / wheel notch
+        self.last_sent = None  # the key combo / text chunk sent last (for after_chunk)
         self._lock = threading.Lock()
 
     def _record(self, op: str, **kw) -> None:
@@ -100,6 +101,7 @@ class FakeBackend(Backend):
             for i, c in enumerate(combos):
                 check_abort(abort, i, len(combos), "key combos")
                 done.append(c)
+                self.last_sent = c
                 self._step()
         finally:
             if done:
@@ -113,6 +115,7 @@ class FakeBackend(Backend):
                 check_abort(abort, len(typed), len(text), "characters")
                 typed += piece
                 self.typed += piece
+                self.last_sent = piece
                 self._step()
         finally:
             if typed:

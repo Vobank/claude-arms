@@ -709,6 +709,22 @@ def check_host_file_name_keys(combos: Sequence[Sequence[str]], info: Optional[Di
                                          "pressing keys other than ones that edit the name"))
 
 
+def host_file_name_next_refusal(info: Optional[Dict], combo: Optional[Sequence[str]] = None,
+                                text: Optional[str] = None) -> Optional[str]:
+    """Checked again right before every key combo / text chunk (backends call the abort check): if the file name box
+    of a file dialog / File Explorer now shows a script name (ctrl+v pasted one, autocomplete filled one in), the next
+    combo must edit it (or be esc), and the next chunk must not contain Enter / tab. The refusal message, else
+    None."""
+    field = _script_field(info)
+    if not field:
+        return None
+    if combo is not None and not _edits_name(_family(combo)):
+        return _field_message(info, field, "the key %s" % "+".join(combo))  # type: ignore[arg-type]
+    if text is not None and any(ch in text for ch in "\r\n\t"):
+        return _field_message(info, field, "typing Enter / tab")  # type: ignore[arg-type]
+    return None
+
+
 def _unknown(info: Optional[Dict]) -> bool:
     return not info or not _proc(info)
 

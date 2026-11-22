@@ -971,6 +971,50 @@ class HostShellRuleTest(Base):
             s.call("type_text", {"text": "notes", "screenshot": False})
         self.assertFalse(any(e["op"] in ("click", "drag") for e in self.sent()))
 
+    def test_a_script_name_that_appears_mid_call_takes_no_further_enter(self):
+        """Review #8: 'ctrl+a ctrl+v enter' in one call with x.bat on the clipboard, and a dialog's autocomplete
+        turning 'x' into x.bat before the Enter of 'x\\n': the box is read again before every combo / chunk."""
+        s = self.host_session(ARMS_RATE_LIMIT="6000", ARMS_RATE_BURST="1000")
+        self.host.fg_info = dict(SAVE_AS, filename="x", focus_text="x")
+
+        def pasted():  # the box shows x.bat once ctrl+v went through
+            if self.host.last_sent == ["ctrl", "v"]:
+                self.host.fg_info = dict(SAVE_AS, filename="x.bat", focus_text="x.bat")
+        self.host.after_chunk = pasted
+        msg = self.refused(s, "press_keys", {"keys": "ctrl+a ctrl+v enter"}, "STOPPED")
+        self.assertIn("file name box of a file dialog shows 'x.bat'", msg)
+        self.assertEqual(self.host.log[-1]["combos"], [["ctrl", "a"], ["ctrl", "v"]])
+        for keys in ("ctrl+a ctrl+v alt+s", "ctrl+v tab", "ctrl+v space"):
+            self.host.fg_info = dict(SAVE_AS, filename="x", focus_text="x")
+            self.refused(s, "press_keys", {"keys": keys}, "STOPPED")
+        # editing keys and esc may follow
+        self.host.fg_info = dict(SAVE_AS, filename="x", focus_text="x")
+        s.call("press_keys", {"keys": "ctrl+v ctrl+a backspace n o t e s esc", "screenshot": False})
+        # autocomplete: 'x' typed, the box now shows x.bat, the Enter (its own chunk) is not typed
+        def autocomplete():
+            if self.host.last_sent in ("x", "report"):
+                name = self.host.last_sent + ".cmd"
+                self.host.fg_info = dict(SAVE_AS, filename=name, focus_text=name)
+        self.host.after_chunk = autocomplete
+        self.host.fg_info = dict(SAVE_AS, filename="", focus_text="")
+        self.host.typed = ""
+        self.refused(s, "type_text", {"text": "x\n"}, "STOPPED")
+        self.assertEqual(self.host.typed, "x")
+        self.host.fg_info = dict(SAVE_AS, filename="", focus_text="")
+        self.host.typed = ""
+        self.refused(s, "type_text", {"text": "report\tz"}, "STOPPED")
+        self.assertEqual(self.host.typed, "report")
+        # File Explorer's rename box too
+        self.host.fg_info = dict(EXPLORER_FILES, focus=["Edit", "DirectUIHWND", "SHELLDLL_DefView", "CabinetWClass"],
+                                 focus_text="a")
+        self.host.after_chunk = lambda: self.host.fg_info.update(focus_text="a.vbs")
+        self.refused(s, "press_keys", {"keys": "ctrl+v enter"}, "STOPPED")
+        self.host.after_chunk = None
+        # no script name: Enter goes through
+        self.host.fg_info = SAVE_AS
+        s.call("type_text", {"text": "notes\n", "screenshot": False})
+        s.call("press_keys", {"keys": "ctrl+a ctrl+v enter", "screenshot": False})
+
     def test_the_file_name_check_runs_again_after_the_rate_limit_wait(self):
         s = self.host_session()
         real = s.rate.acquire

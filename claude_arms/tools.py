@@ -26,8 +26,9 @@ from .sanitize import clean
 from .safety import (HOST_SHELL_HINT, AuditLog, HostGuard, HostTypingTail, RateLimiter, SafetyError,
                      check_host_combos, check_host_file_name_keys, check_host_file_name_text,
                      check_host_focus_target, check_host_shell_keys, check_host_shell_pointer,
-                     check_host_shell_text, check_target_point, has_alt_f4, host_keyboard_refusal, only_leave_combos,
-                     secret_guard, spell_keys, summarize_args, switch_combo)
+                     check_host_shell_text, check_target_point, file_name_window, has_alt_f4,
+                     host_file_name_next_refusal, host_keyboard_refusal, only_leave_combos, secret_guard, spell_keys,
+                     summarize_args, switch_combo)
 
 log = logging.getLogger("claude_arms")
 
@@ -511,24 +512,46 @@ class Session:
         w = (exact or matches)[0]
         return {k: w.get(k) for k in ("process", "class", "title")}
 
-    def _shell_watch(self, be: Backend, abort, stopped: List[str]):
+    def _shell_watch(self, be: Backend, abort, stopped: List[str], items=None):
         """The abort check for host keyboard input: the guard's watcher plus the shell rule, before every combo /
         text chunk - so input stops as soon as a shell or launcher comes to the front (or the window in front can no
-        longer be identified), e.g. after the rate limiter waited or a key opened one."""
+        longer be identified), e.g. after the rate limiter waited or a key opened one. ``items``: ("keys", combos) or
+        ("text", chunks) - what the backend sends next, one per call of the check; a file name box that now shows a
+        script name (pasted, autocompleted) then takes only keys that edit it, and no Enter / tab."""
+        kind, seq = items if items else (None, ())
+        sent = [0]
+
         def check() -> Optional[str]:
             reason = abort() if abort is not None else None
             if reason:
                 return reason
-            if host_keyboard_refusal(self._foreground(be)):
+            idx = sent[0]
+            sent[0] += 1
+            info = self._foreground(be)
+            if host_keyboard_refusal(info):
                 stopped.append("x")
                 return ("a command shell or launcher came to the front (or the window in front could not be "
                         "identified)")
+            nxt = seq[idx] if idx < len(seq) else None
+            if nxt is None:
+                return None
+            if kind == "text" and nxt[:1] in ("\r", "\n", "\t") and file_name_window(info):
+                self.sleep(0.05)  # let a file dialog's autocomplete catch up before Enter is judged
+                info = self._foreground(be)
+                if host_keyboard_refusal(info):
+                    stopped.append("x")
+                    return "the window in front changed (a shell, launcher or address bar)"
+            msg = host_file_name_next_refusal(info, combo=nxt if kind == "keys" else None,
+                                              text=nxt if kind == "text" else None)
+            if msg:
+                stopped.append("x")
+                return msg
             return None
         return check
 
     # --- the action pipeline ---
     def _act(self, tool: str, args: Dict, fn: Callable[..., str], keyboard: bool = False,
-             shell_watch: bool = False) -> List[Dict]:
+             shell_watch: bool = False, watch_items=None) -> List[Dict]:
         """Run ``fn(backend, abort)``; ``abort`` is the host guard's watcher (None in the world). ``shell_watch``:
         keyboard input that the host shell rule applies to (checked again before every combo / chunk)."""
         be = self.backend()
@@ -548,7 +571,7 @@ class Session:
         abort = guard.watcher(keyboard) if guard is not None else None
         shell_stopped: List[str] = []
         if guard is not None and shell_watch and self._shell_rule():
-            abort = self._shell_watch(be, abort, shell_stopped)
+            abort = self._shell_watch(be, abort, shell_stopped, watch_items)
         try:
             summary = fn(be, abort)
         except InputAborted as e:
@@ -746,7 +769,8 @@ class Session:
                 self.host_tail.add_text(text)  # also when stopped part-way: stricter, never weaker
             be.type_text(text, abort=abort)
             return "Typed %d characters." % len(text)
-        return self._act("type_text", args, do, keyboard=True, shell_watch=True)
+        return self._act("type_text", args, do, keyboard=True, shell_watch=True,
+                         watch_items=("text", K.text_chunks(text)))
 
     def t_press_keys(self, args: Dict) -> List[Dict]:
         keys = args.get("keys")
@@ -793,7 +817,7 @@ class Session:
                 self.guard.keys_look_required = HOST_LOOK_AFTER_SWITCH % switch
             be.press_keys(combos, abort=abort)
             return "Pressed %s." % " ".join("+".join(c) for c in combos)
-        return self._act("press_keys", args, do, keyboard=True, shell_watch=watch)
+        return self._act("press_keys", args, do, keyboard=True, shell_watch=watch, watch_items=("keys", combos))
 
     def t_list_windows(self, args: Dict) -> List[Dict]:
         be = self.backend()
