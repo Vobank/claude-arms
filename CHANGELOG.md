@@ -7,6 +7,28 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ## [Unreleased]
 
 ### Security
+- **Threat model stated plainly** (README, README.ru, SECURITY, SKILL): host control, once the human allows it,
+  lets Claude do what the user could do with mouse and keyboard; the host guards stop accidental damage and
+  obvious model mistakes (typing into a shell, saving and launching scripts, power actions), not a determined
+  adversary steering the model through many UI steps; untrusted tasks and content belong in the parallel world,
+  the real isolation boundary. The residual-risk list now also names dragging a file onto an interpreter in
+  Explorer, Explorer context menus and apps with their own run features.
+- Host guards hardened after review #8:
+  - **More executable extensions**: `.py .pyw .pyz .pyzw .url .website .psc1 .msp .application
+    .settingcontent-ms .jar` join the list; every extension in the machine `PATHEXT` (from the registry, not the
+    server's environment) and every extension whose file association runs an interpreter or launcher
+    (`AssocQueryStringW`: Python, PowerShell, cmd, wscript, mshta, rundll32, msiexec, Java, Node ...) or the file
+    itself counts too (read-only lookups, cached per process).
+  - **Mid-call file name check**: the file name box is read again before every key combo / text chunk, so
+    `ctrl+a ctrl+v enter` with `x.bat` on the clipboard and dialog autocomplete + Enter stop before the Enter
+    (Enter and tab always start a new text chunk).
+  - **Rename box keeps the focus**: while the foreground window's file name / rename box shows a script name,
+    clicks and drags anywhere, scrolling, `focus_window` and leaving keys (`alt+tab`, `win+d` ...) are refused -
+    losing the focus commits a rename.
+  - **Taskbar**: right / middle clicks on the taskbar (the Start button's power-user menu, jump lists) and clicks
+    into taskbar / Start menus of `explorer.exe` are refused; a click on the taskbar, desktop or task switcher
+    requires a fresh screenshot before the next keyboard call, like the `win` key.
+  - **f6** in File Explorer and file dialogs (focus cycling into the address bar) only as the last key of a call.
 - **Host shells are off-limits by default** - the new primary host rule, replacing the escalation of string
   heuristics: on the real desktop `type_text` and `press_keys` (paste shortcuts included) are refused while a
   command shell, terminal or launcher is in front (cmd, PowerShell/ISE, pwsh, Windows Terminal, conhost, WSL/bash,

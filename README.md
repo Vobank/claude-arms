@@ -7,6 +7,14 @@ screenshots, mouse, keyboard and window control. By default Claude works in a **
 disposable Windows desktop, so you keep using your own mouse and keyboard. Pure Python 3.9+ standard library, no
 dependencies.
 
+> **Threat model in short.** Host control - Claude on your real desktop - is off by default. Once you allow it,
+> Claude can do there what you could do with your mouse and keyboard. The host guards (shells off-limits, no
+> script file names, launcher / taskbar rules, the shut-down denylist, the fail-safe) stop **accidental damage and
+> obvious mistakes by the model** - typing into a shell, saving a script and launching it, power actions - not a
+> determined adversary steering the model through many ordinary UI steps. For untrusted tasks or untrusted content
+> use the parallel world (Windows Sandbox / a VM): it is the real isolation boundary. Details and the honest list
+> of what the guards cannot see: [SECURITY.md](SECURITY.md).
+
 ## Why a parallel world
 
 Most desktop-control tools drive your real desktop: while the model clicks, you cannot touch the mouse, and a
@@ -193,15 +201,26 @@ Environment variables, read when the MCP server starts. Out-of-range numbers are
   - **Address bars**: File Explorer takes keys only while its focus is in the file list (and its rename box), the
     folder tree or the Windows 10 search box - on Windows 11 the address bar and the search box cannot be told
     apart, so both are refused; the address bar of Open / Save As dialogs is refused in every program, and so are
-    `alt+d`, `ctrl+l` and `f4` there.
-  - **Write it, then launch it**: no file name ending in `.bat .cmd .ps1 .psm1 .vbs .vbe .js .jse .wsf .wsh .hta
-    .lnk .reg .scr .msc .com .exe .pif .cpl .msi .appref-ms` may be typed into a file dialog or File Explorer
-    (Save As `x.bat`, renaming, type-ahead + Enter); a file name box that already shows one takes only keys that
-    edit it (or esc), and no clicks.
+    `alt+d`, `ctrl+l` and `f4` there; `f6` (focus cycling) only as the last key of a call.
+  - **Write it, then launch it**: no file name with an executable extension may be typed into a file dialog or
+    File Explorer (Save As `x.bat`, renaming, type-ahead + Enter) - `.bat .cmd .ps1 .psm1 .vbs .vbe .js .jse .wsf
+    .wsh .hta .lnk .reg .scr .msc .com .exe .pif .cpl .msi .appref-ms .py .pyw .pyz .pyzw .url .website .psc1 .msp
+    .application .settingcontent-ms .jar`, everything in the machine's `PATHEXT` (read from the registry), and any
+    extension whose file association runs an interpreter or launcher (Python, PowerShell, cmd, wscript, mshta,
+    rundll32, msiexec, Java, Node ...). A file name box that shows one - also when it got there mid-call by
+    `ctrl+v` or autocomplete (checked again before every key / text chunk) - takes only keys that edit it (or
+    esc); while Explorer's rename box shows one, clicks anywhere, scrolling, `focus_window` and `alt+tab` / `win+d`
+    are refused too (losing the focus would commit the rename).
   - **Launchers and switching**: `win+r` is refused; keys that bring up another window (`win...`, `alt+tab`,
     `ctrl+esc`, `ctrl+shift+esc` - opening Task Manager is fine) must be the last key of a call, and the next
-    keyboard call needs a fresh screenshot first (Start takes keystrokes as soon as it opens); no keys while the
-    taskbar, the desktop or the task switcher is in front.
+    keyboard call needs a fresh screenshot first (Start takes keystrokes as soon as it opens) - also after a click
+    on the taskbar or the desktop; no keys while the taskbar, the desktop or the task switcher is in front.
+  - **Taskbar**: no right / middle clicks on the taskbar (the Start button's context menu is the power-user menu:
+    Terminal, Run, Shut down), and no clicks into a taskbar / Start menu of Explorer.
+  - **What the guards cannot see** (SECURITY.md has the full list): an Explorer context menu ("Open with",
+    "Run with PowerShell"), a double-click on a script that is already on disk, dragging any file onto an
+    interpreter in Explorer, apps with their own run features (an editor's Run / Tasks, macros), terminals
+    embedded in other apps, launchers not on the list. This is why untrusted work belongs in the parallel world.
   Do shell work in the parallel world. Only you can lift this, with `ARMS_ALLOW_HOST_SHELL=1` (dangerous; shown
   in the consent window).
 - Host denylist (a second, heuristic layer): `win+l`, `win+x`, `ctrl+alt+delete`, `alt+f4` on the desktop/taskbar

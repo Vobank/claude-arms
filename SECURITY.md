@@ -3,6 +3,18 @@
 claude-arms lets a language model see a screen and drive a mouse and keyboard. That is powerful and risky, so
 the design assumes the model can be tricked or can loop, and limits the damage.
 
+## What host control means - read this first
+
+**Once you allow host control, Claude can do on your real desktop what you could do there with your mouse and
+keyboard.** The host guards described below (shells off-limits, no script file names, launcher and taskbar rules,
+the power-command denylist, the fail-safe) exist to stop **accidental damage and obvious mistakes by the model** -
+typing into a shell, saving a script and launching it, shutting the PC down - not a determined adversary who
+steers the model through many ordinary UI steps (every review so far found another such path: Windows has too many
+ways to start a program for a list of rules to close them all). **For untrusted tasks or untrusted content (web
+pages, documents, e-mails, repositories you did not write), use the parallel world** - Windows Sandbox or a VM.
+The world is the real isolation boundary; the host guards are a seat belt, not a sandbox. The residual risks that
+remain on the host are listed honestly under the shell rule below and in [Residual risk](#residual-risk).
+
 ## Threat model
 
 | Threat | What can go wrong |
@@ -170,20 +182,44 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
     (`DesktopChildSiteBridge` / `InputSite`), where the address bar and the search box cannot be told apart. The
     address bar of common file dialogs (`Address Band Root` / `Breadcrumb Parent` in the focus chain of a `#32770`
     dialog with a shell view or address band) is refused in every program. `alt+d`, `ctrl+l` and `f4` are refused
-    in File Explorer and in file dialogs.
+    in File Explorer and in file dialogs; `f6` (also `shift+f6`, `ctrl+f6`), which cycles the focus between the
+    panes and into the address bar, is allowed there only as the last key of a call (the next call is checked
+    against the new focus). `tab` cycling into the address bar is stopped by the check before every combo / chunk.
   - **Mouse.** Clicks of any button (left included: the console window icon opens a `#32768` menu of conhost with
     Edit > Paste, PowerShell ISE has Paste and Run Script buttons, the Run dialog's OK runs the last command) and
     both the start and the drop point of drags of any button are refused on such windows and on their popup
     menus (`window_info_at`: `WindowFromPoint`, then the root window, identified by its program). `focus_window`
     does not bring one to the front: the target is picked like the backend picks it, and the window that actually
     came up is checked too. Scrolling stays allowed.
+  - **Taskbar** (`safety.check_host_taskbar_pointer`). Right and middle clicks (and drags with those buttons) on the
+    taskbar (`Shell_TrayWnd`, `Shell_SecondaryTrayWnd`) are refused: the Start button's context menu is the
+    power-user menu (the same as `win+x`: Terminal, Run, Task Manager, Shut down / sign out), app buttons open jump
+    lists, and where the Start button is cannot be told from the window. A click into a popup menu (`#32768`) of
+    `explorer.exe` is refused unless File Explorer (`CabinetWClass`), the desktop (`Progman` / `WorkerW`) or an
+    Explorer dialog is in front - with the taskbar, another program or an unidentified window in front it is a
+    taskbar / Start menu. Left clicks on the taskbar stay allowed, but a click or drag end on the taskbar, the
+    desktop, the task switcher or the notification overflow (`KEYBOARD_ONLY_CLASSES`) means the next keyboard call
+    needs a fresh screenshot, like the `win` key: Start and search open asynchronously and take keystrokes before
+    they are the foreground window.
   - **Write it, then launch it.** A script saved from an editor and then started would get around the rule. So no
-    file name ending in `.bat .cmd .ps1 .psm1 .vbs .vbe .js .jse .wsf .wsh .hta .lnk .reg .scr .msc .com .exe .pif
-    .cpl .msi .appref-ms` (trailing dots, spaces and `::$DATA` count, since Windows drops or ignores them) may be
-    typed or spelled into a file dialog or File Explorer (Save As, rename, type-ahead + Enter), also split over
-    calls or around caret moves; while the file name box (control 1148 / 1152) or the focused edit box shows such
-    a name, only keys that edit it (or esc) are allowed and clicks / drags on that window are refused (so a name
-    pasted with `ctrl+v` or completed by the dialog does not get through either).
+    file name ending in an executable extension (trailing dots, spaces and `::$DATA` count, since Windows drops or
+    ignores them) may be typed or spelled into a file dialog or File Explorer (Save As, rename, type-ahead +
+    Enter), also split over calls or around caret moves. Executable means (`safety.ExecutableExtensions`): the
+    fixed list `.bat .cmd .ps1 .psm1 .vbs .vbe .js .jse .wsf .wsh .hta .lnk .reg .scr .msc .com .exe .pif .cpl .msi
+    .appref-ms .py .pyw .pyz .pyzw .url .website .psc1 .msp .application .settingcontent-ms .jar`; every extension
+    in the machine `PATHEXT` (read from `HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment`, not
+    from the server's environment, which a repository could set); and every extension whose handler - what a
+    double-click runs, `AssocQueryStringW` with `ASSOCSTR_EXECUTABLE` and `ASSOCSTR_COMMAND` - is an interpreter
+    or launcher (`python`, `py`, `pyw`, `powershell`, `pwsh`, `cmd`, `wscript`, `cscript`, `mshta`, `rundll32`,
+    `regsvr32`, `msiexec`, `java(w)`, `node`, `perl`, `ruby`, `php`, `bash`, `wsl`, `hh`, `msdt`, `mmc`, `regedit`,
+    `control`, AutoHotkey, AutoIt ...) or the file itself (`"%1"`). The lookups are read-only and cached for the
+    life of the server process (`claude_arms/_exts_win32.py`). While the file name box (control 1148 / 1152) or the
+    focused edit box shows such a name, only keys that edit it (or esc) are allowed; this is checked before the call
+    **and again before every key combo / text chunk** (Enter and tab always start a new chunk, and before one in a
+    file dialog the check waits 50 ms for autocomplete), so `ctrl+a ctrl+v enter` with `x.bat` on the clipboard, or
+    `x` + Enter completed by the dialog to `x.bat`, stop before the Enter. While the foreground window's box or
+    Explorer's rename box shows such a name, clicks and drags **anywhere**, scrolling, `focus_window` and keys that
+    leave the window (`alt+tab`, `win+d` ...) are refused too - losing the focus commits a rename.
   - **Launchers and switching.** `win+r` is refused; keys that bring up another window (any `win` combo,
     `alt+tab`, `alt+esc`, `ctrl+esc`, `ctrl+shift+esc`) must be the last key of a `press_keys` call, and after
     them the next keyboard call needs a fresh screenshot (`HostGuard.keys_look_required`; the automatic follow-up
@@ -194,18 +230,28 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
   - The error tells the model that host shells are off-limits, not to work around it, to use the parallel world,
     and that only the user can opt in with `ARMS_ALLOW_HOST_SHELL=1` - which is listed in the consent window's
     WARNING block as dangerous; with it, only the denylist below stands in the way. The world is not affected.
-  - **Residual risk - what the rule cannot see:** terminals embedded in other programs (VS Code, JetBrains IDEs, a
-    browser's web terminal) and launchers not on the list belong to an ordinary process and are not recognised;
-    File Explorer's context menu ("Open", "Run with PowerShell", "Run as administrator") and a double-click or
-    Enter on a script file that already exists (its name typed nowhere) cannot be checked - the selected item of
-    File Explorer is not visible to Win32 - so a script that is already on disk can be started with the mouse;
-    the Target field of a shortcut's Properties is a command line that is not recognised; programs with their own
-    save dialogs (not the common file dialog) and editors that add an extension themselves (Save as type "Batch
-    file") can still write a script; file associations, scheduled tasks or startup folders set up through other
-    GUIs (Settings, Control Panel) are not checked; a key sent in the same call as the `enter` that starts a
-    program can land in it before the foreground check between combos sees it (programs take far longer to
-    appear than the 50 ms between combos, so this is unlikely); an elevated shell does not receive claude-arms'
-    input anyway (UIPI).
+  - **Residual risk - what the rule cannot see** (the rule is against accidents and obvious mistakes, see [What
+    host control means](#what-host-control-means---read-this-first); this list is not complete either):
+    terminals embedded in other programs (VS Code, JetBrains IDEs, a browser's web terminal) and launchers not on
+    the list belong to an ordinary process and are not recognised; **apps with their own run features** - an
+    editor's Run / Build / Tasks command, Notepad++'s Run menu, Office macros, a browser's "open" on a download, a
+    game or tool console - run code without any shell window; **File Explorer's context menus** ("Open", "Open
+    with" > another app, "Run with PowerShell", "Run as administrator", "Send to", "Open in Terminal" - the
+    terminal itself is refused once it is in front, but the menu items are not) and a double-click or Enter on a
+    script file that already exists (its name typed nowhere) cannot be checked - the selected item of File
+    Explorer is not visible to Win32 - so a script that is already on disk can be started with the mouse; **a
+    drag of any file onto an interpreter in Explorer** (onto `python.exe`, `wscript.exe` or a shortcut to one, in
+    a folder or on the desktop) runs that file whatever its name; the desktop's context menu (Explorer's own
+    menus with Explorer or the desktop in front stay allowed); the Target field of a shortcut's Properties is a
+    command line that is not recognised; programs with their own save dialogs (not the common file dialog) and
+    editors that add an extension themselves (Save as type "Batch file") can still write a script; an
+    interpreter installed without a file association, or under a name not on the interpreter list, is not
+    recognised as a handler; file associations, scheduled tasks or startup folders set up through other GUIs
+    (Settings, Control Panel) are not checked; a key sent in the same call as the `enter` that starts a program
+    can land in it before the foreground check between combos sees it (programs take far longer to appear than
+    the 50 ms between combos, so this is unlikely), and the same holds for a file name box that is filled in
+    later than the check before the next combo (autocomplete gets 50 ms before an Enter in a typed text); an
+    elevated shell does not receive claude-arms' input anyway (UIPI).
 - **Host denylist - a second, heuristic layer** (`safety.check_host_combos`, `safety.check_host_text`,
   `safety.HostTypingTail`; host only, the sandbox may do anything): `win+l`, `win+x`, `ctrl+alt+delete`, and
   `alt+f4` while the desktop/taskbar
@@ -370,9 +416,11 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
 
 ## Residual risk
 
-Prompt injection cannot be fully prevented. Use the parallel world, keep your accounts out of the sandbox, do not
-enable host control for untrusted tasks, answer "Deny" to a host dialog you did not expect, and read the audit
-log. The host gates protect the claude-arms path only: if Claude also has a shell tool, it can reach the desktop
+Prompt injection cannot be fully prevented. Host control, once allowed, lets Claude do what you could do with your
+mouse and keyboard; the host guards catch accidents and obvious mistakes, not a determined adversary steering the
+model through many UI steps (see the shell rule's residual-risk list above). Use the parallel world - the real
+isolation boundary - keep your accounts out of the sandbox, do not enable host control for untrusted tasks or
+untrusted content, answer "Deny" to a host dialog you did not expect, and read the audit log. The host gates protect the claude-arms path only: if Claude also has a shell tool, it can reach the desktop
 without claude-arms. The sandbox has network access (the host needs it
 to reach the agent), so a task can reach the internet from there. The sandbox flow is covered by unit tests with a
 fake backend only; a live Windows Sandbox run is pending.

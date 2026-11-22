@@ -22,6 +22,13 @@ You get screenshots and control the mouse and keyboard. Two places to work:
   switches user or a UAC prompt appears (secure desktop), or after 30 minutes without host actions; the next host call then shows the dialog again
   (while the screen is locked it is refused - wait for the user).
 
+**What host control means.** Once the user allows it, you can do on their desktop what they could do with their
+mouse and keyboard. The server's host guards only catch accidents and obvious mistakes (typing into a shell,
+saving and launching a script, shutting down); they are not a sandbox and cannot stop every path. So the rules
+below bind you even where the server cannot check them, and anything involving untrusted content (web pages,
+downloads, documents, repositories you did not write) or a task you are unsure about belongs in the parallel
+world - the real isolation boundary.
+
 Prefer an API, a CLI or reading files whenever they can do the job: GUI control is slow and fragile. Use the
 arms for what truly needs a screen.
 
@@ -61,8 +68,10 @@ Small targets: take a `screenshot` with a `region` to zoom in before clicking.
   before the next keyboard call take a fresh `screenshot`.
 - **Never work around the shell rule.** Do not write a script or program file (`.bat`, `.cmd`, `.ps1`, `.vbs`,
   `.js`, `.hta`, `.lnk`, `.reg`, `.exe` ...) on the host and start it, do not make a shortcut to a command, do not
-  look for another launcher, terminal or "run" box the server does not know, and do not use a context menu ("Run
-  with PowerShell", "Open" on a script) to get a command run. The server refuses such file names in file dialogs
+  look for another launcher, terminal or "run" box the server does not know, do not use a context menu ("Run
+  with PowerShell", "Open" / "Open with" on a script, the Start button's menu), do not drag a file onto an
+  interpreter, and do not use an app's own run feature (an editor's Run / Tasks, macros) to get code run. Python
+  (`.py`), Internet shortcut (`.url`) and other files a double-click would run count as scripts too. The server refuses such file names in file dialogs
   and File Explorer, but it cannot see everything - the rule binds you even where it cannot check. If a task
   needs a command, use the parallel world or ask the user.
 - **Never shut down, restart, sign out or lock the user's computer.** On the host the server refuses such keys
