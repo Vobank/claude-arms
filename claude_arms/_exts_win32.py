@@ -321,14 +321,15 @@ KNOWN_LIBRARIES: Tuple[Tuple[str, str], ...] = (
 )
 SIGDN_NORMALDISPLAY = 0
 SIGDN_DESKTOPABSOLUTEEDITING = ctypes.c_int(0x8004C000).value
-KNOWN_FOLDERS_TIMEOUT = 3.0  # seconds for building the map (once per process)
+KNOWN_FOLDERS_TIMEOUT = 3.0  # seconds the first build of the map is waited for (once per process)
 KNOWN_FOLDERS_RETRY = 30.0  # seconds before a failed build is tried again
 MAX_VIEW_FOLDERS = 8  # folders one view (a library, Desktop) may merge; more: the view counts as unknown
 
 _known: Optional[Dict[str, "FolderPaths"]] = None
 _known_failed_at = 0.0
 _known_lock = threading.Lock()
-_known_building = False
+_known_job: Optional[Tuple[threading.Thread, List]] = None  # the build thread in flight (or last) and its result box
+_known_hung = False  # a build outlived KNOWN_FOLDERS_TIMEOUT: later builds are not waited for
 
 
 class _GUID(ctypes.Structure):
@@ -518,48 +519,87 @@ def _read_known_folders() -> List[Tuple[List[str], object]]:
     return out
 
 
-def _build_known_folders() -> Optional[Dict[str, FolderPaths]]:
-    """:func:`name_map` of the known folders, read on a thread of its own (COM is initialised there, never on the
-    caller's thread) within :data:`KNOWN_FOLDERS_TIMEOUT`; None if that failed or took too long."""
+def _read_known_map() -> Dict[str, FolderPaths]:
+    """:func:`name_map` of the known folders, with COM initialised on the calling thread (a build thread of its own,
+    never the caller's)."""
+    _, ole = _shell_fns()
+    hr = ole.CoInitializeEx(None, 0x2 | 0x4)  # COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE
+    try:
+        return name_map(_read_known_folders())
+    finally:
+        if hr in (0, 1):
+            ole.CoUninitialize()
+
+
+def _start_known_build() -> Tuple[threading.Thread, List]:
+    """Start reading the known folders on a thread of its own; the thread and the box its map lands in (only a
+    non-empty map; nothing if reading failed)."""
     box: List[Dict[str, FolderPaths]] = []
 
     def run() -> None:
         try:
-            _, ole = _shell_fns()
-            hr = ole.CoInitializeEx(None, 0x2 | 0x4)  # COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE
-            try:
-                box.append(name_map(_read_known_folders()))
-            finally:
-                if hr in (0, 1):
-                    ole.CoUninitialize()
+            got = _read_known_map()
+            if got:
+                box.append(got)
         except Exception:
             pass
 
     t = threading.Thread(target=run, name="arms-known-folders", daemon=True)
     t.start()
-    t.join(KNOWN_FOLDERS_TIMEOUT)
-    return box[0] if box else None
+    return t, box
+
+
+def _reset_known() -> None:
+    """Forget the map, a failed or running build and a hang (tests; a running thread is left to finish)."""
+    global _known, _known_failed_at, _known_job, _known_hung
+    with _known_lock:
+        _known, _known_failed_at, _known_job, _known_hung = None, 0.0, None, False
 
 
 def known_folders() -> Dict[str, FolderPaths]:
     """The user's known folders by the names a file dialog's address bar may show for them (case-folded name ->
-    path, or a tuple of paths for a view that merges several folders: :func:`name_map`), read once per process; {} if they cannot be read (tried again after :data:`KNOWN_FOLDERS_RETRY` s)."""
-    global _known, _known_failed_at, _known_building
+    path, or a tuple of paths for a view that merges several folders: :func:`name_map`), read once per process; {}
+    (unknown) if they cannot be read yet.
+
+    Read on a thread of its own (:func:`_start_known_build`). Only one build runs at a time: while one is in flight
+    (a slow first build seen by another caller, or one that hangs) the answer is {} at once and no other thread is
+    started; a build that finishes late is still used. The first build is waited for up to
+    :data:`KNOWN_FOLDERS_TIMEOUT`; once one outlived that, later builds are not waited for at all (the action gets {}
+    and the map is used from the next call on). A failed build is tried again after :data:`KNOWN_FOLDERS_RETRY` s."""
+    global _known, _known_failed_at, _known_job, _known_hung
     if sys.platform != "win32":
         return {}
     if _known is not None:
         return _known
     with _known_lock:
-        if _known_building or time.monotonic() - _known_failed_at < KNOWN_FOLDERS_RETRY and _known_failed_at:
+        if _known is not None:
+            return _known
+        if _known_job is not None:
+            t, box = _known_job
+            if box:  # a build that finished after its caller stopped waiting
+                _known, _known_job = box[0], None
+                return _known
+            if t.is_alive():
+                return {}  # in flight (perhaps hung): unknown at once, no second thread
+            _known_job = None  # it ended without a map
+        if _known_failed_at and time.monotonic() - _known_failed_at < KNOWN_FOLDERS_RETRY:
             return {}
-        _known_building = True
-    try:
-        got = _build_known_folders()
-    finally:
-        with _known_lock:
-            _known_building = False
-    if got:
-        _known = got
-        return got
-    _known_failed_at = time.monotonic()
-    return {}
+        job = _known_job = _start_known_build()
+        wait = 0.0 if _known_hung else KNOWN_FOLDERS_TIMEOUT
+    t, box = job
+    if wait:
+        t.join(wait)
+    with _known_lock:
+        if box:
+            if _known is None:
+                _known = box[0]
+            if _known_job is job:
+                _known_job = None
+            return _known
+        _known_failed_at = time.monotonic()
+        if t.is_alive():
+            if wait:
+                _known_hung = True  # it outlived the timeout: later builds are not waited for
+        elif _known_job is job:
+            _known_job = None
+        return {}

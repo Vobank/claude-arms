@@ -556,6 +556,129 @@ class KnownFolderMapTest(unittest.TestCase):
 
 
 @unittest.skipUnless(sys.platform == "win32", "Windows only")
+class KnownFolderBuildTest(unittest.TestCase):
+    """Review #13: building the known-folder map (with a fake reader): bounded, one build thread at a time, and no
+    action waits again after a build hung."""
+
+    def setUp(self):
+        import threading
+        from claude_arms import _exts_win32 as E
+        self.E = E
+        saved = (E._known, E._known_failed_at, E._known_job, E._known_hung)
+        E._reset_known()
+        self.calls = []
+        self.gates = []  # one Event per build: set -> that build returns its map
+        self.results = []  # what each build returns (default: a map)
+        self.threading = threading
+
+        def restore():
+            for g in self.gates:
+                g.set()
+            if E._known_job is not None:
+                E._known_job[0].join(2)
+            with E._known_lock:
+                E._known, E._known_failed_at, E._known_job, E._known_hung = saved
+        self.addCleanup(restore)
+        patch = mock.patch.object(E, "_read_known_map", self.reader)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def reader(self):
+        i = len(self.calls)
+        self.calls.append(i)
+        gate = self.gates[i] if i < len(self.gates) else None
+        if gate is not None:
+            gate.wait(5)
+        result = self.results[i] if i < len(self.results) else {"desktop": "C:\\D"}
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    def builders(self):
+        return [t for t in self.threading.enumerate() if t.name == "arms-known-folders" and t.is_alive()]
+
+    def wait_idle(self):
+        if self.E._known_job is not None:
+            self.E._known_job[0].join(2)
+
+    def timed(self):
+        import time
+        t = time.monotonic()
+        got = self.E.known_folders()
+        return got, time.monotonic() - t
+
+    def test_a_hung_build_times_out_and_no_second_thread_starts_while_it_runs(self):
+        E = self.E
+        self.gates = [self.threading.Event()]
+        with mock.patch.object(E, "KNOWN_FOLDERS_TIMEOUT", 0.2), mock.patch.object(E, "KNOWN_FOLDERS_RETRY", 0.0):
+            got, took = self.timed()
+            self.assertEqual(got, {})  # unknown after the timeout: a bare name fails closed
+            self.assertTrue(0.15 < took < 1.0, took)
+            for _ in range(20):  # retries while it is still running: unknown at once, no thread pile-up
+                got, took = self.timed()
+                self.assertEqual(got, {})
+                self.assertLess(took, 0.05)
+            self.assertEqual(self.calls, [0])
+            self.assertEqual(len(self.builders()), 1)
+            self.gates[0].set()  # it finishes late: its map is used
+            self.wait_idle()
+            self.assertEqual(E.known_folders(), {"desktop": "C:\\D"})
+            self.assertEqual(self.calls, [0])
+
+    def test_after_a_hang_a_retry_does_not_block_the_action(self):
+        E = self.E
+        self.gates = [self.threading.Event(), self.threading.Event()]
+        self.results = [{}, {"desktop": "C:\\D"}]  # the hung build ends without a map; the retry gets one
+        with mock.patch.object(E, "KNOWN_FOLDERS_TIMEOUT", 0.2), mock.patch.object(E, "KNOWN_FOLDERS_RETRY", 0.0):
+            self.assertEqual(self.timed()[0], {})
+            self.gates[0].set()
+            self.wait_idle()
+            got, took = self.timed()  # a new build starts, but is not waited for
+            self.assertEqual(got, {})
+            self.assertLess(took, 0.05)
+            self.assertEqual(self.calls, [0, 1])
+            got, took = self.timed()  # still in flight: unknown at once, no third build
+            self.assertEqual((got, self.calls), ({}, [0, 1]))
+            self.assertLess(took, 0.05)
+            self.assertLessEqual(len(self.builders()), 1)
+            self.gates[1].set()
+            self.wait_idle()
+            self.assertEqual(E.known_folders(), {"desktop": "C:\\D"})
+
+    def test_a_failed_build_is_retried_only_after_the_retry_interval(self):
+        E = self.E
+        self.results = [RuntimeError("no shell"), {}, {"documents": "C:\\Docs"}]
+        self.assertEqual(E.known_folders(), {})  # failed quickly: unknown
+        for _ in range(5):
+            self.assertEqual(E.known_folders(), {})
+        self.assertEqual(self.calls, [0])  # not tried again within KNOWN_FOLDERS_RETRY
+        with mock.patch.object(E, "KNOWN_FOLDERS_RETRY", 0.0):
+            self.assertEqual(E.known_folders(), {})  # an empty map counts as a failure too
+            self.assertEqual(E.known_folders(), {"documents": "C:\\Docs"})  # no hang: waited for as usual
+            self.assertEqual(self.calls, [0, 1, 2])
+            self.assertEqual(E.known_folders(), {"documents": "C:\\Docs"})  # read once
+            self.assertEqual(self.calls, [0, 1, 2])
+
+    def test_a_second_caller_does_not_wait_for_a_build_in_flight(self):
+        E = self.E
+        self.gates = [self.threading.Event()]
+        first = []
+        t = self.threading.Thread(target=lambda: first.append(E.known_folders()))
+        t.start()
+        for _ in range(100):
+            if self.calls:
+                break
+            self.threading.Event().wait(0.01)
+        got, took = self.timed()
+        self.assertEqual(got, {})
+        self.assertLess(took, 0.05)
+        self.gates[0].set()
+        t.join(5)
+        self.assertEqual(first, [{"desktop": "C:\\D"}])
+        self.assertEqual(self.calls, [0])
+
+
+@unittest.skipUnless(sys.platform == "win32", "Windows only")
 class TrayAreaTest(unittest.TestCase):
     def test_tray_point_on_the_real_windows_11_taskbar(self):
         parts = L.WIN11_TASKBAR_PARTS
