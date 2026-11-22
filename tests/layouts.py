@@ -241,4 +241,35 @@ WIN11_TASKBAR_PARTS = [
     ("MSTaskSwWClass", True, [1081, 1438, 1345, 1484]),
     ("MSTaskListWClass", False, [1081, 1438, 1345, 1484]),
 ]
+# A Windows 10 taskbar (1920 px wide, at the bottom; modelled on its classic window tree, not read here): the Start
+# button is a visible "Start" child at the left; TrayNotifyWnd holds the overflow chevron, the icons (SysPager /
+# ToolbarWindow32), the input indicator, the clock, the Action Center button and the Show desktop strip.
+WIN10_TASKBAR_PARTS = [
+    ("Start", True, [0, 1040, 48, 1080]),
+    ("TrayDummySearchControl", True, [48, 1040, 392, 1080]),
+    ("TrayButton", True, [392, 1040, 440, 1080]),  # Task View
+    ("ReBarWindow32", True, [440, 1040, 1620, 1080]),
+    ("MSTaskSwWClass", True, [440, 1040, 1620, 1080]),
+    ("MSTaskListWClass", True, [440, 1040, 1620, 1080]),
+    ("TrayNotifyWnd", True, [1620, 1040, 1920, 1080]),
+    ("Button", True, [1620, 1040, 1644, 1080]),  # the "Show hidden icons" chevron
+    ("SysPager", True, [1644, 1040, 1740, 1080]),
+    ("ToolbarWindow32", True, [1644, 1040, 1740, 1080]),
+    ("TrayInputIndicatorWClass", True, [1740, 1040, 1800, 1080]),
+    ("TrayClockWClass", True, [1800, 1040, 1880, 1080]),
+    ("TrayButton", True, [1880, 1040, 1915, 1080]),  # Action Center
+    ("TrayShowDesktopButtonWClass", True, [1915, 1040, 1920, 1080]),
+]
+# The same taskbar docked vertically at the left edge (62 px wide): Start at the top, the notification area at the
+# bottom with the clock and the Show desktop strip.
+WIN10_VERTICAL_TASKBAR_PARTS = [
+    ("Start", True, [0, 0, 62, 48]),
+    ("TrayDummySearchControl", False, [0, 48, 0, 48]),
+    ("ReBarWindow32", True, [0, 96, 62, 800]),
+    ("MSTaskSwWClass", True, [0, 96, 62, 800]),
+    ("TrayNotifyWnd", True, [0, 800, 62, 1080]),
+    ("ToolbarWindow32", True, [0, 820, 62, 990]),
+    ("TrayClockWClass", True, [0, 1000, 62, 1050]),
+    ("TrayShowDesktopButtonWClass", True, [0, 1075, 62, 1080]),
+]
 TASKBAR = {"process": "explorer.exe", "class": "Shell_TrayWnd", "title": ""}

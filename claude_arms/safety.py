@@ -1034,6 +1034,23 @@ def tray_right_click(info: Optional[Dict], button: str) -> bool:
     return button == "right" and _cls(info) in TASKBAR_CLASSES and (info or {}).get("tray_area") is True
 
 
+# The hidden-icons overflow of the notification area (Windows 11: a XAML island; Windows 10: the classic window).
+TRAY_OVERFLOW_CLASSES = frozenset({"toplevelwindowforoverflowxamlisland", "notifyiconoverflowwindow"})
+
+
+def tray_click(info: Optional[Dict], button: str) -> bool:
+    """A left or right click on a notification-area icon - in the taskbar's notification area (``tray_area``: inside
+    ``TrayNotifyWnd``, not on the Start button) or in the hidden-icons overflow window of explorer.exe. A popup menu
+    of explorer.exe clicked next is that icon's menu (Safely Remove Hardware opens one on a left click), not a taskbar /
+    Start menu."""
+    if button not in ("left", "right"):
+        return False
+    cls = _cls(info)
+    if cls in TASKBAR_CLASSES:
+        return (info or {}).get("tray_area") is True
+    return cls in TRAY_OVERFLOW_CLASSES and _proc(info or {}) == "explorer.exe"
+
+
 def explorer_menu(info: Optional[Dict]) -> bool:
     """A popup menu (#32768) of explorer.exe."""
     return _proc(info or {}) == "explorer.exe" and _cls(info) == "#32768"
@@ -1045,8 +1062,8 @@ def check_host_taskbar_pointer(info: Optional[Dict], button: str, what: str, fg:
     menu is the power-user menu (win+x: Terminal, Run, Shut down), app buttons open jump lists - except right-clicks
     (not drags) in the notification area (:func:`tray_right_click`: its icons' menus); no click into a popup menu of
     explorer.exe unless File Explorer, the desktop or one of its dialogs is in front (otherwise it is a taskbar /
-    Start menu), or ``tray_menu`` (the last pointer action was a right-click into the notification area, which
-    opened that menu)."""
+    Start menu), or ``tray_menu`` (the last pointer action was a left / right click on a notification-area icon -
+    :func:`tray_click`, also in the overflow - or into the menu it opened)."""
     if button != "left" and _cls(info) in TASKBAR_CLASSES and (drag or not tray_right_click(info, button)):
         raise SafetyError("refused on the user's real desktop: %s on the taskbar - the Start button's context menu is "
                           "the power-user menu (Terminal, Run, Shut down / sign out) and app buttons open jump lists. "

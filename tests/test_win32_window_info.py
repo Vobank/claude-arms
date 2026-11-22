@@ -194,6 +194,27 @@ class TrayAreaTest(unittest.TestCase):
         hidden = [(c, v and c != "TrayNotifyWnd", r) for c, v, r in parts]
         self.assertFalse(WN.tray_point(hidden, 2450, 1470))
 
+    def test_tray_point_on_windows_10_and_vertical_taskbars(self):
+        """Review #10: Windows 10 has a visible Start child and the clock / Show desktop strip inside TrayNotifyWnd;
+        a vertical taskbar has the notification area at the bottom."""
+        parts = L.WIN10_TASKBAR_PARTS
+        for x, y in ((1630, 1060),  # the overflow chevron
+                     (1700, 1060),  # icons
+                     (1840, 1060),  # the clock
+                     (1917, 1060)):  # Show desktop
+            self.assertTrue(WN.tray_point(parts, x, y), (x, y))
+        for x, y in ((20, 1060),  # Start
+                     (200, 1060),  # search
+                     (410, 1060),  # Task View
+                     (1000, 1060),  # app buttons
+                     (1840, 1039)):  # above the taskbar
+            self.assertFalse(WN.tray_point(parts, x, y), (x, y))
+        parts = L.WIN10_VERTICAL_TASKBAR_PARTS
+        for x, y in ((30, 900), (30, 1020), (30, 1077)):
+            self.assertTrue(WN.tray_point(parts, x, y), (x, y))
+        for x, y in ((30, 20), (30, 400), (62, 900)):
+            self.assertFalse(WN.tray_point(parts, x, y), (x, y))
+
     def test_window_info_at_reports_tray_area_on_taskbars_only(self):
         handles = {200 + i: p for i, p in enumerate(L.WIN11_TASKBAR_PARTS)}
         for cls, expect in (("Shell_TrayWnd", True), ("Notepad", None)):

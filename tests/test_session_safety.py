@@ -1428,6 +1428,39 @@ class HostShellRuleTest(Base):
         where["at"] = menu
         self.refused(s, "click", {"x": 520, "y": 650}, "menu of the taskbar")
 
+    def test_left_clicks_on_tray_icons_and_overflow_icons_open_their_menus(self):
+        """Review #10: Safely Remove Hardware opens its explorer.exe menu on a LEFT click; icons in the hidden-icons
+        overflow (Windows 11 TopLevelWindowForOverflowXamlIsland, Windows 10 NotifyIconOverflowWindow) open theirs on
+        left and right clicks. The Start button (tray_area False) still unlocks nothing."""
+        s = self.host_session(ARMS_RATE_LIMIT="6000", ARMS_RATE_BURST="1000")
+        menu = {"process": "explorer.exe", "class": "#32768", "title": ""}
+        tray = dict(L.TASKBAR, tray_area=True)
+        overflows = [{"process": "explorer.exe", "class": c, "title": ""}
+                     for c in ("TopLevelWindowForOverflowXamlIsland", "NotifyIconOverflowWindow")]
+        where = {"at": tray}
+        self.host.point_info = lambda x, y: where["at"]
+        self.host.fg_info = NOTEPAD
+        for icon, button in [(tray, "left"), (tray, "right")] + [(o, b) for o in overflows for b in ("left", "right")]:
+            where["at"] = icon
+            s.call("click", {"x": 1200, "y": 710, "button": button, "screenshot": False})
+            s.call("screenshot", {})
+            where["at"] = menu
+            s.call("click", {"x": 1150, "y": 650, "screenshot": False})  # "Eject USB drive"
+            s.call("click", {"x": 1130, "y": 600, "screenshot": False})  # a submenu item
+            self.assertEqual(self.host.log[-1]["op"], "click")
+        # the Start button, app buttons, middle clicks and overflow-like windows of other programs unlock nothing
+        for icon, button in ((dict(L.TASKBAR, tray_area=False), "left"), (L.TASKBAR, "left"),
+                             (overflows[0], "middle"), (overflows[1], "middle"),
+                             (dict(overflows[0], process="evil.exe"), "left"), (NOTEPAD, "left")):
+            where["at"] = icon
+            s.call("click", {"x": 1200, "y": 710, "button": button, "screenshot": False})
+            s.call("screenshot", {})
+            where["at"] = menu
+            self.refused(s, "click", {"x": 1150, "y": 650}, "menu of the taskbar")
+        # the Start button's right-click (the power-user menu) stays refused
+        where["at"] = dict(L.TASKBAR, tray_area=False)
+        self.refused(s, "click", {"x": 15, "y": 712, "button": "right"}, "on the taskbar")
+
     def test_a_click_on_the_taskbar_or_desktop_needs_a_look_before_keys(self):
         """Review #8: a click on the Start / search button opens a launcher asynchronously - 'cmd\\n' typed right
         after would land in it while the old window is still reported in front."""

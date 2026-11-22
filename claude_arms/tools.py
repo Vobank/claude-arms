@@ -31,7 +31,7 @@ from .safety import (HOST_SHELL_HINT, AuditLog, HostGuard, HostTypingTail, RateL
                      file_name_view, file_name_window, has_alt_f4,
                      host_file_name_next_refusal, host_keyboard_refusal, only_leave_combos,
                      pointer_may_open_launcher, secret_guard, spell_keys, summarize_args, switch_combo,
-                     tray_right_click)
+                     tray_click)
 
 log = logging.getLogger("claude_arms")
 
@@ -293,9 +293,10 @@ class Session:
             self.notes.append("ARMS_TARGET=host ignored because ARMS_ALLOW_HOST is not set")
         self.views: Dict[str, View] = {}
         self.host_tail = HostTypingTail()  # what was typed/spelled on the host lately (denylist across calls)
-        # The last host pointer action was a right-click into the taskbar's notification area (or a click into the
-        # explorer.exe menu it opened): a click into a #32768 menu of explorer.exe is that icon's menu, not a taskbar /
-        # Start menu. Any other action clears it (moving the mouse keeps it: menus open submenus on hover).
+        # The last host pointer action was a left / right click on a notification-area icon (in the taskbar or its
+        # hidden-icons overflow), or a click into the explorer.exe menu it opened: a click into a #32768 menu of
+        # explorer.exe is that icon's menu, not a taskbar / Start menu. Any other action clears it (moving the mouse
+        # keeps it: menus open submenus on hover).
         self.tray_menu = False
         self.rate = RateLimiter(cfg.rate_per_minute, cfg.rate_burst)
         self.audit = AuditLog(cfg.audit_log, os.path.join(cfg.state_dir, "audit-screenshots")
@@ -721,7 +722,7 @@ class Session:
                             stopped.append("x")
                         return msg
             # set before the click: a tray icon's menu (of explorer.exe) may be clicked next
-            self.tray_menu = pointer_rule and (tray_right_click(info, button) or
+            self.tray_menu = pointer_rule and (tray_click(info, button) or
                                                (self.tray_menu and explorer_menu(info)))
             if host:
                 self.host_tail.mark()  # the caret may move: later text counts in any order (denylist)
