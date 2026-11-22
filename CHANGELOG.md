@@ -7,6 +7,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ## [Unreleased]
 
 ### Security
+- Host denylist after editing keys or clicks: the mark-separated pieces are joined in every order and each order
+  gets the full check (`down /s`, `home`, `shut` and `puter`, `home`, `Stop-Com` were let through); past 6 pieces a
+  power command name put together from whole pieces counts on its own; pieces typed into the middle of the rest or
+  over it (insert/overwrite mode) and characters deleted at an unknown place (backspace after an editing key, the
+  `delete` key, which no longer erase the mark) are modelled.
+- Host denylist: backspacing past the 256 remembered characters no longer wipes the memory (`shut`, 300 `x`,
+  300 backspaces, `down /s` was let through); a sticky mark makes what follows count as the end of a power command.
 - Host denylist: `(New-Object -ComObject Shell.Application).ShutdownWindows()` / `.WindowsSecurity()` /
   `.Suspend()`, `tscon`, `InitiateShutdown`, `NtShutdownSystem` and similar native power calls, and a screen saver
   started directly (`scrnsave.scr`, `*.scr /s`) are refused; empty PowerShell subexpressions (`"shut$()down"`,

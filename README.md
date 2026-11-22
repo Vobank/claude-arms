@@ -175,9 +175,11 @@ Environment variables, read when the MCP server starts. Out-of-range numbers are
   sending), and typed shutdown/restart/sign-out/lock commands are refused on the real desktop - also when spelled
   key by key (shift, numpad, backspace), written with Unicode dashes/quotes, concatenated (`('shut'+'down')`),
   looked up by wildcard (`&(gcm Stop-Comp*)`), split over several calls, or put together out of order with
-  editing keys or clicks (after `home`, arrows, `ctrl+backspace`, any ctrl/alt shortcut or a click, a power
-  command name plus a switch anywhere in the recent text is refused). It is a heuristic: a determined obfuscation
-  gets past it.
+  editing keys or clicks (after `home`, arrows, `insert`, `delete`, `ctrl+backspace`, any ctrl/alt shortcut or a
+  click, a power command name plus a switch anywhere in the recent text is refused, and the typed pieces are
+  checked joined in every order, typed into or over each other, and with deleted characters taken out anywhere;
+  backspacing past the 256 remembered characters cannot wipe that memory either). It is a heuristic: a
+  determined obfuscation gets past it.
 - Secret heuristics refuse to type text that looks like a password, key, PIN or one-time code, also when it is
   spelled out with `press_keys` (a heuristic, not a guarantee).
 - Audit log of every action; on the host typed text and pressed keys are stored only as length + a keyed

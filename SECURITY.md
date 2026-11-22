@@ -130,10 +130,18 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
   text they type (`safety.spell_keys`: shifted letters and symbols, numpad digits and operators, backspace), and
   the last 256 characters typed or spelled on the host are kept across calls, so `shut` followed by `down /l`
   in a later call is refused too. Keys that may move the caret or edit text in a way that is not modelled
-  (`home`, arrows, `delete`, `ctrl+backspace`, any ctrl/alt/win shortcut) and host clicks/drags leave an edit
-  mark in that text; while a mark is in the last 256 characters, the pieces count in any order - `shutdown`
-  anywhere plus a switch (`/s`, `-r`, ...) anywhere, or `stop-`/`restart-` plus `computer` - so ` /s`, `home`,
-  `shutdown` or `shutdown xx`, `ctrl+backspace`, `/s` are refused. Parentheses or brackets between the name and
+  (`home`, arrows, `insert`, `ctrl+backspace`, any ctrl/alt/win shortcut) and host clicks/drags leave an edit
+  mark in that text; backspace right after a mark and the `delete` key leave a deletion mark (a character was
+  deleted somewhere unknown). While a mark is in the last 256 characters: `shutdown` anywhere plus a switch
+  (`/s`, `-r`, ...) anywhere, or `stop-`/`restart-` plus `computer`, is refused; the mark-separated pieces are
+  joined in every order and each order gets the full check (`down /s`, `home`, `shut` shows `shutdown /s`;
+  `puter`, `home`, `Stop-Com`) - up to 6 pieces; with more, a power command name that whole pieces can be put
+  together into counts on its own (no switch needed); each of the 24 most recent pieces is also tried as typed
+  into the middle of the rest or over it (insert/overwrite mode: `xxxxdown /s`, `home`, `insert`, `shut`), and
+  deleted characters are tried as taken out anywhere (`shutXdown /s`, arrows, `backspace`). When backspace goes
+  past the start of the 256 remembered characters, a sticky mark records that forgotten text is being deleted,
+  and what follows is checked as the end of a power command whose start was forgotten (`shut`, 300 characters,
+  300 backspaces, `down /s` is refused). Replacing a selection of unknown length is not modelled. Parentheses or brackets between the name and
   the switch (`& ("shutdown") -s`), `SHExitWindowsEx`, cmd's empty substrings (`shut%windir:~0,0%down`) and
   command lookups whose wildcard matches a power command (`&(gcm Stop-Comp*)`, `& (Get-Command *-Computer)`,
   `ls ...\shut*.exe`; patterns with fewer than two literal characters are not judged) are caught as well.

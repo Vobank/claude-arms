@@ -3,6 +3,7 @@ import json
 import logging
 import os
 import tempfile
+import time
 import unittest
 
 from claude_arms import keys as K
@@ -410,6 +411,100 @@ class HostDenylistTest(unittest.TestCase):
         t.add_text("Shutdown planned")
         t.mark()
         t.check_text(" for re-thinking - see the notes")
+
+    @staticmethod
+    def run_steps(steps):
+        """Feed (kind, value) steps to a fresh HostTypingTail like the tools do; return the SafetyError or None."""
+        t = S.HostTypingTail()
+        try:
+            for kind, val in steps:
+                if kind == "type":
+                    t.check_text(val)
+                    t.add_text(val)
+                elif kind == "keys":
+                    combos = K.parse_keys(val)
+                    S.check_host_combos(combos, "Notepad")
+                    t.add(t.check_keys(combos))
+                else:
+                    t.mark()
+        except S.SafetyError as e:
+            return e
+        return None
+
+    def test_pieces_joined_at_the_edit_mark_in_every_order(self):
+        refused = [
+            [("type", "down /s"), ("keys", "home"), ("type", "shut")],          # screen: shutdown /s
+            [("type", "down /s"), ("click", None), ("type", "shut")],
+            [("type", "puter"), ("keys", "home"), ("type", "Stop-Com")],        # Stop-Computer
+            [("type", "own /r"), ("keys", "home"), ("type", "d"), ("keys", "home"), ("type", "shut")],
+            [("type", "-Computer"), ("click", None), ("type", " x"), ("click", None), ("type", "Restart")],
+        ]
+        for steps in refused:
+            self.assertIsNotNone(self.run_steps(steps), steps)
+        for steps in ([("type", "Download"), ("keys", "home"), ("type", "Shut the door. ")],
+                      [("type", "puter science"), ("click", None), ("type", "Com")]):
+            self.assertIsNone(self.run_steps(steps), steps)
+
+    def test_pieces_typed_into_or_over_each_other(self):
+        refused = [
+            # overwrite mode: "xxxxdown /s", home, insert, "shut" shows "shutdown /s"
+            [("type", "xxxxdown /s"), ("keys", "home insert"), ("type", "shut")],
+            [("type", "xxxxdown /s"), ("click", None), ("type", "shut")],
+            # typed into the middle: "shdown /s", home, right right, "ut"
+            [("type", "shdown /s"), ("keys", "home right right"), ("type", "ut")],
+            [("type", "Stop-Comter"), ("keys", "left left left"), ("type", "pu")],
+            # backspace right after a mark deletes an unknown character (it no longer removes the mark)
+            [("type", "down /s"), ("keys", "home backspace"), ("type", "shut")],
+            [("type", "shutXdown /s"), ("keys", "left left left left left left left backspace")],
+            [("type", "shutXdown /s"), ("keys", "home right right right right delete")],
+            [("type", "logXXoff"), ("keys", "left left left backspace backspace")],
+        ]
+        for steps in refused:
+            self.assertIsNotNone(self.run_steps(steps), steps)
+        self.assertEqual(S.spell_keys(K.parse_keys("a home backspace b"), mark_edits=True), "a\x00\x01b")
+        self.assertEqual(S.spell_keys(K.parse_keys("a b delete"), mark_edits=True), "ab\x01")
+        for steps in ([("type", "Shut the window"), ("keys", "home right right"), ("type", "down")],
+                      [("type", "please log in"), ("click", None), ("type", "often")]):
+            self.assertIsNone(self.run_steps(steps), steps)
+
+    def test_many_pieces_fall_back_to_names_put_together(self):
+        pieces = ["sh", "a", "b", "c", "ut", "d", "down /s"]
+        self.assertGreater(len(pieces), S.MAX_ORDER_SEGMENTS)
+        with self.assertRaises(S.SafetyError):
+            S.check_host_text("\x00".join(pieces))
+        self.assertTrue(S._assembles("shutdown", ["x", "sh", "ut", "down", "y"]))
+        self.assertTrue(S._assembles("stop-computer", ["mystop-", "comp", "uters"]))
+        self.assertFalse(S._assembles("shutdown", ["shutdown"]))  # one piece: the normal checks decide
+        self.assertFalse(S._assembles("shutdown", ["shu", "down"]))
+        # ordinary text after many clicks still passes, and stays quick
+        prose = "\x00".join("the quick brown fox jumps over the lazy dog and runs away".split())
+        t0 = time.monotonic()
+        S.check_host_text(prose)
+        S.check_host_text(("ab\x00" * 90)[-256:])
+        S.check_host_text(("abc\x00\x01\x01" * 40)[-256:])
+        self.assertLess(time.monotonic() - t0, 3.0)
+
+    def test_backspace_past_the_remembered_text(self):
+        steps = [("type", "shut"), ("type", "x" * 300)]
+        steps += [("keys", " ".join(["backspace"] * 30))] * 10
+        e = self.run_steps(steps + [("type", "down /s\n")])
+        self.assertIsNotNone(e)
+        self.assertIn("together with what was typed earlier", str(e))
+        self.assertIsNotNone(self.run_steps(steps + [("keys", "d o w n space slash l")]))
+        self.assertIsNotNone(self.run_steps(steps + [("type", "Computer -Force")]))   # Stop-Computer
+        self.assertIsNone(self.run_steps(steps + [("type", "Hello there\n")]))
+        # the cut mark is sticky, and is only set once text was really dropped
+        t = S.HostTypingTail()
+        t.add_text("x" * 300)
+        self.assertTrue(t.cut)
+        t.add(t.check_keys(K.parse_keys(" ".join(["backspace"] * 32))))
+        for _ in range(8):
+            t.add(t.check_keys(K.parse_keys(" ".join(["backspace"] * 32))))
+        self.assertEqual(t.text, S.CUT_MARK)
+        t = S.HostTypingTail()
+        t.add_text("ab")
+        self.assertFalse(t.cut)
+        self.assertEqual(t.check_keys(K.parse_keys("backspace backspace backspace c")), "c")
 
     def test_typing_tail_catches_commands_split_over_calls(self):
         t = S.HostTypingTail()
