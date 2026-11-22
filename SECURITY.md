@@ -263,8 +263,10 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
     game or tool console - run code without any shell window; **File Explorer's context menus** ("Open", "Open
     with" > another app, "Run with PowerShell", "Run as administrator", "Send to", "Open in Terminal" - the
     terminal itself is refused once it is in front, but the menu items are not) and a double-click or Enter on a
-    script file that already exists (its name typed nowhere) cannot be checked - the selected item of File
-    Explorer is not visible to Win32 - so a script that is already on disk can be started with the mouse; **a
+    script file that already exists - its name typed nowhere, or only a **prefix of it typed** as type-ahead in
+    the file list (`ru` + Enter selects and starts `run.bat`; only whole names ending in the extension are
+    refused) - cannot be checked: the selected item of File Explorer is not visible to Win32, so a script that is
+    already on disk can be started with the mouse or with type-ahead and Enter; **a
     drag of any file onto an interpreter in Explorer** (onto `python.exe`, `wscript.exe` or a shortcut to one, in
     a folder or on the desktop) runs that file whatever its name; the desktop's context menu (Explorer's own
     menus with Explorer or the desktop in front stay allowed); the Target field of a shortcut's Properties is a

@@ -31,6 +31,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
     notification area (`TrayNotifyWnd`, outside the `Start` child; `window_info_at` reports `tray_area`) are
     allowed, and so are clicks into the `explorer.exe` menu such a right-click opened (volume, network); the Start
     button and the rest of the taskbar stay refused.
+  - **Residual risk named**: Enter on a script already on disk also covers type-ahead of a prefix of its name
+    (`ru` + Enter starts `run.bat` - only whole names ending in the extension are refused).
 - **Threat model stated plainly** (README, README.ru, SECURITY, SKILL): host control, once the human allows it,
   lets Claude do what the user could do with mouse and keyboard; the host guards stop accidental damage and
   obvious model mistakes (typing into a shell, saving and launching scripts, power actions), not a determined

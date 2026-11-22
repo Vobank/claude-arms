@@ -223,7 +223,8 @@ Environment variables, read when the MCP server starts. Out-of-range numbers are
     Terminal, Run, Shut down), and no clicks into a taskbar / Start menu of Explorer - except right-clicks on the
     icons of the notification area (next to the clock) and clicks into the menu such a right-click opened.
   - **What the guards cannot see** (SECURITY.md has the full list): an Explorer context menu ("Open with",
-    "Run with PowerShell"), a double-click on a script that is already on disk, dragging any file onto an
+    "Run with PowerShell"), a double-click on a script that is already on disk (or Enter after typing the start of its name in
+    the file list), dragging any file onto an
     interpreter in Explorer, apps with their own run features (an editor's Run / Tasks, macros), terminals
     embedded in other apps, launchers not on the list. This is why untrusted work belongs in the parallel world.
   Do shell work in the parallel world. Only you can lift this, with `ARMS_ALLOW_HOST_SHELL=1` (dangerous; shown
