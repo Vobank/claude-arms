@@ -18,9 +18,10 @@ class FakeTree:
     ``dialog`` / ``base`` handles) that owns this dialog (GW_OWNER)."""
 
     def __init__(self, tree, title="Save As", texts=None, focused=None, process="notepad.exe", dialog=DIALOG,
-                 base=100, owner=None, files=None, folders=(L.DOCUMENTS,), hide_ext=True, known=None):
+                 base=100, owner=None, files=None, folders=(L.DOCUMENTS,), hide_ext=True, known=None, files_in=None):
         self.tree, self.title, self.process = tree, title, process
         self.files = list(files or [])  # names in every folder of ``folders`` (the fake file system)
+        self.files_in = dict(files_in or {})  # folder -> its own names (instead of ``files``)
         self.folders, self.hide_ext = set(folders), hide_ext
         self.known = dict(L.KNOWN_FOLDERS if known is None else known)  # the known folders by display name
         self.listed = []  # (folder, name) of every directory query
@@ -74,7 +75,8 @@ class FakeTree:
         self.listed.append((folder, name))
         if folder not in self.folders:
             return None
-        return [f for f in self.files if f.lower().startswith(name.lower() + ".")]
+        files = self.files_in.get(folder, self.files)
+        return [f for f in files if f.lower().startswith(name.lower() + ".")]
 
     def patches(self):
         return [mock.patch.object(WN, "_thread_process", lambda hwnd: (7, 42)),
@@ -267,6 +269,49 @@ class FileNameBoxLookupTest(unittest.TestCase):
         info = fake.info()
         self.assertEqual((info["folder"], info["named_files"], info["address"]), (None, None, "Address: Downloads"))
 
+    def test_merged_views_are_looked_up_in_every_folder(self):
+        """Review #13: a library view shows the files of all its locations and Desktop also those of the Public
+        Desktop - a bare name is looked up in each (the folder it saves into is the first); one that cannot be read
+        makes the view unknown."""
+        tree = L.VISTA_SAVE
+        edit = 100 + L.find(tree, "Edit", 1001)
+        crumb = 100 + L.find(tree, "ToolbarWindow32", 1001)
+        public = "C:\\Users\\Public\\Desktop"
+        known = dict(L.KNOWN_FOLDERS, **{"libraries\\documents": (L.DOCUMENTS, "D:\\Docs"),
+                                         "desktop": (L.DESKTOP, public)})
+        fake = FakeTree(tree, folders=(L.DOCUMENTS, "D:\\Docs", L.DESKTOP, public), known=known,
+                        files_in={L.DOCUMENTS: ["run.txt"], "D:\\Docs": ["run.bat"], L.DESKTOP: ["notes.txt"],
+                                  public: ["run.lnk"]})
+        for address, folders, named in (("Address: Libraries\\Documents", [L.DOCUMENTS, "D:\\Docs"],
+                                         ["run.txt", "run.bat"]),
+                                        ("Address: Desktop", [L.DESKTOP, public], ["run.lnk"])):
+            fake.listed.clear()
+            fake.texts = {edit: "run", crumb: address}
+            info = fake.info()
+            self.assertEqual((info["folder"], info["named_files"]), (folders[0], named), address)
+            self.assertEqual(fake.listed, [(f, "run") for f in folders], address)
+        # a name with a sub-folder is saved below the default save location only
+        fake.listed.clear()
+        fake.texts = {edit: "sub\\run", crumb: "Address: Libraries\\Documents"}
+        fake.folders.add(L.DOCUMENTS + "\\sub")
+        self.assertEqual(fake.info()["named_files"], [])
+        self.assertEqual(fake.listed, [(L.DOCUMENTS + "\\sub", "run")])
+        # one location that cannot be listed: the names are unknown (a bare name fails closed)
+        fake.folders.discard(L.DOCUMENTS + "\\sub")
+        fake.texts = {edit: "run", crumb: "Address: Libraries\\Documents"}
+        with mock.patch.object(fake, "named_files", lambda f, n: None if f == "D:\\Docs" else []):
+            self.assertIsNone(fake.info()["named_files"])
+        # one location that is no usable folder (network, removable, missing): the folder is unknown
+        fake.folders.discard(public)
+        fake.texts = {edit: "run", crumb: "Address: Desktop"}
+        info = fake.info()
+        self.assertEqual((info["folder"], info["named_files"], info["address"]), (None, None, "Address: Desktop"))
+        # more folders than a view may merge: unknown
+        many = tuple("C:\\L%d" % i for i in range(9))
+        fake = FakeTree(tree, folders=many, known={"libraries\\big": many})
+        fake.texts = {edit: "run", crumb: "Address: Libraries\\Big"}
+        self.assertIsNone(fake.info()["folder"])
+
     def test_a_prompt_owned_by_a_save_dialog_reports_its_owner(self):
         """Review #10: the 'Confirm Save As ... Replace?' prompt has no file name box of its own - the name box of
         the Save dialog that owns it (GW_OWNER) is read with it."""
@@ -399,11 +444,25 @@ class KnownFolderMapTest(unittest.TestCase):
             "desktop": "C:\\Users\\u\\OneDrive\\Desktop", "documents": "C:\\Users\\u\\Documents",
             "public documents": "C:\\Users\\Public\\Documents", "libraries\\documents": "c:\\users\\u\\documents",
             "libraries\\music": "D:\\Music", "vova vova": "C:\\Users\\u"})
+        # merged views: a tuple of paths (duplicates dropped); one folder missing - the view is left out
+        entries = [(["Desktop"], ("C:\\Users\\u\\Desktop", "C:\\Users\\Public\\Desktop\\")),
+                   (["Libraries\\Documents"], ("C:\\Users\\u\\Documents", "c:\\users\\u\\documents")),
+                   (["Libraries\\Music"], ("C:\\Users\\u\\Music", None)), (["Libraries\\Pictures"], ()),
+                   (["Libraries\\Videos"], tuple("C:\\V%d" % i for i in range(9))),
+                   (["Desktop"], ("C:\\Users\\u\\Desktop", "C:\\Users\\Public\\Desktop"))]  # the same view again
+        self.assertEqual(E.name_map(entries), {
+            "desktop": ("C:\\Users\\u\\Desktop", "C:\\Users\\Public\\Desktop"),
+            "libraries\\documents": "C:\\Users\\u\\Documents"})
+        # a name for a merged view and for one of its folders alone is ambiguous
+        self.assertEqual(E.name_map([(["Desktop"], ("C:\\D", "C:\\P")), (["Desktop"], "C:\\D")]), {})
 
-    def test_library_default_save_location(self):
+    def test_library_folders(self):
+        """Review #13: a library view merges the files of every location in it - all are read (the default save
+        location first); one location that cannot be resolved makes the library unknown."""
         from claude_arms import _exts_win32 as E
         def known(guid):
-            return {"FDD39AD0-238F-46AF-ADB4-6C85480369C7": "C:\\Users\\u\\Documents"}.get(guid.strip("{}").upper())
+            return {"FDD39AD0-238F-46AF-ADB4-6C85480369C7": "C:\\Users\\u\\Documents",
+                    "ED4824AF-DCE4-45A8-81E2-FC7965083634": "C:\\Users\\Public\\Documents"}.get(guid.strip("{}").upper())
 
         def lib(*locations):
             body = "".join(
@@ -413,11 +472,75 @@ class KnownFolderMapTest(unittest.TestCase):
                     'xmlns="http://schemas.microsoft.com/windows/2009/library"><searchConnectorDescriptionList>%s'
                     '</searchConnectorDescriptionList></libraryDescription>' % body)
         kf = "knownfolder:{FDD39AD0-238F-46AF-ADB4-6C85480369C7}"
-        self.assertEqual(E.library_save_folder(lib(("true", kf)), known), "C:\\Users\\u\\Documents")
-        self.assertEqual(E.library_save_folder(lib(("false", kf), ("true", "D:\\Docs")), known), "D:\\Docs")
+        pub = "knownfolder:{ED4824AF-DCE4-45A8-81E2-FC7965083634}"
+        self.assertEqual(E.library_folders(lib(("true", kf)), known), ("C:\\Users\\u\\Documents",))
+        self.assertEqual(E.library_folders(lib(("false", kf), ("true", "D:\\Docs")), known),
+                         ("D:\\Docs", "C:\\Users\\u\\Documents"))
+        self.assertEqual(E.library_folders(lib(("true", kf), ("false", pub), ("false", "D:\\Docs\\")), known),
+                         ("C:\\Users\\u\\Documents", "C:\\Users\\Public\\Documents", "D:\\Docs"))
+        no_url = lib(("true", kf)).replace("</searchConnectorDescriptionList>", "<searchConnectorDescription>"
+                                           "<isDefaultSaveLocation>false</isDefaultSaveLocation>"
+                                           "</searchConnectorDescription></searchConnectorDescriptionList>")
+        nine = lib(("true", kf), *[("false", "D:\\L%d" % i) for i in range(8)])
         for text in (lib(("false", kf)), lib(("true", kf), ("true", "D:\\Docs")), lib(("true", "\\\\server\\x")),
-                     lib(("true", "knownfolder:{00000000-0000-0000-0000-000000000000}")), lib(), "<not xml"):
-            self.assertIsNone(E.library_save_folder(text, known), text)
+                     lib(("true", "knownfolder:{00000000-0000-0000-0000-000000000000}")), lib(), "<not xml",
+                     lib(("true", kf), ("false", "\\\\server\\share")),  # a network location among them
+                     lib(("true", kf), ("false", "knownfolder:{00000000-0000-0000-0000-000000000000}")),
+                     no_url, nine):
+            self.assertIsNone(E.library_folders(text, known), text)
+
+    def test_known_folder_entries_merge_desktop_with_the_public_desktop(self):
+        """Review #13: the Desktop view also shows the Public Desktop's items - "Desktop" maps to both, and to
+        nothing if the Public Desktop cannot be read (fake shell calls)."""
+        from claude_arms import _exts_win32 as E
+        guids = dict(E.KNOWN_FOLDERS)
+        paths = {guids["Desktop"]: "C:\\Users\\u\\Desktop", guids["PublicDesktop"]: "C:\\Users\\Public\\Desktop"}
+        names = {guids["Desktop"]: ["Desktop", "Desktop"],
+                 guids["PublicDesktop"]: ["C:\\Users\\Public\\Desktop", "Public Desktop"]}
+        got = self._entries(E, paths, names)
+        self.assertEqual(E.name_map(got)["desktop"], ("C:\\Users\\u\\Desktop", "C:\\Users\\Public\\Desktop"))
+        self.assertEqual(E.name_map(got)["public desktop"], "C:\\Users\\Public\\Desktop")
+        del paths[guids["PublicDesktop"]]
+        self.assertNotIn("desktop", E.name_map(self._entries(E, paths, names)))
+
+    def _entries(self, E, paths, names):
+        """_read_known_folders with fake shell calls: ``paths`` (GUID -> known-folder path), ``names`` (GUID ->
+        display names)."""
+        import ctypes
+
+        class Fns:
+            def SHGetKnownFolderPath(self, g, flags, token, out):
+                text = str(uuid_of(g)).upper()
+                if text not in paths:
+                    return -1
+                out._obj.value = paths[text]
+                return 0
+
+            def SHGetKnownFolderIDList(self, g, flags, token, out):
+                text = str(uuid_of(g)).upper()
+                if text not in names:
+                    return -1
+                out._obj.value = 1 + list(names).index(text)
+                return 0
+
+            def SHGetNameFromIDList(self, pidl, sigdn, out):
+                text = list(names)[pidl.value - 1]
+                out._obj.value = names[text][0 if sigdn == E.SIGDN_DESKTOPABSOLUTEEDITING else 1]
+                return 0
+
+            def SHGetPathFromIDListW(self, pidl, buf):
+                return 0
+
+        class Ole:
+            def CoTaskMemFree(self, p):
+                pass
+
+        import uuid
+
+        def uuid_of(ref):
+            return uuid.UUID(bytes_le=bytes(ctypes.string_at(ctypes.addressof(ref._obj), 16)))
+        with mock.patch.object(E, "_shell_fns", lambda: (Fns(), Ole())):
+            return E._read_known_folders()
 
     @unittest.skipUnless(sys.platform == "win32", "Windows only")
     def test_known_folders_reads_absolute_paths(self):
@@ -426,7 +549,8 @@ class KnownFolderMapTest(unittest.TestCase):
         self.assertIsInstance(got, dict)
         for name, path in got.items():
             self.assertEqual(name, name.casefold())
-            self.assertTrue(len(path) > 2 and path[1] == ":" or path.startswith("\\\\"), path)
+            for p in (path,) if isinstance(path, str) else path:  # a merged view (library, Desktop): a tuple
+                self.assertTrue(len(p) > 2 and p[1] == ":" or p.startswith("\\\\"), p)
         if got:
             self.assertIs(E.known_folders(), got)  # read once per process
 

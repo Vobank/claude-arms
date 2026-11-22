@@ -14,8 +14,9 @@
   in time and cached for a moment (:func:`_bounded`).
 * :func:`known_folders` - the user's known folders (Desktop, Documents, Downloads ...) by the names a Save dialog's
   address bar shows for them ("Address: Downloads", the account name for the profile folder, "Libraries\\Documents"):
-  SHGetKnownFolderIDList + SHGetNameFromIDList, the path from SHGetKnownFolderPath (a library: its default save
-  location from its .library-ms file).
+  SHGetKnownFolderIDList + SHGetNameFromIDList, the path from SHGetKnownFolderPath. A view that merges several
+  folders maps to all of them: a library to every location in its .library-ms file (the default save location first),
+  Desktop to the user's Desktop and the Public Desktop.
 
 All only read. Any failure gives an empty / unknown answer (the fixed list in safety.py still applies; an unknown
 folder makes safety.py fail closed for a bare name).
@@ -30,7 +31,7 @@ import threading
 import time
 import uuid
 from ctypes import wintypes as W
-from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
 _ENV_KEY = r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"
 _ADVANCED_KEY = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced"
@@ -304,7 +305,11 @@ KNOWN_FOLDERS: Tuple[Tuple[str, str], ...] = (
     ("Screenshots", "B7BEDE81-DF94-4682-A7D8-57A52620B86F"),
     ("CameraRoll", "AB5FB87B-7CE2-4F83-915D-550846C9537B"),
 )
-# Libraries: their own path is a .library-ms file; files are saved into the library's default save location.
+# Views that merge several folders: Desktop also shows the items of the Public Desktop, so "Desktop" stands for both
+# (the user's Desktop first: files are saved there). A view whose extra folder cannot be read is left out (unknown).
+MERGED_VIEWS: Dict[str, Tuple[str, ...]] = {"Desktop": ("PublicDesktop",)}
+# Libraries: their own path is a .library-ms file; a library view shows the files of every location in it, and files
+# are saved into its default save location (:func:`library_folders`).
 KNOWN_LIBRARIES: Tuple[Tuple[str, str], ...] = (
     ("DocumentsLibrary", "7B0DB17D-9CD2-4A93-9733-46CC89022E7C"),
     ("MusicLibrary", "2112AB0A-C86A-4FFE-A368-0DE96E47012E"),
@@ -315,8 +320,9 @@ SIGDN_NORMALDISPLAY = 0
 SIGDN_DESKTOPABSOLUTEEDITING = ctypes.c_int(0x8004C000).value
 KNOWN_FOLDERS_TIMEOUT = 3.0  # seconds for building the map (once per process)
 KNOWN_FOLDERS_RETRY = 30.0  # seconds before a failed build is tried again
+MAX_VIEW_FOLDERS = 8  # folders one view (a library, Desktop) may merge; more: the view counts as unknown
 
-_known: Optional[Dict[str, str]] = None
+_known: Optional[Dict[str, "FolderPaths"]] = None
 _known_failed_at = 0.0
 _known_lock = threading.Lock()
 _known_building = False
@@ -336,32 +342,61 @@ def _looks_like_path(name: str) -> bool:
     return name.startswith(("\\", "/")) or (len(name) >= 2 and name[1] == ":")
 
 
-def name_map(entries: Iterable[Tuple[Sequence[str], Optional[str]]]) -> Dict[str, str]:
-    """Display name (case-folded) -> folder path from ``entries`` (names, path). Names that are empty or are paths
-    themselves (an address bar showing a path is read as a path) are skipped, and so are entries without a path; a
-    name given for two different paths is left out."""
-    out: Dict[str, str] = {}
+FolderPaths = Union[str, Tuple[str, ...]]  # one folder, or the folders a merged view (a library, Desktop) shows
+
+
+def _path_tuple(path) -> Optional[Tuple[str, ...]]:
+    """``path`` (a path or a sequence of paths) as a tuple of normalised paths without duplicates; None if it is
+    empty, holds more than :data:`MAX_VIEW_FOLDERS` paths or any of them is missing (that view cannot be read)."""
+    if isinstance(path, str):
+        path = (path,)
+    if not path or not isinstance(path, (list, tuple)) or len(path) > MAX_VIEW_FOLDERS:
+        return None
+    out: List[str] = []
+    for p in path:
+        if not isinstance(p, str) or not p:
+            return None
+        p = ntpath.normpath(p)
+        if p.casefold() not in [q.casefold() for q in out]:
+            out.append(p)
+    return tuple(out)
+
+
+def name_map(entries: Iterable[Tuple[Sequence[str], object]]) -> Dict[str, FolderPaths]:
+    """Display name (case-folded) -> folder path from ``entries`` (names, path); ``path`` may be a tuple of paths for
+    a view that merges several folders (a library's locations, Desktop with the Public Desktop) - then the value is
+    that tuple (the folder files are saved into first). Names that are empty or are paths themselves (an address bar
+    showing a path is read as a path) are skipped, and so are entries without a path or with a path that is missing
+    (:func:`_path_tuple`); a name given for two different paths is left out."""
+    out: Dict[str, FolderPaths] = {}
+    seen: Dict[str, Tuple[str, ...]] = {}
     clash = set()
     for names, path in entries:
-        if not path:
+        paths = _path_tuple(path)
+        if paths is None:
             continue
-        p = ntpath.normpath(path)
+        folded = tuple(p.casefold() for p in paths)
         for n in names:
             if not isinstance(n, str) or not n.strip() or _looks_like_path(n.strip()):
                 continue
             key = n.strip().casefold()
-            if key in out and out[key].lower() != p.lower():
+            if key in seen and seen[key] != folded:
                 clash.add(key)
-            out.setdefault(key, p)
+            if key not in seen:
+                seen[key] = folded
+                out[key] = paths[0] if len(paths) == 1 else paths
     for key in clash:
         del out[key]
     return out
 
 
-def library_save_folder(xml_text: str, known_path) -> Optional[str]:
-    """The default save location of a library from the text of its .library-ms file: the url of the one location
-    with isDefaultSaveLocation true - "knownfolder:{GUID}" (``known_path(guid)`` gives its path) or a path; None if
-    there is none, more than one, or it is something else (a network path ...)."""
+def library_folders(xml_text: str, known_path) -> Optional[Tuple[str, ...]]:
+    """The folders a library shows, from the text of its .library-ms file: the url of every location
+    (simpleLocation) - "knownfolder:{GUID}" (``known_path(guid)`` gives its path) or a drive path -, the default save
+    location (isDefaultSaveLocation true) first. None if there is no default save location or more than one, a
+    location has no url or one that cannot be resolved to a local drive path (a network path, an unknown known folder
+    ...), or there are more than :data:`MAX_VIEW_FOLDERS` locations: the library view merges files from all of them,
+    so one location that cannot be read makes the whole view unknown."""
     import xml.etree.ElementTree as ET
     try:
         root = ET.fromstring(xml_text)
@@ -371,21 +406,34 @@ def library_save_folder(xml_text: str, known_path) -> Optional[str]:
     def local(tag) -> str:
         return str(tag).rsplit("}", 1)[-1]
 
-    urls = []
+    def resolve(url: str) -> Optional[str]:
+        if url.lower().startswith("knownfolder:"):
+            got = known_path(url[len("knownfolder:"):].strip())
+        else:
+            got = url
+        if isinstance(got, str) and ntpath.isabs(got) and len(got) > 2 and got[1] == ":":
+            return got  # a drive path (no UNC)
+        return None
+
+    default: List[str] = []
+    others: List[str] = []
     for el in root.iter():
         if local(el.tag) != "searchConnectorDescription":
             continue
-        default = [c for c in el if local(c.tag) == "isDefaultSaveLocation"]
-        if not default or (default[0].text or "").strip().lower() != "true":
-            continue
-        urls += [u.text.strip() for loc in el if local(loc.tag) == "simpleLocation"
-                 for u in loc if local(u.tag) == "url" and u.text]
-    if len(urls) != 1:
+        urls = [u.text.strip() for loc in el if local(loc.tag) == "simpleLocation"
+                for u in loc if local(u.tag) == "url" and u.text and u.text.strip()]
+        if len(urls) != 1:
+            return None  # a location without a url (or with several): it cannot be read
+        path = resolve(urls[0])
+        if path is None:
+            return None
+        flag = [c for c in el if local(c.tag) == "isDefaultSaveLocation"]
+        (default if flag and (flag[0].text or "").strip().lower() == "true" else others).append(path)
+        if len(default) + len(others) > MAX_VIEW_FOLDERS:
+            return None
+    if len(default) != 1:
         return None
-    url = urls[0]
-    if url.lower().startswith("knownfolder:"):
-        return known_path(url[len("knownfolder:"):].strip())
-    return url if ntpath.isabs(url) and len(url) > 2 and url[1] == ":" else None  # a drive path (no UNC)
+    return _path_tuple(default + others)
 
 
 def _shell_fns():
@@ -408,8 +456,10 @@ def _shell_fns():
     return s32, ole
 
 
-def _read_known_folders() -> List[Tuple[List[str], Optional[str]]]:
-    """(names, path) of :data:`KNOWN_FOLDERS` and :data:`KNOWN_LIBRARIES`. Needs COM on the calling thread."""
+def _read_known_folders() -> List[Tuple[List[str], object]]:
+    """(names, path) of :data:`KNOWN_FOLDERS` and :data:`KNOWN_LIBRARIES`; for a view that merges several folders
+    (:data:`MERGED_VIEWS`, a library with more than one location) the path is a tuple of paths, with None in it for a
+    folder that cannot be read (name_map then leaves the view out). Needs COM on the calling thread."""
     s32, ole = _shell_fns()
 
     def known_path(text: str) -> Optional[str]:
@@ -443,10 +493,14 @@ def _read_known_folders() -> List[Tuple[List[str], Optional[str]]]:
         finally:
             ole.CoTaskMemFree(pidl)
 
-    out: List[Tuple[List[str], Optional[str]]] = []
-    for _, text in KNOWN_FOLDERS:
+    guids = dict(KNOWN_FOLDERS)
+    out: List[Tuple[List[str], object]] = []
+    for key, text in KNOWN_FOLDERS:
         names, pidl_path = names_and_pidl_path(text)
-        out.append((names, known_path(text) or pidl_path))  # FOLDERID_UsersFiles has no known-folder path
+        path: object = known_path(text) or pidl_path  # FOLDERID_UsersFiles has no known-folder path
+        if key in MERGED_VIEWS:
+            path = (path,) + tuple(known_path(guids[extra]) for extra in MERGED_VIEWS[key])
+        out.append((names, path))
     for _, text in KNOWN_LIBRARIES:
         names, _ = names_and_pidl_path(text)
         file = known_path(text)
@@ -454,17 +508,17 @@ def _read_known_folders() -> List[Tuple[List[str], Optional[str]]]:
         if file and file.lower().endswith(".library-ms"):
             try:
                 with open(file, "r", encoding="utf-8-sig") as f:
-                    path = library_save_folder(f.read(1 << 20), known_path)
+                    path = library_folders(f.read(1 << 20), known_path)
             except (OSError, UnicodeDecodeError, ValueError):
                 path = None
         out.append((names, path))
     return out
 
 
-def _build_known_folders() -> Optional[Dict[str, str]]:
+def _build_known_folders() -> Optional[Dict[str, FolderPaths]]:
     """:func:`name_map` of the known folders, read on a thread of its own (COM is initialised there, never on the
     caller's thread) within :data:`KNOWN_FOLDERS_TIMEOUT`; None if that failed or took too long."""
-    box: List[Dict[str, str]] = []
+    box: List[Dict[str, FolderPaths]] = []
 
     def run() -> None:
         try:
@@ -484,9 +538,9 @@ def _build_known_folders() -> Optional[Dict[str, str]]:
     return box[0] if box else None
 
 
-def known_folders() -> Dict[str, str]:
+def known_folders() -> Dict[str, FolderPaths]:
     """The user's known folders by the names a file dialog's address bar may show for them (case-folded name ->
-    path), read once per process; {} if they cannot be read (tried again after :data:`KNOWN_FOLDERS_RETRY` s)."""
+    path, or a tuple of paths for a view that merges several folders: :func:`name_map`), read once per process; {} if they cannot be read (tried again after :data:`KNOWN_FOLDERS_RETRY` s)."""
     global _known, _known_failed_at, _known_building
     if sys.platform != "win32":
         return {}

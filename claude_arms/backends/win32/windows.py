@@ -6,7 +6,7 @@ import ctypes
 import ntpath
 import time
 from ctypes import wintypes as W
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple, Union
 
 from . import api
 from .inputs import nudge_foreground_lock
@@ -242,7 +242,7 @@ def _hide_ext() -> Optional[bool]:
     return _exts_win32.hide_file_ext()
 
 
-def _known_folders() -> Dict[str, str]:
+def _known_folders() -> Dict[str, Union[str, Tuple[str, ...]]]:
     return _exts_win32.known_folders()
 
 
@@ -261,34 +261,51 @@ def _address_candidates(text: str) -> List[str]:
     return [c for c in out if c]
 
 
-def _address_folder(text: Optional[str]) -> Optional[str]:
-    """The folder in an address bar's text: "Address: C:\\x" (the prefix is localised, so the text after the first
-    ": " or full-width "：") or the bare path; or a known folder shown by its name ("Address: Downloads", the account
-    name for the profile folder, "Libraries\\Documents": :func:`_known_folders`). None unless that is an existing
-    local folder (:func:`_usable_folder`)."""
+def _address_folders(text: Optional[str]) -> Optional[List[str]]:
+    """The folders shown for an address bar's text: "Address: C:\\x" (the prefix is localised, so the text after the
+    first ": " or full-width "：") or the bare path; or a known folder shown by its name ("Address: Downloads", the
+    account name for the profile folder: :func:`_known_folders`) - for a view that merges several folders (a library
+    such as "Libraries\\Documents": all its locations, the default save location first; "Desktop": the user's Desktop
+    and the Public Desktop) all of them. None unless each is an existing local folder (:func:`_usable_folder`, bounded
+    per folder): one folder of a merged view that cannot be read makes the view unknown."""
     if not isinstance(text, str):
         return None
     cands = _address_candidates(text)
     for cand in cands:
         if _usable_folder(cand):
-            return ntpath.normpath(cand)
+            return [ntpath.normpath(cand)]
     known = None
     for cand in cands:
         if ntpath.isabs(cand) or (len(cand) >= 2 and cand[1] == ":"):
             continue  # a path that is not a usable folder is not looked up by name
         if known is None:
             known = _known_folders()
-        path = known.get(cand.casefold())
-        if path and _usable_folder(path):
-            return ntpath.normpath(path)
+        got = known.get(cand.casefold())
+        paths = [got] if isinstance(got, str) else list(got) if isinstance(got, (list, tuple)) else []
+        if (paths and len(paths) <= _exts_win32.MAX_VIEW_FOLDERS
+                and all(isinstance(p, str) and p and _usable_folder(p) for p in paths)):
+            return [ntpath.normpath(p) for p in paths]
     return None
 
 
-def _save_folder(dialog, controls: List[Tuple[int, str, int]]) -> Tuple[Optional[str], Optional[str]]:
-    """The folder a Vista-style file dialog shows - from the text of its address bar's breadcrumb (ToolbarWindow32
-    1001 under "Address Band Root"), else the address bar's edit box if it is open (:func:`_address_folder`) - and
-    the first address text read (None if none could be read). The folder is None if no text names an existing local
-    folder (old-style dialogs show only a folder name; "This PC", network places have no local path)."""
+def _named_in(folders: List[str], name: str) -> Optional[List[str]]:
+    """The files ``<name>.*`` in all of ``folders`` (one bounded directory query each, :func:`_named_files`); None if
+    any of them cannot be listed."""
+    out: List[str] = []
+    for folder in folders:
+        got = _named_files(folder, name)
+        if got is None:
+            return None
+        out.extend(f for f in got if f not in out)
+    return out
+
+
+def _save_folder(dialog, controls: List[Tuple[int, str, int]]) -> Tuple[Optional[List[str]], Optional[str]]:
+    """The folders a Vista-style file dialog shows - from the text of its address bar's breadcrumb (ToolbarWindow32
+    1001 under "Address Band Root"), else the address bar's edit box if it is open (:func:`_address_folders`; the
+    folder files are saved into first) - and the first address text read (None if none could be read). The folders
+    are None if no text names existing local folders (old-style dialogs show only a folder name; "This PC", network
+    places have no local path)."""
     crumbs, edits = [], []
     for h, c, i in controls:
         cl = c.lower()
@@ -301,18 +318,20 @@ def _save_folder(dialog, controls: List[Tuple[int, str, int]]) -> Tuple[Optional
         text = _control_text(h)
         if shown is None and isinstance(text, str) and text.strip():
             shown = text.strip()[:200]
-        folder = _address_folder(text)
-        if folder:
-            return folder, shown
+        folders = _address_folders(text)
+        if folders:
+            return folders, shown
     return None, shown
 
 
 def _disk_facts(dialog, controls: List[Tuple[int, str, int]], filename: str) -> Dict:
-    """For a Save dialog whose name box shows ``filename``: ``folder`` (:func:`_save_folder`), ``hide_ext``
-    (HideFileExt) and ``named_files`` - the names of the files ``<name>.*`` next to where it would be saved (one
-    directory query; None if the folder is unknown or they cannot be listed, [] if there is nothing to look up);
-    when the folder is unknown also ``address``: the address bar's text (None if it could not be read)."""
-    folder, shown = _save_folder(dialog, controls)
+    """For a Save dialog whose name box shows ``filename``: ``folder`` (where it saves: :func:`_save_folder`),
+    ``hide_ext`` (HideFileExt) and ``named_files`` - the names of the files ``<name>.*`` the dialog shows for the
+    name: next to where it would be saved, and for a bare name in a merged view (a library, Desktop) in every folder
+    of it (one directory query each; None if a folder is unknown or cannot be listed, [] if there is nothing to look
+    up); when the folder is unknown also ``address``: the address bar's text (None if it could not be read)."""
+    folders, shown = _save_folder(dialog, controls)
+    folder = folders[0] if folders else None
     facts: Dict = {"folder": folder, "hide_ext": _hide_ext(), "named_files": None}
     if folder is None:
         facts["address"] = shown
@@ -327,8 +346,11 @@ def _disk_facts(dialog, controls: List[Tuple[int, str, int]], filename: str) -> 
     else:
         return facts
     where, base = ntpath.split(full)
-    if base and where and (where == folder or _usable_folder(where)):
-        facts["named_files"] = _named_files(where, base)
+    if base and where:
+        if folders and where == folder:
+            facts["named_files"] = _named_in(folders, base)
+        elif _usable_folder(where):
+            facts["named_files"] = _named_files(where, base)
     return facts
 
 

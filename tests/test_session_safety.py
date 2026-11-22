@@ -1376,6 +1376,39 @@ class HostShellRuleTest(Base):
             show(address, [], name="run.txt")  # with an extension it is the name typed: fine
             s.call("press_keys", {"keys": "enter", "screenshot": False})
 
+    @unittest.skipUnless(os.name == "nt", "the Win32 window_info is read on a fake window tree (Windows only)")
+    def test_a_bare_name_in_a_library_or_desktop_is_looked_up_in_every_folder_shown(self):
+        """Review #13: a library view merges the files of all its locations, and Desktop shows the Public Desktop's
+        items too - run.bat in a location that is not the default save location (or on the Public Desktop) is
+        refused; a location that cannot be read fails closed (fake window tree and file system)."""
+        from tests.test_win32_window_info import FakeTree
+        s = self.host_session(ARMS_RATE_LIMIT="6000", ARMS_RATE_BURST="1000")
+        tree = L.VISTA_SAVE
+        edit = 100 + L.find(tree, "Edit", 1001)
+        crumb = 100 + L.find(tree, "ToolbarWindow32", 1001)
+        view = 100 + L.find(tree, "SHELLDLL_DefView", 1121) + 1
+        public = "C:\\Users\\Public\\Desktop"
+        known = dict(L.KNOWN_FOLDERS, **{"libraries\\documents": (L.DOCUMENTS, "D:\\Docs"),
+                                         "desktop": (L.DESKTOP, public)})
+
+        def show(address, files_in, folders=(L.DOCUMENTS, "D:\\Docs", L.DESKTOP, public)):
+            info = FakeTree(tree, texts={edit: "run", crumb: address}, focused=view, folders=folders, known=known,
+                            files_in=files_in).info()
+            self.host.fg_info = info
+            self.host.point_info = lambda x, y, i=info: i
+            return info
+
+        for address, extra in (("Address: Libraries\\Documents", "D:\\Docs"), ("Address: Desktop", public)):
+            default = L.DOCUMENTS if "Libraries" in address else L.DESKTOP
+            show(address, {default: ["run.txt"], extra: ["notes.txt"]})
+            s.call("click", {"x": 400, "y": 300, "screenshot": False})  # no script of that name anywhere: fine
+            show(address, {default: ["run.txt"], extra: ["run.bat"]})
+            self.refused(s, "click", {"x": 400, "y": 300}, "the file 'run.bat'")
+            self.refused(s, "press_keys", {"keys": "enter"}, "the file 'run.bat'")
+            # the other folder cannot be read (network, removable, missing): the bare name fails closed
+            show(address, {default: ["run.txt"]}, folders=(default,))
+            self.refused(s, "click", {"x": 400, "y": 300}, "shows 'run' - a name without an extension")
+
     def test_images_opened_by_windows_photo_viewer_may_be_saved(self):
         """Review #10: with Windows Photo Viewer as the default for .png (rundll32 PhotoViewer.dll,ImageView_Fullscreen)
         Paint may still save screenshot.png; a rundll32 handler that runs something (Control_RunDLL) still counts."""
