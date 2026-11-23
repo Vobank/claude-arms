@@ -143,6 +143,9 @@ VariantClear = _oleaut32.VariantClear
 VariantClear.restype, VariantClear.argtypes = ctypes.c_long, [ctypes.POINTER(VARIANT)]
 SafeArrayGetDim = _oleaut32.SafeArrayGetDim
 SafeArrayGetDim.restype, SafeArrayGetDim.argtypes = W.UINT, [ctypes.c_void_p]
+SafeArrayGetVartype = _oleaut32.SafeArrayGetVartype
+SafeArrayGetVartype.restype = ctypes.c_long
+SafeArrayGetVartype.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ushort)]
 SafeArrayGetLBound = _oleaut32.SafeArrayGetLBound
 SafeArrayGetLBound.restype = ctypes.c_long
 SafeArrayGetLBound.argtypes = [ctypes.c_void_p, W.UINT, ctypes.POINTER(ctypes.c_long)]
@@ -228,9 +231,14 @@ def _cached_hwnd(el: int) -> int:
 
 
 def _safearray_ints(psa: int) -> Optional[List[int]]:
-    """The ints of a one-dimensional SAFEARRAY of 32-bit ints (1..MAX_RUNTIME_ID of them); the array stays the caller's."""
+    """The ints of a one-dimensional SAFEARRAY of 32-bit ints (1..MAX_RUNTIME_ID of them); the array stays the caller's.
+    Fails closed (None) for any other element type."""
     lo, hi = ctypes.c_long(), ctypes.c_long()
-    if SafeArrayGetDim(psa) != 1 or SafeArrayGetLBound(psa, 1, ctypes.byref(lo)) < 0 or             SafeArrayGetUBound(psa, 1, ctypes.byref(hi)) < 0:
+    vt = ctypes.c_ushort()
+    if (SafeArrayGetDim(psa) != 1
+            or SafeArrayGetVartype(psa, ctypes.byref(vt)) < 0 or vt.value != VT_I4
+            or SafeArrayGetLBound(psa, 1, ctypes.byref(lo)) < 0
+            or SafeArrayGetUBound(psa, 1, ctypes.byref(hi)) < 0):
         return None
     n = hi.value - lo.value + 1
     if not 0 < n <= MAX_RUNTIME_ID:
@@ -409,10 +417,10 @@ def _masked(ids: Optional[List[int]]) -> Optional[tuple]:
     return tuple(v & 0xFFFFFFFF for v in ids) if ids else None
 
 
-def point_matches_on_thread(x: int, y: int, runtime_id: List[int], timeout: float) -> bool:
+def point_matches_on_thread(x: int, y: int, runtime_id: List[int], timeout: float, exact: bool = False) -> bool:
     """Whether the element UI Automation finds at the screen point (x, y) (IUIAutomation::ElementFromPoint) IS the
     element with ``runtime_id`` or a descendant of it (its parents, by the control-view walker, are followed at most
-    :data:`MAX_POINT_DEPTH` times). Runs on the calling thread (COM initialised here); every COM pointer is released.
+    :data:`MAX_POINT_DEPTH` times); with ``exact`` only the element itself counts. Runs on the calling thread (COM initialised here); every COM pointer is released.
     Any failure raises :class:`BackendError` - the caller refuses."""
     want = _masked(runtime_id)
     if not want:
@@ -433,6 +441,8 @@ def point_matches_on_thread(x: int, y: int, runtime_id: List[int], timeout: floa
                 raise BackendError("UI Automation: could not read the identity of the element at the point")
             if got == want:
                 return True
+            if exact:
+                return False
             child, cur = cur, 0  # released below, whatever GetParentElement does
             try:
                 cur = _out_ptr(walker, IUIAUTOMATIONTREEWALKER, "GetParentElement", child,
@@ -447,6 +457,7 @@ def point_matches_on_thread(x: int, y: int, runtime_id: List[int], timeout: floa
             _CoUninitialize()
 
 
-def run_point_check(x: int, y: int, runtime_id: List[int], timeout: float = POINT_TIMEOUT) -> bool:
+def run_point_check(x: int, y: int, runtime_id: List[int], timeout: float = POINT_TIMEOUT,
+                    exact: bool = False) -> bool:
     """:func:`point_matches_on_thread` on a worker thread with a hard timeout (the same runner as the walk)."""
-    return bool(_RUNNER.run(lambda: point_matches_on_thread(x, y, runtime_id, timeout), timeout))
+    return bool(_RUNNER.run(lambda: point_matches_on_thread(x, y, runtime_id, timeout, exact), timeout))

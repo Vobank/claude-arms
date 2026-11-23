@@ -177,7 +177,7 @@ the shifted positions of list boxes and tabs cannot redirect it): pass it to `cl
 to that very element, or is refused if it is gone or changed; an `index` needs `expected_name`, and a search by name
 or type that was cut short by errors, time, the element budget or depth never clicks (an `id` or `index` click names
 its element exactly: only errors, time and the budget refuse it). A click only goes ahead if the window at that point
-is the listed window itself, or - for an element that lives in it - one of its own popups (an owned window, a combo box drop-down or a menu), and just before it UI Automation is asked which element is at that point (`ElementFromPoint`): it must be the target or inside it, so a sibling control, a web modal or a cookie banner over a still-listed element refuses the click (no answer refuses too; the world's agent does the same check). Standard library only (raw ctypes COM calls to `IUIAutomation`), in the world and on the host. Details:
+is the listed window itself, or - for an element that lives in it - one of its own popups (an owned window, a combo box drop-down or a menu), and just before it UI Automation is asked which element is at that point (`ElementFromPoint`): it must be the target (or, for a leaf-like target, inside it), so a sibling control, a web modal or a cookie banner over a still-listed element refuses the click (no answer refuses too; the world's agent does the same check). For container types (Document, Pane, Group, List, Tree, Table, DataGrid, Custom, Window) it must be the container itself, so click a specific child instead; a name / index click on an element without a RuntimeId is refused. Standard library only (raw ctypes COM calls to `IUIAutomation`), in the world and on the host. Details:
 [SECURITY.md](SECURITY.md#defenses) ("UI elements").
 
 ## Configuration
@@ -294,7 +294,7 @@ value is reported in `world_status` and the default is used instead.
 python -m unittest discover -s tests -t .
 ```
 
-469 tests, fake backends only (nothing touches the real mouse, keyboard or power state, and no real dialog is
+474 tests, fake backends only (nothing touches the real mouse, keyboard or power state, and no real dialog is
 shown). CI runs them on Windows and Ubuntu with Python 3.9 and 3.13; the tests that need Windows (Windows Sandbox
 preparation, the `.cmd` launcher) skip themselves on Ubuntu.
 

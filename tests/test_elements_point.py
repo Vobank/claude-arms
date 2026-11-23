@@ -49,12 +49,40 @@ class PointCheckTest(Base, Clicks):
         self.s.call("click_element", {"id": self.ids()["Over"], "screenshot": False})
         self.assertEqual(len(self.clicks(self.world.be)), 1)
 
-    def test_a_descendant_at_the_point_is_allowed(self):
-        # the group's center is covered by its own child: the element at the point is below the target
+    def test_a_descendant_at_a_leaf_targets_point_is_allowed(self):
+        # a button whose center is covered by its own child: the element at the point is below the target
+        tree = [{"name": "Btn", "control_type": 50000, "rect": [300, 500, 200, 60],
+                 "children": [row("Inner", 310, rect=[300, 500, 200, 60])]}]
+        self.world.be.ui = {101: window(NOTEPAD, children=tree)}
+        btns = listing(self.s.call("list_elements", {"name": "Btn"}))
+        self.s.call("click_element", {"id": btns[0]["id"], "screenshot": False})
+        self.assertEqual(len(self.clicks(self.world.be)), 1)
+
+    def test_a_container_is_refused_when_something_inside_it_is_at_the_point(self):
+        # round 6: a cookie banner inside a Document / Pane / Group is a descendant, so it passed before
         self.world.be.ui[101]["tree"][2]["children"][0]["rect"] = [300, 500, 200, 60]
         groups = listing(self.s.call("list_elements", {"control_type": "Group"}))
-        self.s.call("click_element", {"id": groups[0]["id"], "screenshot": False})
+        with self.assertRaises(ToolError) as cm:
+            self.s.call("click_element", {"id": groups[0]["id"], "screenshot": False})
+        self.assertIn("specific child element", str(cm.exception))
+        self.assertFalse(self.clicks(self.world.be))
+
+    def test_a_container_that_is_itself_at_the_point_is_clicked(self):
+        groups = listing(self.s.call("list_elements", {"control_type": "Group"}))
+        self.s.call("click_element", {"id": groups[0]["id"], "screenshot": False})  # the child lies elsewhere
         self.assertEqual(len(self.clicks(self.world.be)), 1)
+
+    def test_the_world_checks_again_after_the_rate_limiter(self):
+        ids = self.ids()
+        calls = []
+        orig = FakeBackend.element_at_point_matches
+
+        def count(be, *a, **k):
+            calls.append(1)
+            return orig(be, *a, **k)
+        with mock.patch.object(FakeBackend, "element_at_point_matches", count):
+            self.s.call("click_element", {"id": ids["Over"], "screenshot": False})
+        self.assertEqual(len(calls), 2)
 
     def test_a_failing_check_refuses(self):
         ids = self.ids()
@@ -83,6 +111,45 @@ class PointCheckTest(Base, Clicks):
         ids = {e["name"]: e["id"] for e in listing(s.call("list_elements", {"control_type": "Button"}))}
         with self.assertRaises(ToolError):
             s.call("click_element", {"id": ids["Under"], "screenshot": False})
+        self.assertFalse(self.clicks(self.host))
+
+    def host_with_tree(self):
+        self.host.ui = {101: window(NOTEPAD, children=overlap_tree())}
+        s = self.session(ARMS_ALLOW_HOST="1", ARMS_TARGET="host")
+        s.call("screenshot", {})
+        ids = {e["name"]: e["id"] for e in listing(s.call("list_elements", {"control_type": "Button"}))}
+        return s, ids
+
+    def test_the_window_is_judged_after_a_slow_point_check(self):
+        s, ids = self.host_with_tree()
+        orig = FakeBackend.element_at_point_matches
+
+        def slow_then_covered(be, *a, **k):
+            r = orig(be, *a, **k)  # the (slow) UI Automation call; meanwhile another window opens over the point
+            be.point_info = lambda x, y: dict(NOTEPAD, handle=999, title="Other")
+            return r
+        with mock.patch.object(FakeBackend, "element_at_point_matches", slow_then_covered):
+            with self.assertRaises(ToolError) as cm:
+                s.call("click_element", {"id": ids["Over"], "screenshot": False})
+        self.assertIn("covered by another window", str(cm.exception))
+        self.assertFalse(self.clicks(self.host))
+
+    def test_human_input_during_the_point_check_stops_the_click(self):
+        s, ids = self.host_with_tree()
+        orig = FakeBackend.element_at_point_matches
+
+        calls = []
+
+        def human_moves(be, *a, **k):
+            r = orig(be, *a, **k)
+            calls.append(1)
+            if len(calls) == 2:  # the check after the rate limiter and the human yield: right before the click
+                be.human_typing = True
+            return r
+        with mock.patch.object(FakeBackend, "element_at_point_matches", human_moves):
+            with self.assertRaises(ToolError) as cm:
+                s.call("click_element", {"id": ids["Over"], "screenshot": False})
+        self.assertIn("STOPPED", str(cm.exception))
         self.assertFalse(self.clicks(self.host))
 
     def test_the_id_carries_its_runtime_id(self):

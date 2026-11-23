@@ -592,11 +592,18 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
   box over a previously listed element - is "covered by another window" (named in the refusal, so it can be listed
   and decided on); an unknown element window gets no popup allowance; a popup of another process never does.
   **Point check:** a sibling control of the SAME window (or a web modal / cookie banner) can still be drawn over
-  the element, which the window checks cannot see. So just before the click (and again after the rate limiter on the
-  host) the backend asks UI Automation for the element at the click point (`IUIAutomation::ElementFromPoint`, the
+  the element, which the window checks cannot see. So just before the click (and again after the rate limiter, on the
+  host and in the world) the backend asks UI Automation for the element at the click point (`IUIAutomation::ElementFromPoint`, the
   POINT passed by value) and walks up its control-view parents (`IUIAutomationTreeWalker::GetParentElement`, at most
   25 levels), comparing RuntimeIds with the target's (taken from the id): the element at the point must BE the target or
-  a descendant of it. It runs on the same bounded worker thread as the walk (hard timeout, 3 s), releases every COM
+  a descendant of it - except for container control types (Document, Pane, Group, List, Tree, Table, DataGrid, Custom,
+  Window), where it must be the container itself (a cookie banner inside a Document is a descendant, so a container
+  click that lands on one is refused: "click a specific child element instead"). This check runs FIRST; only then is
+  the window under the point (and the foreground window) read, so the covered-window comparison and the shell /
+  taskbar pointer rules judge a fresh snapshot, and right before SendInput the fail-safe and the human-yield
+  (input-tick comparison) are checked once more, so the gap between the last check and the click stays microseconds.
+  The world's guest has no "window at a point" call, so the covered-top-level-window check is not made there; only
+  this element point check is. It runs on the same bounded worker thread as the walk (hard timeout, 3 s), releases every COM
   pointer, and fails closed: a COM failure, a timeout, an unreadable identity, a backend without the call or a
   malformed guest answer refuses the click. The world's agent offers the same check (`POST /v1/element_at_point`,
   authenticated like `/v1/elements`); the tool layer accepts only a plain `true`. Nothing is invoked,

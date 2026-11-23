@@ -238,7 +238,7 @@ class FakeBackend(Backend):
         res["window"] = {k: info.get(k) for k in ("handle", "title", "process", "class", "pid", "rect")}
         return res
 
-    def element_at_point_matches(self, runtime_id, x: int, y: int) -> bool:
+    def element_at_point_matches(self, runtime_id, x: int, y: int, exact: bool = False) -> bool:
         """The element at (x, y) is the topmost one whose rectangle holds the point (later siblings are drawn over
         earlier ones, children over their parent) in the windows whose tree holds ``runtime_id``; true if it is that
         element or below it. ``ui_point_error``: tests make the check fail (COM failure)."""
@@ -255,11 +255,12 @@ class FakeBackend(Backend):
         def hit(nodes, under: bool):
             top = None  # (is_under_target) of the topmost hit among these siblings
             for n in nodes:
-                mine = under or rid(n) == want
+                mine = rid(n) == want or (under and not exact)
                 if rid(n) == want:
                     found.append(True)
                 r = n.get("rect")
-                inside = isinstance(r, (list, tuple)) and len(r) == 4 and r[0] <= x < r[0] + r[2] and                     r[1] <= y < r[1] + r[3]
+                inside = (isinstance(r, (list, tuple)) and len(r) == 4
+                          and r[0] <= x < r[0] + r[2] and r[1] <= y < r[1] + r[3])
                 below = hit(n.get("children") or [], mine)
                 if below is not None:
                     top = below

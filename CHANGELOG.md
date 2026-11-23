@@ -6,6 +6,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Fixed (UI elements, round 6; 474 tests)
+- `click_element`: the UI Automation point check now runs first and the window under the point / foreground window are
+  read afterwards, so the covered-window compare and the shell / taskbar pointer rules judge a fresh snapshot; the
+  fail-safe and the human-yield are checked once more right before SendInput. The point check is repeated after the
+  rate limiter in every case (host with the shell rule off, and the world), not only on the host.
+- Clicking a container (Document, Pane, Group, List, Tree, Table, DataGrid, Custom, Window) now needs the element at
+  the point to be the container itself (a cookie banner inside a Document is a descendant and passed before); the
+  refusal says to click a specific child element. New `exact` flag of `element_at_point_matches` (guest route too).
+- `_safearray_ints` checks the array's element type (VT_I4) and fails closed otherwise; formatting restored in the fake
+  backend and `_safearray_ints`.
+- Docs: the world has no "window at a point" call, so only the element point check applies there.
+- Name / index clicks on elements that have no RuntimeId are now refused (their click point cannot be checked); click by
+  coordinates after a screenshot instead.
+
 ### Fixed (UI elements, round 5; 469 tests)
 - `click_element` now checks the click point with UI Automation: just before the click `ElementFromPoint` must return
   the target element or one of its descendants (RuntimeId comparison, walking up at most 25 control-view parents), so a

@@ -1841,6 +1841,19 @@ class HostGuard:
             self.baseline = now
             raise SafetyError(self._human_message())
 
+    def human_since_check(self) -> Optional[str]:
+        """The reason to stop if foreign input arrived since :meth:`before_action` took the baseline (a cheap tick
+        comparison, no waiting; the baseline is left alone so that the abort path keeps the activity pending). Called
+        right before a click's SendInput, after checks that may have taken seconds."""
+        if not self.yield_to_human or self.baseline is None:
+            return None
+        try:
+            if self.probe.last_input_tick() != self.baseline:
+                return "keyboard/mouse input that did not come from claude-arms (a human is using this PC)"
+        except Exception:
+            return None
+        return None
+
     @staticmethod
     def _human_message() -> str:
         return ("a human is using this PC: mouse/keyboard input that did not come from claude-arms happened "

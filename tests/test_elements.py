@@ -388,7 +388,7 @@ class Win32LayoutTest(unittest.TestCase):
         cleared = []
 
         def run(vt=WU.VT_ARRAY | WU.VT_I4, ptr=0x1000, dim=1, lo=0, hi=2, values=(7, -2, 0xfffffffc - (1 << 32)),
-                get_hr=0, elem_hr=0):
+                get_hr=0, elem_hr=0, elem_vt=None):
             def vcall(el, idx, argtypes, prop, ref):
                 var = ref._obj
                 var.vt, var.data[0] = vt, ptr
@@ -398,6 +398,8 @@ class Win32LayoutTest(unittest.TestCase):
                 out._obj.value = values[idx._obj.value - lo] if elem_hr >= 0 else 0
                 return elem_hr
             patches = [mock.patch.object(WU, "vcall", vcall), mock.patch.object(WU, "SafeArrayGetDim", lambda psa: dim),
+                       mock.patch.object(WU, "SafeArrayGetVartype",
+                                         lambda psa, out: (setattr(out._obj, "value", elem_vt or WU.VT_I4), 0)[1]),
                        mock.patch.object(WU, "SafeArrayGetLBound", lambda psa, d, out: (setattr(out._obj, "value", lo), 0)[1]),
                        mock.patch.object(WU, "SafeArrayGetUBound", lambda psa, d, out: (setattr(out._obj, "value", hi), 0)[1]),
                        mock.patch.object(WU, "SafeArrayGetElement", get_element),
@@ -413,7 +415,7 @@ class Win32LayoutTest(unittest.TestCase):
         self.assertEqual(len(cleared), 1)
         self.assertEqual(run(lo=1, hi=3), [7, -2, -4])  # a non-zero lower bound
         for bad in ({"vt": 8}, {"ptr": 0}, {"dim": 2}, {"lo": 0, "hi": -1}, {"hi": WU.MAX_RUNTIME_ID + 1,
-                    "values": tuple(range(40))}, {"elem_hr": -1}):
+                    "values": tuple(range(40))}, {"elem_hr": -1}, {"elem_vt": 8}):  # 8: a BSTR array
             before = len(cleared)
             self.assertIsNone(run(**bad), bad)
             self.assertEqual(len(cleared), before + 1, bad)  # cleared on every path after a successful get

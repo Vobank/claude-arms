@@ -223,7 +223,10 @@ def r_element_at_point(g: "Guest", body: Dict) -> Dict:
     x, y = body.get("x"), body.get("y")
     if not (ok_int(x) and ok_int(y) and abs(x) < 1 << 24 and abs(y) < 1 << 24):
         raise BadRequest("x and y must be integers")
-    return {"match": bool(g.backend.element_at_point_matches(rid, x, y))}
+    exact = body.get("exact", False)
+    if not isinstance(exact, bool):
+        raise BadRequest("exact must be a boolean")
+    return {"match": bool(g.backend.element_at_point_matches(rid, x, y, exact=exact))}
 
 
 def r_shutdown(g: "Guest", body: Dict) -> Dict:

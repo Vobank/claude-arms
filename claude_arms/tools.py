@@ -20,7 +20,11 @@ from typing import Any, Callable, Dict, List, Optional
 from . import consent
 from . import keys as K
 from . import uia
-from .backends.base import BUTTONS, Backend, BackendError, BackendUnavailable, InputAborted, Refused
+from .backends.base import BUTTONS, Backend, BackendError, BackendUnavailable, InputAborted, Refused, check_abort
+
+# Control types whose subtree can hold an overlay (a cookie banner inside a Document): click_element on one needs the
+# element at the click point to be the container itself.
+CONTAINER_TYPES = frozenset(("Document", "Pane", "Group", "List", "Tree", "Table", "DataGrid", "Custom", "Window"))
 from .config import Config, valid_hotkey
 from .geometry import GeometryError, Rect, View, full_view, zoom_view
 from .sanitize import clean
@@ -749,12 +753,14 @@ class Session:
         return self._click_at("click", args, px, py, "at (%g, %g)" % (x, y), button, count, mods)
 
     def _click_at(self, tool: str, args: Dict, px: int, py: int, where: str, button: str, count: int,
-                  mods: List[str], also: Optional[Callable[[Optional[Dict]], None]] = None) -> List[Dict]:
+                  mods: List[str], also: Optional[Callable[[Optional[Dict]], None]] = None,
+                  pre: Optional[Callable[[], None]] = None) -> List[Dict]:
         """The one click path (click and click_element): the host pointer rules before and again after the rate
         limiter, the double-click re-check, the tray-menu state, the typing-tail mark, then :meth:`_act` (rate limit,
         fail-safe, human yield, audit, follow-up screenshot). ``px``, ``py``: physical pixels, already checked against
-        the fail-safe corners. ``also(info)``: a further check of the window under the point, run after the host
-        rules wherever they run (raises SafetyError to refuse)."""
+        the fail-safe corners. ``pre()``: a slow check of the element at the point (cross-process, up to seconds),
+        run FIRST so that the window snapshot below is taken after it. ``also(info)``: a further check of the window
+        under that fresh snapshot, run after the host rules wherever they run (both raise SafetyError to refuse)."""
         host = self.target == "host"
         # Clicks reach shells too (right-click pastes into consoles, left clicks through menus and toolbars:
         # console icon -> Edit -> Paste, PowerShell ISE's Run Script): the shell rule applies to every button.
@@ -762,17 +768,20 @@ class Session:
         what = "a %s-click" % button
 
         def check_point(be: Backend):
-            info, fg = self._window_at(be, px, py), self._foreground(be)
-            check_host_shell_pointer(info, what, fg)
-            check_host_taskbar_pointer(info, button, what, fg, tray_menu=self.tray_menu)
+            if pre is not None:
+                pre()  # first: the snapshot below must not predate a slow check
+            info = fg = None
+            if pointer_rule or also is not None:
+                info = self._window_at(be, px, py)
+            if pointer_rule:
+                fg = self._foreground(be)
+                check_host_shell_pointer(info, what, fg)
+                check_host_taskbar_pointer(info, button, what, fg, tray_menu=self.tray_menu)
             if also is not None:
                 also(info)
             return info, fg
         try:
-            if pointer_rule:
-                check_point(self.backend())
-            elif also is not None:
-                also(self._window_at(self.backend(), px, py))
+            check_point(self.backend())
         except SafetyError as e:
             raise self._refuse(tool, args, e)
         stopped: List[str] = []
@@ -780,8 +789,12 @@ class Session:
         def do(be: Backend, abort) -> str:
             info = fg = None
             between = None
-            if pointer_rule:  # again after the rate limiter: the window under the pointer may have changed
+            # again after the rate limiter (always): what is under the pointer may have changed
+            try:
                 info, fg = check_point(be)
+            except SafetyError as e:
+                raise ToolError(str(e))
+            if pointer_rule:
                 self._look_after_pointer(info)
                 if count > 1 and (file_name_view(info) or file_name_view(fg)):
                     # A double-click in a Save dialog's file list selects an item (its name goes into the name box)
@@ -801,6 +814,10 @@ class Session:
                                                (self.tray_menu and explorer_menu(info)))
             if host:
                 self.host_tail.mark()  # the caret may move: later text counts in any order (denylist)
+            # human input / fail-safe since the checks (which may have taken seconds): stop before SendInput
+            check_abort(abort, 0, 1, "clicks")
+            if host and self.guard is not None:
+                check_abort(self.guard.human_since_check, 0, 1, "clicks")
             be.click(px, py, button, count, mods, between=between)
             return "%s%s-clicked %s%s." % ("double " if count == 2 else "", button, where,
                                           " with " + "+".join(mods) if mods else "")
@@ -1220,22 +1237,30 @@ class Session:
         want_handle = win.get("handle")
 
         rid = uia.runtime_id_from_id(rec.get("id"))
+        # A container's subtree can hold an overlay (a cookie banner inside a Document): for those, the element at
+        # the point must be the container itself, not just something inside it.
+        container = rec.get("type") in CONTAINER_TYPES
 
         def point_is_element() -> None:
             """The window at the point is the right one, but a sibling control, a web modal or a cookie banner of
             that same window can still be drawn over the element. Just before the click, UI Automation is asked for
-            the element at the click point: it must be this element or one inside it. Anything else - or no answer -
-            refuses (fail closed)."""
+            the element at the click point: it must be this element or one inside it (for a container: itself).
+            Anything else - or no answer - refuses (fail closed)."""
             if not rid:
                 raise SafetyError("the element %s has no identity that can be checked at its click point; nothing was "
                                   "clicked. Click by coordinates after a screenshot instead." % label)
             try:
-                ok = self.backend().element_at_point_matches(rid, px, py)
+                ok = self.backend().element_at_point_matches(rid, px, py, exact=container)
             except SafetyError:
                 raise
             except (BackendError, Refused) as e:
                 raise SafetyError("the element %s could not be checked at its click point (%s); nothing was clicked. "
                                   "Take a screenshot and try again, or click by coordinates." % (label, clean(str(e), 160)))
+            if ok is not True and container:
+                raise SafetyError("the element %s is a container (%s): what is at its center is not the container "
+                                  "itself, and a banner or dialog inside it cannot be told from its content; nothing "
+                                  "was clicked. Click a specific child element instead (list_elements)."
+                                  % (label, rec.get("type")))
             if ok is not True:
                 raise SafetyError("something else is drawn over the element %s at its center (a sibling control, a "
                                   "dialog, a banner); nothing was clicked. Take a screenshot to see what covers it."
@@ -1248,9 +1273,7 @@ class Session:
             menu) only counts when the ELEMENT lives in that popup: the element's own top-level window (its
             nearest window handle, ``hwnd``) is the window at the point. A popup over an element of the main
             window - Notepad's "Save changes?" box - covers it, however much it belongs to the same program. (The
-            world's agent has no "window at a point" call, so there nothing is verified; the world is
-            disposable.)"""
-            point_is_element()
+            world's agent has no "window at a point" call, so there only the element point check applies.)"""
             if at is None:
                 return
             got = at.get("handle")
@@ -1274,7 +1297,7 @@ class Session:
         ix, iy = view.to_image(px, py)
         audit_args = dict(args, resolved=[ix, iy])
         return self._click_at("click_element", audit_args, px, py, "element %s at (%d, %d)" % (label, ix, iy),
-                              button, count, mods, also=not_covered)
+                              button, count, mods, also=not_covered, pre=point_is_element)
 
     def _owned_by_listed(self, at: Dict, win: Dict) -> bool:
         """Whether the top-level window ``at`` (under the click point) is an owned window - a combo box's drop-down,
