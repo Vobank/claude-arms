@@ -114,6 +114,16 @@ link-local addresses (`169.254.x`, `fe80::`) are always refused. A public addres
 token is sent to it - unless you also set `ARMS_WORLD_ALLOW_PUBLIC=1` (dangerous: the token and every screenshot
 then cross networks you do not control; a project's settings could set it as well, so a startup warning is shown).
 
+### A Linux world (experimental)
+
+The guest agent can also drive a Linux desktop: `python3 -m claude_arms.guest --x11` inside a container or Linux VM
+that runs **Xvfb** (a virtual X server) and a small window manager. `claude_arms/backends/x11/` is a pure-stdlib X11
+client (GetImage screenshots, XTEST mouse and keyboard, EWMH window list and focus); the host connects with the same
+`ARMS_WORLD_URL` / `ARMS_WORLD_TOKEN_FILE` as above, to the container's own private IP (no `-p` port publishing).
+`--x11` is never chosen automatically. UI element tools are Windows-only; use screenshots there. Dockerfile, start
+script and network setup: [docs/linux-world.md](docs/linux-world.md). Unit-tested against a fake X server only; not
+yet run against a real Xvfb.
+
 ### The real desktop (opt-in)
 
 Set **both** `ARMS_ALLOW_HOST=1` and `ARMS_TARGET=host` in the environment that starts Claude Code, then start
@@ -275,7 +285,7 @@ value is reported in `world_status` and the default is used instead.
   on the author's PC). Host mode was checked on a real PC: a 2560x1440 screenshot is scaled to 1280x720 in about
   0.08 s and coordinates map correctly; `claude --plugin-dir . mcp list` shows the server Connected.
 - Windows only for host and sandbox. No macOS/Linux host backend (the guest agent can still serve a Windows VM
-  from any machine).
+  from any machine). A Linux *world* (Xvfb in a container / VM, `--x11`) is experimental and not yet run live.
 - Windows Home has no Windows Sandbox; use a VM.
 - Windows Sandbox has network access, and runs one instance at a time.
 - Heuristics (secrets, human activity) reduce risk; they do not remove it.
@@ -294,7 +304,7 @@ value is reported in `world_status` and the default is used instead.
 python -m unittest discover -s tests -t .
 ```
 
-513 tests, fake backends only (nothing touches the real mouse, keyboard or power state, and no real dialog is
+575 tests, fake backends only (the X11 backend against a fake X server over a socketpair) (nothing touches the real mouse, keyboard or power state, and no real dialog is
 shown). CI runs them on Windows and Ubuntu with Python 3.9 and 3.13; the tests that need Windows (Windows Sandbox
 preparation, the `.cmd` launcher) skip themselves on Ubuntu.
 

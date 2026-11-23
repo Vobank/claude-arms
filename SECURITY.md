@@ -654,6 +654,42 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
   tails are read as a bounded tail (never the whole file), capped at 400 characters, labelled, and a log larger
   than 5 MB is reported as possibly flooded.
 
+## The Linux world (X11 in a container)
+
+The experimental Linux world (`claude_arms/backends/x11/`, [docs/linux-world.md](docs/linux-world.md)) uses the same
+host-side protections as any remote world - token, private non-own address, untrusted-text handling - and adds:
+
+- **The container or VM is the boundary.** The agent drives only the X display named by `$DISPLAY` inside it: an
+  Xvfb with no access to the host's screen, input devices, clipboard or audio. Nothing of the host's own X / Wayland
+  session is mounted (the documented `docker run` mounts one folder for the token and log). A container shares the
+  host kernel, so it is weaker than a VM: for untrusted content use a Linux VM or a hardened runtime (gVisor,
+  Kata). The documented run drops all capabilities, sets `no-new-privileges`, a read-only root file system, a
+  process and memory limit, and runs everything as an unprivileged user.
+- **The display is private to the container.** Xvfb runs with `-nolisten tcp` (unix socket only) and a fresh
+  16-byte MIT-MAGIC-COOKIE-1 per container start in a 0600 Xauthority file; the client sends the cookie that
+  matches the display (FamilyLocal for this host name, the server's address for TCP, or FamilyWild) and nothing
+  else.
+- **No accidental use on a real Linux desktop.** The guest never picks the X11 backend by itself: off Windows it
+  refuses to start without `--x11` (or `--fake`), because on a Linux workstation `$DISPLAY` is the user's real
+  session; `--x11` with `--fake` is refused too. The host MCP server never uses the X11 backend (host control stays
+  Win32 only, behind the consent window).
+- **No power-off.** `world_stop` only disconnects from a remote world, and `Guest.shutdown_soon` powers an OS off
+  only inside Windows Sandbox (both the environment and the process token must be `WDAGUtilityAccount`; off Windows
+  the token check always fails). `tests/test_x11.py` checks that an OS shutdown request to an X11 guest never calls
+  `subprocess.Popen` (mocked).
+- **Same agent hardening.** The X11 guest is the same HTTP server: bearer token, `Host` header pinned to the bound
+  address (which is also why port publishing does not work), one interface, body and connection limits, one action
+  at a time. Window titles, class and process names come from the world (`_NET_WM_NAME`, `WM_CLASS`,
+  `/proc/<pid>/comm` of a client-supplied `_NET_WM_PID`) and are treated as untrusted text by the host like every
+  other world answer.
+- **Keyboard map changes stay inside the world.** Typing a character the keyboard map lacks binds it to a spare
+  keycode with `ChangeKeyboardMapping` and unbinds it afterwards (also when typing is aborted); this changes only the
+  Xvfb's map.
+
+Limits: the X11 client was tested against a fake X server only; a malicious X server inside a compromised world can
+answer anything, but it can only reach the guest agent (a reply is capped at 256 MB and malformed data ends the
+request with an error), never the host directly.
+
 ## Residual risk
 
 Prompt injection cannot be fully prevented. Host control, once allowed, lets Claude do what you could do with your

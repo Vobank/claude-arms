@@ -6,6 +6,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Added (Linux world, experimental; 575 tests)
+- `claude_arms/backends/x11/`: a minimal pure-stdlib X11 protocol client and backend for a Linux world - DISPLAY
+  parsing (unix socket, abstract socket, TCP), MIT-MAGIC-COOKIE-1 from `$XAUTHORITY`, connection setup, `GetImage`
+  (ZPixmap, in bands, LSB/MSB, 16/24/32 bpp) scaled with 2x2 supersampling and encoded by `png.py` with a pointer
+  arrow, XTEST `FakeInput` for move / click / drag / wheel / keys, keysym mapping for key names and typed text
+  (spare-keycode binding for characters the map lacks, restored afterwards), EWMH window list / focus / foreground
+  with a `QueryTree` fallback when there is no window manager.
+- Guest: `python -m claude_arms.guest --x11`; off Windows the guest refuses to start without `--x11` or `--fake`.
+- `docs/linux-world.md`: Dockerfile (Debian slim + Xvfb + openbox + the guest), start script, network setup without
+  port publishing, lifecycle. README section; SECURITY.md "The Linux world" (isolation model).
+- `tests/test_x11.py` + `tests/fakex.py`: encoding/decoding against byte fixtures written from the X11/XTEST specs,
+  a fake X server over a socketpair, parity with the `Backend` interface and `FakeBackend`, the guest HTTP API on
+  top of the X11 backend. Not yet run against a real Xvfb.
+
 ### Fixed (UI elements, round 10; 513 tests)
 - `click_element` point check: a matching RuntimeId is no longer enough. The element's current control type,
   automation id, name and class are hashed (same keyed hash as the id) and compared with the id's hash, so a legacy
