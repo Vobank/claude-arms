@@ -226,7 +226,9 @@ def r_element_at_point(g: "Guest", body: Dict) -> Dict:
     exact = body.get("exact", False)
     if not isinstance(exact, bool):
         raise BadRequest("exact must be a boolean")
-    return {"match": bool(g.backend.element_at_point_matches(rid, x, y, exact=exact))}
+    # "exact" and the checked runtime id are echoed: an old guest ignores "exact" (a weaker check) and echoes nothing
+    return {"match": bool(g.backend.element_at_point_matches(rid, x, y, exact=exact)), "exact": exact,
+            "runtime_id": list(rid)}
 
 
 def r_shutdown(g: "Guest", body: Dict) -> Dict:

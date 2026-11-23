@@ -420,7 +420,8 @@ def _masked(ids: Optional[List[int]]) -> Optional[tuple]:
 def point_matches_on_thread(x: int, y: int, runtime_id: List[int], timeout: float, exact: bool = False) -> bool:
     """Whether the element UI Automation finds at the screen point (x, y) (IUIAutomation::ElementFromPoint) IS the
     element with ``runtime_id`` or a descendant of it (its parents, by the control-view walker, are followed at most
-    :data:`MAX_POINT_DEPTH` times); with ``exact`` only the element itself counts. Runs on the calling thread (COM initialised here); every COM pointer is released.
+    :data:`MAX_POINT_DEPTH` times); with ``exact`` only the element itself counts. Runs on the calling thread (COM
+    initialised here); every COM pointer is released.
     Any failure raises :class:`BackendError` - the caller refuses."""
     want = _masked(runtime_id)
     if not want:

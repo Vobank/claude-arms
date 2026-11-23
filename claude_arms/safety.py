@@ -1851,8 +1851,17 @@ class HostGuard:
             if self.probe.last_input_tick() != self.baseline:
                 return "keyboard/mouse input that did not come from claude-arms (a human is using this PC)"
         except Exception:
-            return None
+            # Fail closed: with the probe broken a human cannot be ruled out, and this is the user's real desktop -
+            # the click is refused (once; the next action takes a fresh baseline).
+            return "the input probe failed, so human activity cannot be ruled out"
         return None
+
+    def keep_human_input(self, reason: Optional[str]) -> None:
+        """An action was refused for another reason after a slow check; ``reason`` is :meth:`human_since_check`'s
+        answer. Keeps the human activity pending (the refusal's :meth:`after_action` re-baselines, which would
+        otherwise swallow it), so the next action is refused once."""
+        if reason and not self.tripped:
+            self.human_pending = self.human_pending or reason
 
     @staticmethod
     def _human_message() -> str:

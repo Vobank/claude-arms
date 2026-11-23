@@ -22,9 +22,6 @@ from . import keys as K
 from . import uia
 from .backends.base import BUTTONS, Backend, BackendError, BackendUnavailable, InputAborted, Refused, check_abort
 
-# Control types whose subtree can hold an overlay (a cookie banner inside a Document): click_element on one needs the
-# element at the click point to be the container itself.
-CONTAINER_TYPES = frozenset(("Document", "Pane", "Group", "List", "Tree", "Table", "DataGrid", "Custom", "Window"))
 from .config import Config, valid_hotkey
 from .geometry import GeometryError, Rect, View, full_view, zoom_view
 from .sanitize import clean
@@ -42,6 +39,20 @@ log = logging.getLogger("claude_arms")
 
 # Top-level popups that have no owner window: a combo box drop-down list and a menu.
 UNOWNED_POPUP_CLASSES = frozenset(("combolbox", "#32768"))
+
+# click_element accepts an element that is only an ANCESTOR of what is at the click point for these control types and
+# no others (an allowlist: every other type - a Tab, a MenuBar, a Menu, a ToolBar, a templated ListItem / DataItem row,
+# a Document, a Pane, an unknown or custom type - needs the element at the point to be the element itself). Each of
+# these is a control whose children are only its own parts or its content, never a separate thing to click or an
+# overlay (a banner, a dialog) that could be told apart from it:
+#   Button, Hyperlink, CheckBox, RadioButton  - an inner Text / Image / glyph is the label of the same control;
+#   MenuItem, TabItem                         - one entry and its label (a submenu opens in a window of its own);
+#   Text, Image                               - no interactive children;
+#   Edit, ComboBox                            - the inner text view / drop-down button are the control's own parts.
+# Left out on purpose: SplitButton (its arrow is a second action), List / Tree / DataGrid rows (ListItem, TreeItem,
+# DataItem: templated rows hold inner buttons and links), Tab, Menu, MenuBar, ToolBar, StatusBar, Header, Calendar.
+LEAF_CONTROL_TYPES = frozenset(("Button", "Hyperlink", "CheckBox", "RadioButton", "MenuItem", "TabItem", "Text",
+                                "Image", "Edit", "ComboBox"))
 
 
 class ToolError(Exception):
@@ -793,6 +804,9 @@ class Session:
             try:
                 info, fg = check_point(be)
             except SafetyError as e:
+                if host and self.guard is not None:
+                    # a slow check ran: input that happened meanwhile stays pending (after_action re-baselines)
+                    self.guard.keep_human_input(self.guard.human_since_check())
                 raise ToolError(str(e))
             if pointer_rule:
                 self._look_after_pointer(info)
@@ -1237,14 +1251,14 @@ class Session:
         want_handle = win.get("handle")
 
         rid = uia.runtime_id_from_id(rec.get("id"))
-        # A container's subtree can hold an overlay (a cookie banner inside a Document): for those, the element at
-        # the point must be the container itself, not just something inside it.
-        container = rec.get("type") in CONTAINER_TYPES
+        # Only a leaf-like control (LEAF_CONTROL_TYPES) may be hit through a descendant; for anything else the element
+        # at the point must be the element itself (a Tab's center is an inner Button, a Document's an overlay).
+        container = rec.get("type") not in LEAF_CONTROL_TYPES
 
         def point_is_element() -> None:
             """The window at the point is the right one, but a sibling control, a web modal or a cookie banner of
             that same window can still be drawn over the element. Just before the click, UI Automation is asked for
-            the element at the click point: it must be this element or one inside it (for a container: itself).
+            the element at the click point: it must be this element or - for a leaf-like type only - one inside it.
             Anything else - or no answer - refuses (fail closed)."""
             if not rid:
                 raise SafetyError("the element %s has no identity that can be checked at its click point; nothing was "
@@ -1260,7 +1274,7 @@ class Session:
                 raise SafetyError("the element %s is a container (%s): what is at its center is not the container "
                                   "itself, and a banner or dialog inside it cannot be told from its content; nothing "
                                   "was clicked. Click a specific child element instead (list_elements)."
-                                  % (label, rec.get("type")))
+                                  % (label, rec.get("type") or "unknown type"))
             if ok is not True:
                 raise SafetyError("something else is drawn over the element %s at its center (a sibling control, a "
                                   "dialog, a banner); nothing was clicked. Take a screenshot to see what covers it."

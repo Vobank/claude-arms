@@ -195,7 +195,7 @@ class ComFailureTest(unittest.TestCase):
         self.WU = WU
         self.released = []
 
-    def run_check(self, chain, rid, fail_parent=False):
+    def run_check(self, chain, rid, fail_parent=False, exact=False):
         """``chain``: the runtime ids of the element at the point and then its parents (None: unreadable)."""
         elems = {i + 1: c for i, c in enumerate(chain)}  # fake pointer -> runtime id
 
@@ -216,7 +216,7 @@ class ComFailureTest(unittest.TestCase):
                 mock.patch.object(WU, "_out_ptr", side_effect=out_ptr), \
                 mock.patch.object(WU, "_runtime_id_of", side_effect=lambda p: elems.get(p)), \
                 mock.patch.object(WU, "release", side_effect=self.released.append):
-            return WU.point_matches_on_thread(5, 6, rid, 2.0)
+            return WU.point_matches_on_thread(5, 6, rid, 2.0, exact)
 
     def test_the_element_or_an_ancestor_at_the_point(self):
         self.assertTrue(self.run_check([[1, 1], [1, 2], [1, 3]], [1, 3]))  # hit -> parent -> grandparent = target
@@ -261,3 +261,240 @@ class DomainSeparationTest(unittest.TestCase):
         self.assertEqual(S.text_fingerprint("hunter2"), S.text_fingerprint("hunter2"))
         plain = hmac.new(S._HASH_KEY, b"hunter2", hashlib.sha256).hexdigest()[:12]
         self.assertNotEqual(S.text_fingerprint("hunter2"), plain)
+
+
+# --- strict-review round 7 ---------------------------------------------------------------------------------------
+
+def typed_tree(ctype, inner_type=50000):
+    """One element of ``ctype`` with a child (of ``inner_type``) over its whole rectangle: the point is the child's."""
+    return [{"name": "Outer", "control_type": ctype, "rect": [300, 500, 200, 60],
+             "children": [{"name": "Inner", "control_type": inner_type, "rect": [300, 500, 200, 60]}]}]
+
+
+class LeafAllowlistTest(Base, Clicks):
+    """Only leaf-like control types may be hit through a descendant; everything else needs an exact hit."""
+
+    def clicked(self, ctype, inner_type=50000):
+        self.world.be.log.clear()
+        s = self.session()
+        self.world.be.ui = {101: window(NOTEPAD, children=typed_tree(ctype, inner_type))}
+        s.call("screenshot", {})
+        els = listing(s.call("list_elements", {"name": "Outer"}))
+        try:
+            s.call("click_element", {"id": els[0]["id"], "screenshot": False})
+        except ToolError as e:
+            self.assertIn("specific child element", str(e))
+            self.assertFalse(self.clicks(self.world.be))
+            return False
+        self.assertEqual(len(self.clicks(self.world.be)), 1)
+        return True
+
+    def test_a_tab_whose_center_is_an_inner_button_is_refused(self):
+        self.assertFalse(self.clicked(50018, 50000))
+
+    def test_a_menu_bar_whose_center_is_a_menu_item_is_refused(self):
+        self.assertFalse(self.clicked(50010, 50011))
+
+    def test_other_containers_with_clickable_children_are_refused(self):
+        for ctype in (50009, 50021, 50017, 50034, 50001, 50031, 50007, 50024, 50029, 50008, 50030, 50033):
+            self.assertFalse(self.clicked(ctype, 50000), ctype)
+
+    def test_a_button_with_an_inner_text_is_clicked(self):
+        self.assertTrue(self.clicked(50000, 50020))
+
+    def test_the_other_leaf_types_are_clicked(self):
+        for ctype in (50005, 50002, 50013, 50011, 50019, 50020, 50006, 50004, 50003):
+            self.assertTrue(self.clicked(ctype, 50020), ctype)
+
+    def test_an_unknown_or_custom_type_needs_an_exact_hit(self):
+        self.assertFalse(self.clicked(50025, 50000))
+        self.assertFalse(self.clicked(99999, 50000))  # not a known control type at all
+
+    def test_the_allowlist_has_no_container_in_it(self):
+        from claude_arms.tools import LEAF_CONTROL_TYPES
+        for t in ("Tab", "MenuBar", "Menu", "ToolBar", "StatusBar", "Header", "Calendar", "SplitButton", "ListItem",
+                  "TreeItem", "DataItem", "Document", "Pane", "Group", "Custom", "Window", "List", "Tree"):
+            self.assertNotIn(t, LEAF_CONTROL_TYPES)
+
+    def test_a_guest_that_is_out_of_date_refuses_the_click(self):
+        s = self.session()
+        self.world.be.ui = {101: window(NOTEPAD, children=typed_tree(50000, 50020))}
+        s.call("screenshot", {})
+        els = listing(s.call("list_elements", {"name": "Outer"}))
+        err = BackendError("the world agent is out of date (it did not confirm the strict point check); the guest "
+                           "is out of date: update the world and try again")
+        with mock.patch.object(FakeBackend, "element_at_point_matches", side_effect=err):
+            with self.assertRaises(ToolError) as cm:
+                s.call("click_element", {"id": els[0]["id"], "screenshot": False})
+        self.assertIn("update the world", str(cm.exception))
+        self.assertFalse(self.clicks(self.world.be))
+
+
+class WireExactTest(unittest.TestCase):
+    """exact over the guest protocol: the guest honours and validates it, the backend sends it, an old guest refuses."""
+
+    def setUp(self):
+        logging.getLogger("claude_arms.guest").setLevel(logging.CRITICAL)
+        self.token = secrets.token_urlsafe(32)
+        self.fb = FakeBackend()
+        self.fb.ui = {101: window(NOTEPAD, children=typed_tree(50018))}
+        srv = G.make_server(self.fb, self.token, "127.0.0.1", 0)
+        G.serve_in_thread(srv)
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        self.url = "http://127.0.0.1:%d" % srv.server_address[1]
+        self.be = RemoteBackend(self.url, self.token)
+        els = self.be.ui_elements(uia.normalize_query({"name": "Outer"}))["elements"]
+        self.rid = uia.runtime_id_from_id(els[0]["id"])
+
+    def test_exact_reaches_the_guest_and_is_honoured(self):
+        self.assertTrue(self.be.element_at_point_matches(self.rid, 340, 530))               # a descendant is hit
+        self.assertFalse(self.be.element_at_point_matches(self.rid, 340, 530, exact=True))  # but not the element
+        self.assertTrue(self.be.element_at_point_matches(self.rid, 340, 530, exact=False))
+
+    def test_the_guest_answers_with_the_request_it_checked(self):
+        r = self.be.call("POST", "/v1/element_at_point", {"runtime_id": self.rid, "x": 340, "y": 530, "exact": True})
+        self.assertIs(r["exact"], True)
+        self.assertEqual(r["runtime_id"], list(self.rid))
+        r = self.be.call("POST", "/v1/element_at_point", {"runtime_id": self.rid, "x": 340, "y": 530})
+        self.assertIs(r["exact"], False)
+
+    def test_the_guest_rejects_a_non_boolean_exact(self):
+        for bad in ("yes", 1, 0, None, [], {}):
+            with self.assertRaises(BackendError, msg=repr(bad)):
+                self.be.call("POST", "/v1/element_at_point",
+                             {"runtime_id": self.rid, "x": 340, "y": 530, "exact": bad})
+
+    def test_an_old_guest_that_does_not_echo_exact_is_refused(self):
+        old = {"match": True}  # what a guest without "exact" answers
+        with mock.patch.object(RemoteBackend, "call", return_value=old):
+            with self.assertRaises(BackendError) as cm:
+                self.be.element_at_point_matches(self.rid, 340, 530, exact=True)
+        self.assertIn("out of date", str(cm.exception))
+        self.assertIn("update the world", str(cm.exception))
+
+    def test_a_wrong_echo_is_refused(self):
+        for echo in ({"match": True, "exact": False, "runtime_id": list(self.rid)},
+                     {"match": True, "exact": True, "runtime_id": [1, 2]},
+                     {"match": True, "exact": 1, "runtime_id": list(self.rid)},
+                     {"match": True, "exact": True}):
+            with mock.patch.object(RemoteBackend, "call", return_value=echo):
+                with self.assertRaises(BackendError, msg=str(echo)):
+                    self.be.element_at_point_matches(self.rid, 340, 530, exact=True)
+
+
+class ComExactTest(unittest.TestCase):
+    """win32: with exact only the element at the point itself counts (kills dropping the early return)."""
+
+    def setUp(self):
+        self.t = ComFailureTest("test_the_depth_is_bounded")
+        self.t.setUp()
+
+    def test_a_descendant_counts_only_without_exact(self):
+        chain = [[1, 1], [1, 2]]  # at the point: [1,1], whose parent is the target [1,2]
+        self.assertTrue(self.t.run_check(chain, [1, 2]))
+        self.assertTrue(self.t.run_check(chain, [1, 2], exact=False))
+        self.assertFalse(self.t.run_check(chain, [1, 2], exact=True))
+
+    def test_the_element_itself_counts_with_exact(self):
+        self.assertTrue(self.t.run_check([[1, 1], [1, 2]], [1, 1], exact=True))
+
+
+class HostRound7Test(Base, Clicks):
+    def host_session(self):
+        self.host.ui = {101: window(NOTEPAD, children=overlap_tree())}
+        s = self.session(ARMS_ALLOW_HOST="1", ARMS_TARGET="host")
+        s.call("screenshot", {})
+        ids = {e["name"]: e["id"] for e in listing(s.call("list_elements", {"control_type": "Button"}))}
+        return s, ids
+
+    def test_a_trip_during_the_point_check_stops_the_click(self):
+        # the fail-safe / human watcher (abort) is asked right before the click, not only the tick comparison
+        s, ids = self.host_session()
+        orig = FakeBackend.element_at_point_matches
+        calls = []
+
+        def trip(be, *a, **k):
+            r = orig(be, *a, **k)
+            calls.append(1)
+            if len(calls) == 2:
+                s.guard.tripped = "test corner"
+            return r
+        with mock.patch.object(FakeBackend, "element_at_point_matches", trip):
+            with self.assertRaises(ToolError) as cm:
+                s.call("click_element", {"id": ids["Over"], "screenshot": False})
+        self.assertIn("STOPPED", str(cm.exception))
+        self.assertFalse(self.clicks(self.host))
+
+    def test_human_input_during_a_refused_click_stays_pending(self):
+        s, ids = self.host_session()
+        orig = FakeBackend.element_at_point_matches
+        calls = []
+
+        def human_then_covered(be, *a, **k):
+            calls.append(1)
+            if len(calls) == 2:  # the slow check after the rate limiter: the human touches the mouse, and it is covered
+                self.host.tick += 1
+                return False
+            return orig(be, *a, **k)
+        with mock.patch.object(FakeBackend, "element_at_point_matches", human_then_covered):
+            with self.assertRaises(ToolError) as cm:
+                s.call("click_element", {"id": ids["Over"], "screenshot": False})
+        self.assertIn("drawn over", str(cm.exception))
+        with self.assertRaises(ToolError) as cm:  # the next action is refused once: a human is using the PC
+            s.call("click_element", {"id": ids["Over"], "screenshot": False})
+        self.assertIn("human", str(cm.exception))
+        self.assertFalse(self.clicks(self.host))
+
+    def test_a_refused_click_without_human_input_leaves_nothing_pending(self):
+        s, ids = self.host_session()
+        with self.assertRaises(ToolError):
+            s.call("click_element", {"id": ids["Under"], "screenshot": False})
+        self.assertIsNone(s.guard.human_pending)
+
+    def test_a_broken_input_probe_fails_closed(self):
+        s, ids = self.host_session()
+        good = self.host.last_input_tick
+
+        def broken():
+            raise OSError("GetLastInputInfo failed")
+        s.guard.baseline = good()
+        self.host.last_input_tick = broken
+        self.assertIn("probe failed", s.guard.human_since_check())
+        self.host.last_input_tick = good
+        self.assertIsNone(s.guard.human_since_check())
+        s.guard.yield_to_human = False  # not yielding to humans: the probe is not consulted at all
+        self.host.last_input_tick = broken
+        self.assertIsNone(s.guard.human_since_check())
+
+
+class BoundedBusyTest(unittest.TestCase):
+    """A worker that has finished its query but not yet exited is not "stuck" (the flaky PositionalIdTest)."""
+
+    def test_a_finished_worker_that_is_still_alive_is_not_busy(self):
+        import threading
+        b = uia.Bounded()
+
+        class Lingering:
+            def is_alive(self):
+                return True
+        done = threading.Event()
+        b._worker, b._done = Lingering(), done
+        self.assertTrue(b.busy())  # the query is still running
+        done.set()
+        self.assertFalse(b.busy())  # the query is done, the thread is about to exit
+
+    def test_back_to_back_queries_are_never_refused(self):
+        b = uia.Bounded()
+        for i in range(2000):
+            self.assertEqual(b.run(lambda: i, 5.0), i)
+
+    def test_a_really_stuck_query_still_refuses(self):
+        import threading
+        b, release = uia.Bounded(), threading.Event()
+        self.addCleanup(release.set)
+        with self.assertRaises(uia.UIATimeout):
+            b.run(lambda: release.wait(10), 0.05)
+        with self.assertRaises(BackendError) as cm:
+            b.run(lambda: 1, 1.0)
+        self.assertIn("still stuck", str(cm.exception))

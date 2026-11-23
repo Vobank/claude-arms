@@ -473,10 +473,14 @@ class Bounded:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._worker: Optional[threading.Thread] = None
+        self._done: Optional[threading.Event] = None
 
     def busy(self) -> bool:
-        w = self._worker
-        return w is not None and w.is_alive()
+        # "done" is set by the worker itself when fn() returns: a thread that has finished its query but not yet
+        # exited (is_alive() is still true for an instant) is not stuck - judging by the thread alone refused the
+        # next query of a quick caller at random.
+        w, d = self._worker, self._done
+        return w is not None and w.is_alive() and not (d is not None and d.is_set())
 
     def run(self, fn: Callable[[], Any], timeout: float) -> Any:
         box: Dict[str, Any] = {}
@@ -495,7 +499,7 @@ class Bounded:
                                    "queries are refused until it returns. Use screenshots meanwhile, or close / wait "
                                    "for the hung app.")
             worker = threading.Thread(target=target, name="arms-uia", daemon=True)
-            self._worker = worker
+            self._worker, self._done = worker, done
             worker.start()
         if not done.wait(timeout):
             raise UIATimeout("the UI element query did not finish within %.1f s (the app may be busy or not "

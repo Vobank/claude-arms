@@ -6,6 +6,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Fixed (UI elements, round 7; 496 tests)
+- `click_element`: the container denylist is now an allowlist (`LEAF_CONTROL_TYPES`: Button, Hyperlink, CheckBox,
+  RadioButton, MenuItem, TabItem, Text, Image, Edit, ComboBox). Only those may be hit through a descendant; every other
+  type (Tab, MenuBar, Menu, ToolBar, StatusBar, Header, Calendar, SplitButton, templated rows, unknown / custom types)
+  needs the element at the point to be the element itself. The refusal text is unchanged.
+- The guest echoes `exact` and the checked RuntimeId; `RemoteBackend` refuses an answer without the echo (an old guest
+  silently ignored `exact`): "the guest is out of date: update the world".
+- A click refused after the slow point check keeps human input that happened meanwhile pending (the refusal's
+  re-baseline used to swallow it). `human_since_check` fails closed when the input probe throws.
+- `Bounded` (the UI Automation worker runner) no longer calls a worker "stuck" while it has finished its query but its
+  thread has not exited yet: this refused back-to-back element queries at random (the flaky `PositionalIdTest`).
+- Tests that kill the round-7 mutants (win32 `exact` early return, guest `exact` handling / validation, remote
+  backend sending `exact`, the abort check before the click); allowlist moved out from between the imports; long
+  docstring wrapped.
+
 ### Fixed (UI elements, round 6; 474 tests)
 - `click_element`: the UI Automation point check now runs first and the window under the point / foreground window are
   read afterwards, so the covered-window compare and the shell / taskbar pointer rules judge a fresh snapshot; the
