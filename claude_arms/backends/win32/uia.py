@@ -381,10 +381,11 @@ def query_window(hwnd: int, query: Dict, root_pid: int = 0, root_process: str = 
                         argtypes=(W.HWND, ctypes.c_void_p))
         if not root:
             raise BackendError("UI Automation has no element for that window (it may have closed)")
-        # No-pid mode only when UI Automation reports no process even for the window itself (Windows Sandbox: every
-        # ProcessId is 0); anywhere else an element without a process stays foreign, as before.
+        # No-pid mode only when UI Automation reports process 0 for the window itself (Windows Sandbox: every
+        # ProcessId is 0, read successfully) and never on the host (on_screen_only): a failed read (None) or the
+        # host keeps every element without a process foreign, as before.
         root_uia_pid = _cached_int(root, "ProcessId")
-        no_pids = not (isinstance(root_uia_pid, int) and root_uia_pid > 0)
+        no_pids = root_uia_pid == 0 and not isinstance(root_uia_pid, bool) and not query.get("on_screen_only")
         node, root = root, 0  # released by the walk
         res = uia.walk(node, lambda el: _children(el, condition, cache, stats),
                        (lambda el: read_element(el, True)) if no_pids else read_element, query, deadline,

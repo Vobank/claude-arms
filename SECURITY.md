@@ -539,7 +539,7 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
   window's - another instance of the same program included, and an unknown id - is neither returned nor descended
   into; the answer says how many subtrees were left out. *No-pid mode (the world):* inside Windows Sandbox UI
   Automation reports ProcessId 0 for every element, the listed window itself included. Only then (the root's own UIA
-  process is 0) an element with a window of its own takes that window's process from Win32
+  process is read as 0 - not a failed read - and never for the host target) an element with a window of its own takes that window's process from Win32
   (`GetWindowThreadProcessId`), and an element without a window takes its parent's - it is served by the provider of
   the window it is drawn in. Known limit, world only: the walk follows the control view, so a window of another process
   whose element is marked "not a control element" is skipped by the view and its windowless children would be judged

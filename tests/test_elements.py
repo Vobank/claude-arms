@@ -833,7 +833,8 @@ class ForeignSubtreeTest(Base):
             return {"pid": 0, "native_hwnd": 0, "hwnd": 0, "name": "E%d" % el, "control_type": 50000,
                     "ltrb": (1, 1, 9, 9), "runtime_id": [42, el], "enabled": True}
         ptrs = iter([2, 3, ROOT])  # cache request, condition, root element
-        for root_uia_pid, want in ((0, ["E10", "E11"]), (4242, [])):
+        for root_uia_pid, host, want in ((0, False, ["E10", "E11"]), (4242, False, []), (None, False, []),
+                                         (0, True, [])):  # a failed read, or the host: never no-pid mode
             seen.clear()
             ptrs = iter([2, 3, ROOT])
             with mock.patch.object(WU, "_CoInitializeEx", return_value=1), \
@@ -845,9 +846,10 @@ class ForeignSubtreeTest(Base):
                     mock.patch.object(WU, "_children", side_effect=lambda el, *a, **k: list(KIDS[el])), \
                     mock.patch.object(WU, "_cached_int", return_value=root_uia_pid), \
                     mock.patch.object(WU, "read_element", side_effect=read):
-                res = WU.query_window(0x99, uia.normalize_query({"limit": 50}), 4242, "explorer.exe")
-            self.assertEqual([e["name"] for e in res["elements"]], want, root_uia_pid)
-            self.assertEqual(set(seen), {root_uia_pid == 0}, root_uia_pid)
+                q = dict(uia.normalize_query({"limit": 50}), **({"on_screen_only": True} if host else {}))
+                res = WU.query_window(0x99, q, 4242, "explorer.exe")
+            self.assertEqual([e["name"] for e in res["elements"]], want, (root_uia_pid, host))
+            self.assertEqual(set(seen), {root_uia_pid == 0 and not host}, (root_uia_pid, host))
 
     def test_tools_report_the_skipped_subtrees(self):
         s = self.session()

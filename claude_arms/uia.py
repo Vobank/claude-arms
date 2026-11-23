@@ -143,8 +143,9 @@ def _pos_int(v: Any) -> bool:
 def inherit_pid(raw: Dict, parent_pid: Any) -> Dict:
     """``raw`` with the process of its parent when UI Automation reports no process for it and it has no window of
     its own. Only used by :func:`walk` in no-pid mode (``inherit_from``): Windows Sandbox's UI Automation reports
-    ProcessId 0 for every element, the window being listed included; elsewhere an unknown process stays foreign. Such an element is served by the provider
-    of the window it is drawn in, i.e. by its nearest ancestor's process; an element WITH its own window (an owned
+    ProcessId 0 for every element, the window being listed included; elsewhere an unknown process stays foreign.
+    Such an element is served by the provider of the window it is drawn in, i.e. by its nearest ancestor's process
+    (in practice the listed window's, or an adopted UWP app's, since foreign subtrees are never descended into); an element WITH its own window (an owned
     top-level window of another program, a hosted CoreWindow) keeps what the backend found for that window (the
     Win32 owner of the handle), so it is still judged on its own. Never changes a known process; a copy is returned."""
     if _pos_int(raw.get("pid")) or valid_hwnd(raw.get("native_hwnd")) or not _pos_int(parent_pid):
