@@ -5,10 +5,6 @@
 **Hands and eyes for Claude Code on Windows:** screenshots, mouse, keyboard and window control for Claude, in a
 disposable Windows desktop, so you keep using your own mouse and keyboard.
 
-> **Experimental.** The live Windows Sandbox run has not yet been verified end to end: the sandbox flow is covered
-> by unit tests with a fake backend only, while host mode was checked on a real PC (see
-> [Status and limitations](#status-and-limitations)).
-
 **Needs** Windows 10/11 **Pro, Enterprise or Education** for Windows Sandbox (one-time admin step + reboot, and CPU
 virtualization enabled in BIOS/UEFI); on Windows Home use a VM. Python 3.9+, standard library only, nothing to
 pip-install (for the sandbox a regular python.org install, not the Microsoft Store one).
@@ -294,8 +290,12 @@ value is reported in `world_status` and the default is used instead.
 
 ## Status and limitations
 
-- Tested with the fake backend and unit tests; **live sandbox run pending** (Windows Sandbox was not yet enabled
-  on the author's PC). Host mode was checked on a real PC: a 2560x1440 screenshot is scaled to 1280x720 in about
+- Live run in Windows Sandbox (Windows 11 24H2, 2026-11-23/24) through the MCP server, as Claude Code drives it:
+  start (~70 s the first time, ~11-17 s later), screenshots, keys, typing (Cyrillic and emoji), window list,
+  `list_elements` and `click_element` by id in File Explorer, stop and an immediate restart. It found two bugs that
+  only show up in the sandbox (UI Automation reports no process ids there; the sandbox viewer outlives the VM),
+  both fixed. The 24H2 sandbox has no Notepad (it is a Store app) - use cmd, Explorer or your own apps. Host mode
+  was checked on a real PC: a 2560x1440 screenshot is scaled to 1280x720 in about
   0.08 s and coordinates map correctly; `claude --plugin-dir . mcp list` shows the server Connected.
 - Windows only for host and sandbox. No macOS/Linux host backend (the guest agent can still serve a Windows VM
   from any machine).
