@@ -82,7 +82,7 @@ class Win32Backend(Backend):
         if window_check is not None:
             window_check(dict(info))  # before a single element is read
         from . import uia
-        res = uia.run_query(int(hwnd), query, pid)
+        res = uia.run_query(int(hwnd), query, pid, str(info.get("process") or ""))
         # After the read: still the same window (a handle can be destroyed and reused), checked once more.
         _, pid_now = self._windows._thread_process(hwnd)
         if not self._api.IsWindow(hwnd) or pid_now != pid:

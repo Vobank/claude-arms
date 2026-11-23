@@ -221,7 +221,8 @@ class Win32LayoutTest(unittest.TestCase):
                   (WU.IUIAUTOMATION, "CreateCacheRequest", 20), (WU.IUIAUTOMATION, "GetPropertyProgrammaticName", 49),
                   (WU.IUIAUTOMATION, "ElementFromIAccessibleBuildCache", 57),
                   (WU.IUIAUTOMATION2, "put_ConnectionTimeout", 61), (WU.IUIAUTOMATION2, "put_TransactionTimeout", 63),
-                  (WU.IUIAUTOMATIONELEMENT, "FindAllBuildCache", 8), (WU.IUIAUTOMATIONELEMENT, "get_CurrentProcessId", 20),
+                  (WU.IUIAUTOMATIONELEMENT, "FindAllBuildCache", 8),
+                  (WU.IUIAUTOMATIONELEMENT, "GetCachedPropertyValue", 12), (WU.IUIAUTOMATIONELEMENT, "get_CurrentProcessId", 20),
                   (WU.IUIAUTOMATIONELEMENT, "get_CurrentProviderDescription", 51),
                   (WU.IUIAUTOMATIONELEMENT, "get_CachedProcessId", 52),
                   (WU.IUIAUTOMATIONELEMENT, "get_CachedControlType", 53), (WU.IUIAUTOMATIONELEMENT, "get_CachedName", 55),
@@ -249,7 +250,7 @@ class Win32LayoutTest(unittest.TestCase):
                                 "get_CachedName", "get_CachedAutomationId", "get_CachedClassName",
                                 "get_CachedIsEnabled", "get_CachedHasKeyboardFocus", "get_CachedIsOffscreen",
                                 "get_CachedIsPassword", "AddProperty", "get_Length", "GetElement",
-                                "put_ConnectionTimeout", "put_TransactionTimeout"})
+                                "put_ConnectionTimeout", "put_TransactionTimeout", "GetCachedPropertyValue"})
 
     def test_guid_layout(self):
         g = self.WU.guid(self.WU.CLSID_CUIAUTOMATION)
@@ -294,6 +295,27 @@ class Win32LayoutTest(unittest.TestCase):
         for prop in ("IsEnabled", "HasKeyboardFocus", "IsOffscreen", "IsPassword"):
             getter(prop, ctypes.wintypes.BOOL)
         getter("BoundingRectangle", ctypes.wintypes.RECT)
+
+        # GetCachedPropertyValue(propertyId, VARIANT*): only RuntimeId (30000), as a SAFEARRAY of int in the VARIANT
+        oleaut.SafeArrayCreateVector.restype = ctypes.c_void_p
+        oleaut.SafeArrayCreateVector.argtypes = [ctypes.c_ushort, ctypes.c_long, ctypes.c_ulong]
+        oleaut.SafeArrayPutElement.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_long), ctypes.c_void_p]
+        vproto = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(self.WU.VARIANT))
+
+        def get_value(this, prop, out):
+            calls.append("value%d" % prop)
+            rid = props.get("RuntimeId")
+            if prop != self.WU.PROP_RUNTIME_ID or rid is None:
+                return -2147467259
+            psa = oleaut.SafeArrayCreateVector(3, 0, len(rid))
+            for i, v in enumerate(rid):
+                oleaut.SafeArrayPutElement(psa, ctypes.byref(ctypes.c_long(i)), ctypes.byref(ctypes.c_int(v)))
+            out[0].vt = self.WU.VT_ARRAY | self.WU.VT_I4
+            out[0].data[0] = psa
+            return 0
+        cb = vproto(get_value)
+        keep.append(cb)
+        vtbl[WU.vindex(WU.IUIAUTOMATIONELEMENT, "GetCachedPropertyValue")] = ctypes.cast(cb, ctypes.c_void_p).value
         obj = ctypes.c_void_p(ctypes.addressof(vtbl))
         keep += [vtbl, obj]
         return ctypes.addressof(obj), keep
@@ -325,6 +347,18 @@ class Win32LayoutTest(unittest.TestCase):
         rec = uia.element_record(self.WU.read_element(el), 1)
         self.assertEqual((rec["name"], rec["type"], rec["rect"], rec["enabled"], rec["password"]),
                          ("", "Text", None, True, False))
+
+    def test_runtime_id_is_read_from_the_cache_and_freed(self):
+        el, keep = self.fake_element({"ControlType": 50000, "RuntimeId": [42, 197066, 4]}, [])
+        raw = self.WU.read_element(el)
+        self.assertEqual(raw["runtime_id"], [42, 197066, 4])
+        self.assertEqual(uia.element_record(raw, 1)["id"], "r2a.301ca.4")
+        calls = []
+        el, keep = self.fake_element({"ControlType": 50000}, calls)  # no RuntimeId: the getter fails
+        self.assertIsNone(self.WU.read_element(el)["runtime_id"])
+        self.assertEqual(uia.element_record(self.WU.read_element(el), 1)["id"], "")
+        self.assertIn("value30000", calls)
+        self.assertIn(self.WU.PROP_RUNTIME_ID, self.WU.CACHED_PROPERTIES)  # asked for in the cache request
 
     def test_bstr_reading_is_capped(self):
         oleaut = ctypes.WinDLL("oleaut32")
@@ -505,7 +539,8 @@ class ClickElementTest(Base):
             s.call("click_element", {"control_type": "Button"})
         self.assertIn("elements match", str(cm.exception))
         self.assertFalse(self.clicks(self.world.be))
-        s.call("click_element", {"control_type": "Button", "index": 2, "screenshot": False})
+        s.call("click_element", {"control_type": "Button", "index": 2, "expected_name": "Save as",
+                                 "screenshot": False})
         self.assertEqual(self.clicks(self.world.be)[-1]["x"], 440)
         with self.assertRaises(ToolError) as cm:
             s.call("click_element", {"name": "Greyed"})
@@ -518,7 +553,7 @@ class ClickElementTest(Base):
         with self.assertRaises(ToolError):
             s.call("click_element", {})
         with self.assertRaises(ToolError):
-            s.call("click_element", {"control_type": "Button", "index": 99})
+            s.call("click_element", {"control_type": "Button", "index": 99, "expected_name": "x"})
         self.assertEqual(len(self.clicks(self.world.be)), 1)
 
     def test_an_element_outside_the_last_screenshot(self):
@@ -687,11 +722,11 @@ class IndexNumberingTest(Base):
         s.call("screenshot", {})
         shown = listing(s.call("list_elements", {"name": "OK"}))
         self.assertEqual([(e["i"], e["name"]) for e in shown], [(1, "OK"), (2, "OK, delete all"), (3, "OK")])
-        s.call("click_element", {"name": "OK", "index": 2, "screenshot": False})
+        s.call("click_element", {"name": "OK", "index": 2, "expected_name": "OK, delete all", "screenshot": False})
         self.assertEqual(self.clicks(self.world.be)[-1]["x"], 440)  # "OK, delete all" - the element listed as #2
-        s.call("click_element", {"name": "OK", "index": 3, "screenshot": False})
+        s.call("click_element", {"name": "OK", "index": 3, "expected_name": "OK", "screenshot": False})
         self.assertEqual(self.clicks(self.world.be)[-1]["x"], 540)
-        s.call("click_element", {"name": "OK", "index": 1, "screenshot": False})
+        s.call("click_element", {"name": "OK", "index": 1, "expected_name": "OK", "screenshot": False})
         self.assertEqual(self.clicks(self.world.be)[-1]["x"], 340)
 
     def test_ambiguity_listing_uses_the_same_numbers(self):
@@ -715,17 +750,17 @@ class IndexNumberingTest(Base):
         s.call("screenshot", {})
         self.assertEqual(len(listing(s.call("list_elements", {"name": "OK"}))), 4)
         with self.assertRaises(ToolError) as cm:
-            s.call("click_element", {"name": "OK", "index": 2})
+            s.call("click_element", {"name": "OK", "index": 2, "expected_name": "OK"})
         self.assertIn("#2", str(cm.exception))
         self.assertIn("no on-screen rectangle", str(cm.exception))
         with self.assertRaises(ToolError) as cm:
-            s.call("click_element", {"name": "OK", "index": 3})
+            s.call("click_element", {"name": "OK", "index": 3, "expected_name": "OK"})
         self.assertIn("disabled", str(cm.exception))
         with self.assertRaises(ToolError) as cm:
-            s.call("click_element", {"name": "OK", "index": 5})
+            s.call("click_element", {"name": "OK", "index": 5, "expected_name": "OK"})
         self.assertIn("out of range", str(cm.exception))
         self.assertFalse(self.clicks(self.world.be))
-        s.call("click_element", {"name": "OK", "index": 4, "screenshot": False})
+        s.call("click_element", {"name": "OK", "index": 4, "expected_name": "OK", "screenshot": False})
         self.assertEqual(self.clicks(self.world.be)[-1]["x"], 640)
 
 
@@ -846,13 +881,14 @@ class SecretHidingTest(Base):
         self.host.ui = {101: window(NOTEPAD, children=children)}
         s = self.host_session()
         with self.assertRaises(ToolError) as cm:
-            s.call("click_element", {"control_type": "Button", "index": 1})
+            s.call("click_element", {"control_type": "Button", "index": 1, "expected_name": uia.HIDDEN_NAME})
         msg = str(cm.exception)
         self.assertIn("disabled", msg)
         self.assertNotIn(self.TOKEN, msg)
         self.assertNotIn("a1B2c3D4", msg)
         children[0]["enabled"] = True
-        out = s.call("click_element", {"control_type": "Button", "index": 1, "screenshot": False})
+        out = s.call("click_element", {"control_type": "Button", "index": 1, "expected_name": uia.HIDDEN_NAME,
+                                       "screenshot": False})
         self.assertNotIn(self.TOKEN, text(out))
         self.assertNotIn(self.TOKEN, self.raw_audit())
 

@@ -9,8 +9,9 @@ fragile part of raw vtable calls is getting an index wrong, so every index below
 name in the interface's method list as declared in UIAutomationClient.h (tests check the lists), not a bare number.
 
 What is read: per element only the cached properties ProcessId, Name, ControlType, AutomationId, ClassName,
-BoundingRectangle, IsEnabled, HasKeyboardFocus, IsOffscreen and IsPassword - one cross-process call per expanded
-element (``FindAllBuildCache`` on its children with a cache request). No pattern is ever requested: no Value, no
+BoundingRectangle, IsEnabled, HasKeyboardFocus, IsOffscreen, IsPassword and RuntimeId (the element's identity, a
+SAFEARRAY of ints, read from the cache with GetCachedPropertyValue and freed with VariantClear) - one cross-process
+call per expanded element (``FindAllBuildCache`` on its children with a cache request). No pattern is ever requested: no Value, no
 Text, no Invoke - this module cannot read a field's content or press anything.
 
 Time bounds: each query runs on a worker thread (:class:`claude_arms.uia.Bounded`, a hard timeout, one stuck
@@ -21,6 +22,7 @@ connection and transaction timeouts of every call are set to at most 2 s, so a h
 from __future__ import annotations
 
 import ctypes
+import os
 import time
 import uuid
 from ctypes import wintypes as W
@@ -83,16 +85,19 @@ IID_IUIAUTOMATION = "{30cbe57d-d9d0-452a-ab13-7ac5ac4825ee}"
 IID_IUIAUTOMATION2 = "{34723aff-0c9d-49d0-9896-7ab52df8cd8a}"
 
 # UIA_<X>PropertyId
+PROP_RUNTIME_ID = 30000
 PROP_BOUNDING_RECTANGLE, PROP_PROCESS_ID, PROP_CONTROL_TYPE, PROP_NAME = 30001, 30002, 30003, 30005
 PROP_HAS_KEYBOARD_FOCUS, PROP_IS_ENABLED, PROP_AUTOMATION_ID, PROP_CLASS_NAME = 30008, 30010, 30011, 30012
 PROP_IS_PASSWORD, PROP_IS_OFFSCREEN = 30019, 30022
-CACHED_PROPERTIES = (PROP_PROCESS_ID, PROP_NAME, PROP_CONTROL_TYPE, PROP_AUTOMATION_ID, PROP_CLASS_NAME, PROP_BOUNDING_RECTANGLE,
+CACHED_PROPERTIES = (PROP_RUNTIME_ID, PROP_PROCESS_ID, PROP_NAME, PROP_CONTROL_TYPE, PROP_AUTOMATION_ID, PROP_CLASS_NAME, PROP_BOUNDING_RECTANGLE,
                      PROP_IS_ENABLED, PROP_HAS_KEYBOARD_FOCUS, PROP_IS_OFFSCREEN, PROP_IS_PASSWORD)
 TREESCOPE_CHILDREN = 2
 CLSCTX_INPROC_SERVER = 1
 COINIT_MULTITHREADED = 0
 RPC_E_CHANGED_MODE = -2147417850  # 0x80010106
 MAX_BSTR = 4096
+VT_I4, VT_ARRAY = 3, 0x2000
+MAX_RUNTIME_ID = 16
 CALL_TIMEOUT_MS = 2000
 
 
@@ -119,6 +124,26 @@ SysStringLen = _oleaut32.SysStringLen
 SysStringLen.restype, SysStringLen.argtypes = W.UINT, [ctypes.c_void_p]
 SysFreeString = _oleaut32.SysFreeString
 SysFreeString.restype, SysFreeString.argtypes = None, [ctypes.c_void_p]
+
+
+class VARIANT(ctypes.Structure):
+    """vt + 3 reserved words, then the union (two pointers wide, as for VT_RECORD): 16 bytes on x86, 24 on x64."""
+    _fields_ = [("vt", W.WORD), ("r1", W.WORD), ("r2", W.WORD), ("r3", W.WORD), ("data", ctypes.c_void_p * 2)]
+
+
+VariantClear = _oleaut32.VariantClear
+VariantClear.restype, VariantClear.argtypes = ctypes.c_long, [ctypes.POINTER(VARIANT)]
+SafeArrayGetDim = _oleaut32.SafeArrayGetDim
+SafeArrayGetDim.restype, SafeArrayGetDim.argtypes = W.UINT, [ctypes.c_void_p]
+SafeArrayGetLBound = _oleaut32.SafeArrayGetLBound
+SafeArrayGetLBound.restype = ctypes.c_long
+SafeArrayGetLBound.argtypes = [ctypes.c_void_p, W.UINT, ctypes.POINTER(ctypes.c_long)]
+SafeArrayGetUBound = _oleaut32.SafeArrayGetUBound
+SafeArrayGetUBound.restype = ctypes.c_long
+SafeArrayGetUBound.argtypes = [ctypes.c_void_p, W.UINT, ctypes.POINTER(ctypes.c_long)]
+SafeArrayGetElement = _oleaut32.SafeArrayGetElement
+SafeArrayGetElement.restype = ctypes.c_long
+SafeArrayGetElement.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_long), ctypes.c_void_p]
 
 _PROTOS: Dict[tuple, Any] = {}
 
@@ -185,6 +210,36 @@ def _cached_int(el: int, prop: str) -> Optional[int]:
     return int(out.value) if hr >= 0 else None
 
 
+def _cached_runtime_id(el: int) -> Optional[List[int]]:
+    """The element's RuntimeId (UIA_RuntimeIdPropertyId) from its cache: a SAFEARRAY of ints in a VARIANT, copied out
+    and then freed (VariantClear destroys the array). None if it is not available or not of that shape."""
+    var = VARIANT()
+    hr = vcall(el, vindex(_E, "GetCachedPropertyValue"), (ctypes.c_int, ctypes.POINTER(VARIANT)), PROP_RUNTIME_ID,
+               ctypes.byref(var))
+    if hr < 0:
+        return None
+    try:
+        if var.vt != VT_ARRAY | VT_I4 or not var.data[0]:
+            return None
+        psa = var.data[0]
+        lo, hi = ctypes.c_long(), ctypes.c_long()
+        if SafeArrayGetDim(psa) != 1 or SafeArrayGetLBound(psa, 1, ctypes.byref(lo)) < 0 or \
+                SafeArrayGetUBound(psa, 1, ctypes.byref(hi)) < 0:
+            return None
+        n = hi.value - lo.value + 1
+        if not 0 < n <= MAX_RUNTIME_ID:
+            return None
+        out: List[int] = []
+        for i in range(lo.value, hi.value + 1):
+            v = ctypes.c_int()
+            if SafeArrayGetElement(psa, ctypes.byref(ctypes.c_long(i)), ctypes.byref(v)) < 0:
+                return None
+            out.append(int(v.value))
+        return out
+    finally:
+        VariantClear(ctypes.byref(var))
+
+
 def read_element(el: int) -> Dict:
     """The raw properties of an element from its cache (:func:`claude_arms.uia.element_record` turns them into a
     record; ``pid`` is only for the foreign-subtree check of the walk). Never a value or text pattern."""
@@ -193,7 +248,7 @@ def read_element(el: int) -> Dict:
     r = W.RECT()
     rect_ok = vcall(el, vindex(_E, "get_CachedBoundingRectangle"), (ctypes.POINTER(W.RECT),), ctypes.byref(r)) >= 0
     password = _cached_bool(el, "IsPassword")
-    return {"pid": _cached_int(el, "ProcessId"), "control_type": int(ct.value) if hr >= 0 else None,
+    return {"pid": _cached_int(el, "ProcessId"), "runtime_id": _cached_runtime_id(el), "control_type": int(ct.value) if hr >= 0 else None,
             # a password field's name is not even read (element_record replaces it anyway)
             "name": "" if password else _cached_bstr(el, "Name"),
             "automation_id": _cached_bstr(el, "AutomationId"), "class": _cached_bstr(el, "ClassName"),
@@ -202,8 +257,12 @@ def read_element(el: int) -> Dict:
             "offscreen": _cached_bool(el, "IsOffscreen"), "password": password is True}
 
 
-def _children(el: int, condition: int, cache: int) -> List[int]:
-    """The control-view children of ``el`` with their properties cached (one cross-process call)."""
+def _children(el: int, condition: int, cache: int, stats: Optional[Dict] = None) -> List[int]:
+    """The control-view children of ``el`` with their properties cached (one cross-process call). A child that
+    cannot be fetched from the array (or an array longer than the cap) is counted in ``stats["errors"]``: the
+    listing is then partial and says so."""
+    if stats is None:
+        stats = {"errors": 0}
     arr = _out_ptr(el, _E, "FindAllBuildCache", TREESCOPE_CHILDREN, condition, cache,
                    argtypes=(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p))
     if not arr:
@@ -213,11 +272,15 @@ def _children(el: int, condition: int, cache: int) -> List[int]:
         n = ctypes.c_int()
         _check(vcall(arr, vindex(IUIAUTOMATIONELEMENTARRAY, "get_Length"), (ctypes.POINTER(ctypes.c_int),),
                      ctypes.byref(n)), "get_Length")
+        if n.value > uia.MAX_VISIT:
+            stats["errors"] += 1
         for i in range(max(0, min(n.value, uia.MAX_VISIT))):
             p = ctypes.c_void_p()
             if vcall(arr, vindex(IUIAUTOMATIONELEMENTARRAY, "GetElement"),
                      (ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)), i, ctypes.byref(p)) >= 0 and p.value:
                 out.append(p.value)
+            else:
+                stats["errors"] += 1
     except BaseException:
         for p in out:
             release(p)
@@ -251,12 +314,16 @@ def _create_automation(timeout_ms: int) -> int:
     return auto
 
 
-def query_window(hwnd: int, query: Dict, root_pid: int = 0) -> Dict:
+def query_window(hwnd: int, query: Dict, root_pid: int = 0, root_process: str = "") -> Dict:
     """Walk the control view below the top-level window ``hwnd`` (on the calling thread; COM is initialised here).
     Subtrees of other processes than ``root_pid`` (owned windows of another process, which UI Automation lists as
     children of their owner) are skipped (:func:`claude_arms.uia.make_foreign`). Returns
-    :func:`claude_arms.uia.walk`'s result."""
-    foreign = uia.make_foreign(root_pid)
+    :func:`claude_arms.uia.walk`'s result. For a UWP frame (ApplicationFrameHost.exe) the one hosted app process
+    below it is accepted as well, if it passes the window check (:func:`claude_arms.uia.make_foreign`)."""
+    from . import windows
+    foreign = uia.make_foreign(root_pid, root_process, uia.hosted_app_check(
+        windows.process_name_now, bool(query.get("on_screen_only")), os.getpid()))
+    stats = {"errors": 0}
     start = time.monotonic()
     deadline = start + query["timeout"] * uia.COOPERATIVE_SHARE
     hr_init = _CoInitializeEx(None, COINIT_MULTITHREADED)
@@ -273,8 +340,13 @@ def query_window(hwnd: int, query: Dict, root_pid: int = 0) -> Dict:
         if not root:
             raise BackendError("UI Automation has no element for that window (it may have closed)")
         node, root = root, 0  # released by the walk
-        return uia.walk(node, lambda el: _children(el, condition, cache), read_element, query, deadline,
-                        release=release, foreign=foreign)
+        res = uia.walk(node, lambda el: _children(el, condition, cache, stats), read_element, query, deadline,
+                       release=release, foreign=foreign)
+        if stats["errors"]:  # children that could not be fetched were skipped silently: the result is partial
+            res["errors"] += stats["errors"]
+            if "errors" not in res["truncated"]:
+                res["truncated"].append("errors")
+        return res
     finally:
         for p in (root, condition, cache, auto):
             release(p)
@@ -285,6 +357,6 @@ def query_window(hwnd: int, query: Dict, root_pid: int = 0) -> Dict:
 _RUNNER = uia.Bounded()  # one per process: a stuck worker blocks queries from every backend instance
 
 
-def run_query(hwnd: int, query: Dict, root_pid: int = 0) -> Dict:
+def run_query(hwnd: int, query: Dict, root_pid: int = 0, root_process: str = "") -> Dict:
     """:func:`query_window` on a worker thread with the query's hard timeout (:class:`claude_arms.uia.Bounded`)."""
-    return _RUNNER.run(lambda: query_window(hwnd, query, root_pid), query["timeout"])
+    return _RUNNER.run(lambda: query_window(hwnd, query, root_pid, root_process), query["timeout"])

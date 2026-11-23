@@ -229,6 +229,18 @@ def _owner(hwnd):
         return 0
 
 
+def _owner_chain(hwnd, limit: int = 8) -> List[int]:
+    """The owners of ``hwnd`` (GW_OWNER), nearest first, at most ``limit``; stops at a cycle."""
+    out: List[int] = []
+    cur = hwnd
+    while len(out) < limit:
+        cur = _owner(cur)
+        if not cur or int(cur) in out or int(cur) == int(hwnd):
+            break
+        out.append(int(cur))
+    return out
+
+
 # Read-only filesystem / registry lookups (claude_arms._exts_win32), here so that tests can replace them.
 def _usable_folder(path: str) -> bool:
     return _exts_win32.usable_folder(path)
@@ -435,19 +447,47 @@ def window_info_at(x: int, y: int) -> Optional[Dict]:
     info = window_info(root)
     if info is not None:
         info["handle"] = int(root)  # which window exactly (click_element: the element's own window, not a twin)
+        info["pid"] = _thread_process(root)[1]
+        info["owners"] = _owner_chain(root)  # click_element: an owned popup of the listed window is still its own
     if info is not None and str(info.get("class") or "").lower() in _TASKBARS:
         parts = [(c, bool(api.IsWindowVisible(ch)), _window_rect(ch)) for ch, c, _ in _controls(root, 64)]
         info["tray_area"] = tray_point(parts, x, y)
     return info
 
 
-def _cloaked(hwnd) -> bool:
+def _cloaked(hwnd, fail_closed: bool = False) -> bool:
+    """Whether DWM cloaks the window (another virtual desktop, a suspended UWP app). When the answer cannot be had,
+    ``fail_closed`` (the host's visibility rule) says "cloaked"; a window list leaves such a window in."""
     if api.DwmGetWindowAttribute is None:
-        return False
+        return fail_closed
     val = W.DWORD()
     if api.DwmGetWindowAttribute(hwnd, api.DWMWA_CLOAKED, ctypes.byref(val), ctypes.sizeof(val)) != 0:
-        return False
+        return fail_closed
     return bool(val.value)
+
+
+def _off_every_monitor(hwnd) -> bool:
+    """Whether the window's rectangle touches no monitor at all (placed at -30000,-30000, say). Unknown: True."""
+    try:
+        x, y, w, h = _rect(hwnd)
+        r = W.RECT(x, y, x + max(w, 1), y + max(h, 1))
+        return not api.MonitorFromRect(ctypes.byref(r), api.MONITOR_DEFAULTTONULL)
+    except Exception:
+        return True
+
+
+def _fully_transparent(hwnd) -> bool:
+    """Whether the window is layered with a constant alpha of 0 (it is "visible" but draws nothing). A layered window
+    that cannot be queried (per-pixel alpha, UpdateLayeredWindow) is not counted as transparent."""
+    try:
+        if not api.GetWindowLongW(hwnd, api.GWL_EXSTYLE) & api.WS_EX_LAYERED:
+            return False
+        key, alpha, flags = W.DWORD(), ctypes.c_ubyte(), W.DWORD()
+        if not api.GetLayeredWindowAttributes(hwnd, ctypes.byref(key), ctypes.byref(alpha), ctypes.byref(flags)):
+            return False
+        return bool(flags.value & api.LWA_ALPHA) and alpha.value == 0
+    except Exception:
+        return False
 
 
 def _rect(hwnd) -> List[int]:
@@ -546,16 +586,23 @@ def ui_window(handle: Optional[int], title: Optional[str], process: Optional[str
 
 def ensure_on_screen(hwnd) -> None:
     """Raise SafetyError unless the top-level window ``hwnd`` is shown on the current desktop: not minimized, not
-    cloaked (DWM cloaks windows of other virtual desktops and suspended UWP windows), still visible. Used on the
-    host, where listing elements must not read what the user cannot see; the world does not apply it."""
+    cloaked (DWM cloaks windows of other virtual desktops and suspended UWP windows; unknown counts as cloaked), still
+    visible, on at least one monitor (not parked at -30000,-30000) and not fully transparent (layered, alpha 0).
+    Used on the host, where listing elements must not read what the user cannot see; the world does not apply it."""
     if not api.IsWindow(hwnd) or not api.IsWindowVisible(hwnd):
         raise SafetyError("refused on the user's real desktop: that window is not visible any more.")
     if api.IsIconic(hwnd):
         raise SafetyError("refused on the user's real desktop: the window is minimized - its elements are not "
                           "listed while the user cannot see it. Restore it first (focus_window) or ask the user.")
-    if _cloaked(hwnd):
+    if _cloaked(hwnd, fail_closed=True):
         raise SafetyError("refused on the user's real desktop: the window is hidden (on another virtual desktop or "
                           "suspended) - its elements are not listed while the user cannot see it.")
+    if _off_every_monitor(hwnd):
+        raise SafetyError("refused on the user's real desktop: the window is positioned outside every monitor - its "
+                          "elements are not listed while the user cannot see it.")
+    if _fully_transparent(hwnd):
+        raise SafetyError("refused on the user's real desktop: the window is fully transparent - its elements are "
+                          "not listed while the user cannot see it.")
 
 
 def _is_foreground(hwnd) -> bool:

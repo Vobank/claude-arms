@@ -7,6 +7,7 @@ keeps a fake cursor and a fake window list.
 
 from __future__ import annotations
 
+import itertools
 import threading
 import time
 from typing import Dict, List, Optional, Sequence, Tuple
@@ -15,6 +16,9 @@ from .base import AbortCheck, Backend, BackendError, Capture, check_abort
 from ..geometry import Monitor, Rect, order_monitors
 from .. import keys as K, png, uia
 from ..safety import SafetyError
+
+
+_RUNTIME_IDS = itertools.count(1000)  # every fake element gets a runtime id when it is first read, and keeps it
 
 
 class FakeBackend(Backend):
@@ -51,6 +55,8 @@ class FakeBackend(Backend):
                                                     "focused": True}]}}
         self.ui_foreground: Optional[int] = 101
         self.ui_block: Optional[threading.Event] = None
+        self.ui_hook = None  # tests: called (no arguments) whenever the walk lists a node's children
+        self.ui_procs: Dict[int, str] = {}  # pid -> program name, for the content process of a UWP frame
         self.ui_runner = uia.Bounded()
         self._lock = threading.Lock()
 
@@ -175,25 +181,40 @@ class FakeBackend(Backend):
         if win is None:
             raise BackendError("no such window" if handle is not None or title or proc else "no foreground window")
         info = dict(win["info"], handle=win["handle"], rect=list(win.get("rect") or [0, 0, 0, 0]))
-        if query.get("on_screen_only") and (win.get("minimized") or win.get("cloaked")):
+        if query.get("on_screen_only") and any(win.get(k) for k in ("minimized", "cloaked", "off_monitor", "transparent")):
             raise SafetyError("refused on the user's real desktop: the window is minimized or hidden - its "
                               "elements are not listed while the user cannot see it.")
         if window_check is not None:
             window_check(dict(info))
         self._record("ui_elements", handle=win["handle"])
-        foreign = uia.make_foreign(info.get("pid"))
+        foreign = uia.make_foreign(info.get("pid"), info.get("process"), uia.hosted_app_check(
+            lambda pid: self.ui_procs.get(pid, ""), bool(query.get("on_screen_only")), None))
 
         def children(node: Dict):
             if self.ui_block is not None:
                 self.ui_block.wait()  # tests: an app that does not answer
+            if self.ui_hook is not None:
+                self.ui_hook()
             return node.get("children") or []
+
+        def read(n: Dict) -> Dict:
+            rid = n.setdefault("runtime_id", [42, next(_RUNTIME_IDS)])
+            return dict(n, pid=n.get("pid", info.get("pid")), runtime_id=rid)
 
         def run():
             deadline = time.monotonic() + query["timeout"] * uia.COOPERATIVE_SHARE
-            return uia.walk({"children": win.get("tree") or []}, children,
-                            lambda n: dict(n, pid=n.get("pid", info.get("pid"))), query, deadline,
+            return uia.walk({"children": win.get("tree") or []}, children, read, query, deadline,
                             foreign=foreign)
         res = self.ui_runner.run(run, query["timeout"])
+        # After the read, like the real backend: still the same window, still allowed, still on screen.
+        if self.ui.get(win["handle"]) is not win:
+            raise BackendError("the window changed while its elements were read (it closed or was replaced); "
+                               "nothing was returned. Take a screenshot and try again.")
+        if window_check is not None:
+            window_check(dict(win["info"], handle=win["handle"], rect=list(win.get("rect") or [0, 0, 0, 0])))
+        if query.get("on_screen_only") and any(win.get(k) for k in ("minimized", "cloaked", "off_monitor", "transparent")):
+            raise SafetyError("refused on the user's real desktop: the window is minimized or hidden - its "
+                              "elements are not listed while the user cannot see it.")
         res["window"] = {k: info.get(k) for k in ("handle", "title", "process", "class", "pid", "rect")}
         return res
 

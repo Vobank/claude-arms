@@ -537,7 +537,10 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
   window's - another instance of the same program included, and an unknown id - is neither returned nor descended
   into; the answer says how many subtrees were left out. **Visibility on the host:** a window the user cannot see is
   not read - minimized, cloaked by DWM (other virtual desktops, suspended apps) or not visible windows are refused
-  (`windows.ensure_on_screen`), before and after the read; there is no option to allow it on the host (a minimized
+  (`windows.ensure_on_screen`), as are windows positioned outside every monitor (`MonitorFromRect`, e.g. at
+  -30000,-30000) and layered windows with a constant alpha of 0 (`GetLayeredWindowAttributes`); an unanswerable
+  cloaked-state query counts as cloaked on the host (a window *list* keeps such a window). Checked before and
+  after the read; there is no option to allow it on the host (a minimized
   window can be restored with `focus_window` first, which is visible to the user). In the world any window of the
   disposable desktop may be listed, minimized or not. Before a single element is read, the window is checked and refused if it is claude-arms' own window (the consent
   dialog, by its class or because it belongs to the server's process - only the human answers it), a Windows
@@ -553,13 +556,24 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
   only). **Clicking:** `click_element` resolves the element to the center of its rectangle (it must lie inside the
   last screenshot, be enabled and on the screen; `index` is the element's number in `list_elements` for the same
   query - the list is numbered once, before anything is dropped, and an element at that number that has no rectangle
-  or is disabled is refused, never replaced by the next one) and then uses the same code path as `click`
+  or is disabled is refused, never replaced by the next one). **Which element:** every listed element carries an
+  opaque `id` (its UI Automation RuntimeId); `click_element(id=...)` searches the window for exactly that id and
+  refuses if it is not there exactly once, so an element inserted or removed between the listing and the click can
+  never shift the click onto a different one. `index` must come with `expected_name` (the name shown) - or the id -
+  and is refused if the element at that number is not that one (two siblings with the same name remain
+  indistinguishable by index: prefer `id`). The click-time walk is never trusted when it was cut short: errors (a
+  subtree that could not be read, a child that could not be fetched), the time limit or the element budget refuse
+  the click, and so does a lone match from a walk that stopped at the depth limit (it cannot show that nothing else
+  matches). Name filters and name comparisons use only the name as shown (cleaned, 150 characters), and a secret-looking
+  name is recognised on the whole text before it is cut. Then the click uses the same code path as `click`
   (`tools.Session._click_at`): the shell / taskbar / file-name pointer rules before and again after the rate
   limiter, the double-click re-check, the fail-safe corners, human yield, rate limit and audit; additionally a
   click is refused unless the top-level window at the click point is exactly the listed window (`WindowFromPoint` ->
   root handle compared with the listed handle: a second window of the same program over the element counts as
-  covering it). The world's agent has no "window at a point" call, so in the world this check is not made (the
-  world is disposable). Nothing is invoked,
+  covering it); an owned popup of the same process (a combo box drop-down, a menu - GetWindow(GW_OWNER) chain reaches
+  the listed window and the process id is the same) is the listed window's own and is allowed, after passing the same
+  window check (security prompts, own windows, host shells); an owned window of another process never is. The
+  world's agent has no "window at a point" call, so in the world this check is not made (the world is disposable). Nothing is invoked,
   toggled, focused or set through UI Automation, so no input bypasses those checks. **Time bounds:** UI Automation
   calls into the target app and can hang on an unresponsive one, so each query runs on a worker thread with a hard
   timeout (`timeout_ms`, 0.5-10 s, default 4 s; the walk also stops itself at 75 % of it with a partial result), the
@@ -573,7 +587,13 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
   `UIAutomationClient.h` (tests check them). **Limits:** an app's UI Automation provider decides what it reports - a
   custom control may expose a misleading name or rectangle, so element names are untrusted data like any screen text;
   an app that draws its content through a helper process of its own (some WebView2 hosts) shows less, because that
-  process's subtree is left out as foreign (the answer says so; use screenshots there).
+  process's subtree is left out as foreign (the answer says so; use screenshots there). UWP apps are the one
+  exception to the one-process rule: their top-level window belongs to `ApplicationFrameHost.exe` and the content
+  below it is a `Windows.UI.Core.CoreWindow` of the app's own process - when the root is `ApplicationFrameHost.exe`,
+  the first such element names the single hosted process, which is then read like the root, but only if it passes
+  `check_ui_window` as a window of its own (not a security prompt, not claude-arms, on the host not a shell); a second
+  CoreWindow of another process stays foreign. This path was implemented conservatively and covered by tests with
+  fakes; it was not verified live against a real UWP app (no own UWP window was available for a listing-only check).
 - **Untrusted text from the world** (`claude_arms/sanitize.py`): the guest agent's error messages, window
   titles and process names (`list_windows`, `focus_window`; on the host too, since titles come from web pages),
   the agent version and monitor list in `world_status` are capped and stripped of control and bidi characters;

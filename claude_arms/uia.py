@@ -19,6 +19,7 @@ be returned; element names are untrusted screen text and are cleaned again where
 
 from __future__ import annotations
 
+import re
 import threading
 import time
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence
@@ -49,6 +50,11 @@ NAME_LIMIT = 300          # element names as read (the tool layer cuts further)
 PASSWORD_NAME = "(password field)"
 HIDDEN_NAME = "(hidden: looks like a secret)"
 MAX_HANDLE = 1 << 48
+SHOWN_NAME = 150          # the name as the model sees it (tool layer); name filters match only this much
+MAX_ID = 120
+_ID_RE = re.compile(r"^[0-9A-Za-z._:-]{1,%d}$" % MAX_ID)
+FRAME_HOST = "applicationframehost.exe"   # UWP apps: the top-level window belongs to this process
+CORE_WINDOW = "windows.ui.core.corewindow"  # ... and the app's content hangs below it in the app's own process
 
 
 def control_type_name(cid: Any) -> str:
@@ -80,13 +86,51 @@ def rect_from_ltrb(left: Any, top: Any, right: Any, bottom: Any) -> Optional[Lis
     return [l, t, r - l, b - t]
 
 
-def element_record(raw: Dict, depth: int) -> Dict:
-    """One element as the backends report it: ``name``, ``type`` (control type name), ``automation_id``, ``class``,
-    ``rect`` ([x, y, w, h] physical or None), ``enabled``, ``focused``, ``offscreen``, ``password``, ``depth``.
+def runtime_id_text(rid: Any) -> str:
+    """An opaque id string from a UIA RuntimeId (a list of ints, e.g. [42, 197066, 4]); "" if there is none. It is
+    only a name for "this very element" while it exists: the same element gives the same text in the next walk, an
+    inserted or replaced element gives another one."""
+    if isinstance(rid, (list, tuple)) and 0 < len(rid) <= 16 and all(
+            isinstance(v, int) and not isinstance(v, bool) for v in rid):
+        return "r" + ".".join("%x" % (v & 0xFFFFFFFF) for v in rid)
+    return ""
+
+
+def valid_id(text: Any) -> bool:
+    return isinstance(text, str) and bool(_ID_RE.match(text))
+
+
+def _looks_secret_whole(text: str) -> bool:
+    from .safety import looks_secret
+    from .sanitize import clean
+    return looks_secret(text) or looks_secret(clean(text, len(text) + 4))
+
+
+def shown_name(rec: Dict, host: bool = False) -> str:
+    """The name of ``rec`` as the model sees it: cleaned (it is untrusted screen text) and cut to
+    :data:`SHOWN_NAME` characters; a password field's placeholder; on the host a secret-looking name is hidden.
+    Name filters and click_element's name comparisons use exactly this text."""
+    from .safety import looks_secret
+    from .sanitize import clean
+    if rec.get("password"):
+        return PASSWORD_NAME
+    name = clean(rec.get("name") or "", SHOWN_NAME)
+    if host and looks_secret(name):
+        return HIDDEN_NAME
+    return name
+
+
+def element_record(raw: Dict, depth: int, hide: bool = False) -> Dict:
+    """One element as the backends report it: ``name``, ``type`` (control type name), ``id``, ``automation_id``,
+    ``class``, ``rect`` ([x, y, w, h] physical or None), ``enabled``, ``focused``, ``offscreen``, ``password``,
+    ``depth``.
 
     ``raw`` holds what was read: ``name``, ``control_type`` (id or name), ``automation_id``, ``class``, ``rect``
-    ([x, y, w, h]) or ``ltrb``, and the flags. A password field keeps its type, rectangle and flags, but its name is
-    replaced (its value is never read at all)."""
+    ([x, y, w, h]) or ``ltrb``, the flags, and ``runtime_id`` (a list of ints) or ``id`` (text, from a guest). A
+    password field keeps its type, rectangle and flags, but its name is replaced (its value is never read at all).
+    ``hide`` (the host): a name, automation id or class that looks like a credential is replaced by
+    :data:`HIDDEN_NAME` while it is still whole - judged before it is cut to its length limit, so a secret that
+    starts before the cut and ends after it is still recognised."""
     ct = raw.get("control_type", raw.get("type"))
     ctype = control_type_name(ct) if isinstance(ct, int) else (canonical_control_type(ct) or "Unknown")
     rect = raw.get("rect")
@@ -99,15 +143,19 @@ def element_record(raw: Dict, depth: int) -> Dict:
     else:
         rect = None
     password = raw.get("password") is True
-    name = raw.get("name")
-    name = name[:NAME_LIMIT] if isinstance(name, str) else ""
+    texts = []
+    for key in ("name", "automation_id", "class"):
+        v = raw.get(key)
+        v = v if isinstance(v, str) else ""
+        if hide and v and _looks_secret_whole(v):
+            v = HIDDEN_NAME
+        texts.append(v[:NAME_LIMIT])
+    name, aid, cls = texts
     if password:
         name = PASSWORD_NAME
-    aid = raw.get("automation_id")
-    cls = raw.get("class")
-    return {"name": name, "type": ctype,
-            "automation_id": aid[:NAME_LIMIT] if isinstance(aid, str) else "",
-            "class": cls[:NAME_LIMIT] if isinstance(cls, str) else "",
+    rid = raw.get("id")
+    rid = rid if valid_id(rid) else runtime_id_text(raw.get("runtime_id"))
+    return {"name": name, "type": ctype, "id": rid, "automation_id": aid, "class": cls,
             "rect": rect, "enabled": raw.get("enabled") is not False, "focused": raw.get("focused") is True,
             "offscreen": raw.get("offscreen") is True, "password": password, "depth": int(depth)}
 
@@ -127,17 +175,57 @@ def redact_secrets(rec: Dict) -> Dict:
     return rec
 
 
-def make_foreign(root_pid: Any) -> Callable[[Dict], bool]:
+def make_foreign(root_pid: Any, root_process: Optional[str] = None,
+                 hosted_ok: Optional[Callable[[int], bool]] = None) -> Callable[[Dict], bool]:
     """A predicate ``foreign(raw)`` for :func:`walk`: whether the element ``raw`` (with its ``pid``) belongs to another
     process than the listed window. UI Automation shows owned top-level windows (a credential prompt owned by a
     browser or mstsc, a file dialog) as children of their owner, also from other processes, and those were never
     checked by :func:`claude_arms.safety.check_ui_window` - which is why only the root's own process is allowed:
     another process is foreign even if it is another instance of the same program (so a Windows security prompt, a
-    shell, claude-arms' own window or a lookalike can never be read through an owner), and so is an unknown pid."""
+    shell, claude-arms' own window or a lookalike can never be read through an owner), and so is an unknown pid.
+
+    One exception, for UWP apps: their top-level window belongs to ApplicationFrameHost.exe (``root_process``) and the
+    app's content hangs below it in the app's own process, as a ``Windows.UI.Core.CoreWindow``. The first such element
+    below such a root names the one hosted app process; it and the elements of that process below it are accepted -
+    but only if ``hosted_ok(pid)`` says that process may be read like a window of its own (not a security prompt,
+    not claude-arms itself, on the host not a shell). A second CoreWindow of another process stays foreign. The
+    predicate remembers that one pid, so make a new one for every walk."""
+    hosted: List[int] = []
+    frame_host = str(root_process or "").strip().lower() == FRAME_HOST
+
     def foreign(raw: Dict) -> bool:
         pid = raw.get("pid")
-        return isinstance(pid, bool) or not isinstance(pid, int) or pid != root_pid or root_pid <= 0
+        if isinstance(pid, bool) or not isinstance(pid, int) or root_pid <= 0:
+            return True
+        if pid == root_pid:
+            return False
+        if hosted:
+            return pid != hosted[0]
+        if frame_host and hosted_ok is not None and str(raw.get("class") or "").lower() == CORE_WINDOW:
+            try:
+                ok = bool(hosted_ok(pid))
+            except Exception:
+                ok = False
+            if ok:
+                hosted.append(pid)
+                return False
+        return True
     return foreign
+
+
+def hosted_app_check(proc_of: Callable[[int], str], shell_rule: bool,
+                     own_pid: Optional[int]) -> Callable[[int], bool]:
+    """``hosted_ok`` for :func:`make_foreign`: the process ``pid`` (its program name from ``proc_of``) passes the same
+    window check as a top-level window of its own (:func:`claude_arms.safety.check_ui_window`)."""
+    def ok(pid: int) -> bool:
+        from .safety import SafetyError, check_ui_window
+        try:
+            check_ui_window({"process": proc_of(pid) or "", "class": CORE_WINDOW, "title": "", "pid": pid},
+                            shell_rule, own_pid)
+        except SafetyError:
+            return False
+        return True
+    return ok
 
 
 def _opt_text(q: Dict, key: str) -> Optional[str]:
@@ -191,7 +279,11 @@ def normalize_query(q: Any) -> Dict:
     offscreen = q.get("offscreen", False)
     if not isinstance(offscreen, bool):
         raise ValueError("offscreen must be true or false")
-    return {"handle": handle, "title": _opt_text(q, "title"), "process": _opt_text(q, "process"),
+    eid = q.get("id")
+    if eid is not None and eid != "" and not valid_id(eid):
+        raise ValueError("id must be an element id from list_elements (letters, digits, . _ : -, at most %d)"
+                         % MAX_ID)
+    return {"id": eid or None, "handle": handle, "title": _opt_text(q, "title"), "process": _opt_text(q, "process"),
             "name": _opt_text(q, "name"), "control_type": ctype, "automation_id": _opt_text(q, "automation_id"),
             "max_depth": _opt_int(q, "max_depth", DEFAULT_DEPTH, 1, MAX_DEPTH),
             "limit": _opt_int(q, "limit", DEFAULT_LIMIT, 1, MAX_LIMIT), "offscreen": offscreen, "timeout": timeout}
@@ -204,7 +296,9 @@ def matches(rec: Dict, query: Dict) -> bool:
     if not query.get("offscreen") and rec.get("offscreen"):
         return False
     name = query.get("name")
-    if name and name.casefold() not in str(rec.get("name") or "").casefold():
+    if name and name.casefold() not in shown_name(rec).casefold():  # only what the model can see
+        return False
+    if query.get("id") and rec.get("id") != query["id"]:
         return False
     ctype = query.get("control_type")
     if ctype and str(rec.get("type") or "").lower() != ctype.lower():
@@ -249,7 +343,7 @@ def walk(root: Any, children: Callable[[Any], Sequence[Any]], read: Callable[[An
                         if foreign is not None and foreign(raw):
                             skipped += 1
                             continue
-                        rec = element_record(raw, depth)
+                        rec = element_record(raw, depth, hide)
                     except Exception:
                         errors += 1
                         continue
@@ -349,7 +443,8 @@ def filter_records(records: Iterable[Any], query: Dict) -> List[Dict]:
         if not isinstance(r, dict):
             continue
         depth = r.get("depth")
-        rec = element_record(r, depth if isinstance(depth, int) and not isinstance(depth, bool) else 0)
+        rec = element_record(r, depth if isinstance(depth, int) and not isinstance(depth, bool) else 0,
+                             bool(query.get("hide_secrets")))
         if query.get("hide_secrets"):
             redact_secrets(rec)
         if matches(rec, query):

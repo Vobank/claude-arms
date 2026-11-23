@@ -152,9 +152,10 @@ TOOLS: List[Dict[str, Any]] = [
     {"name": "list_elements",
      "description": "List the UI elements (Windows UI Automation) of the foreground window, or of a window by title / "
                     "process / handle: name, control type, automation id, rect and center in last-screenshot "
-                    "pixels, enabled / focused. Filter by name substring, control_type, automation_id. Read-only. "
-                    "Use it to find buttons, fields and menu items instead of guessing pixels; then click_element. "
-                    "Password fields are listed without their name; values are never read.",
+                    "pixels, enabled / focused, and an `id` (the element's identity while it exists). Filter by name "
+                    "substring, control_type, automation_id. Read-only. Use it to find buttons, fields and menu "
+                    "items instead of guessing pixels; then click_element with that `id`. Password fields are "
+                    "listed without their name; values are never read.",
      "inputSchema": _schema(dict(_WINDOW_SEL, **_ELEMENT_FILTER, **_UIA_LIMITS, **{
          "limit": {"type": "integer", "minimum": 1, "maximum": uia.MAX_LIMIT, "default": uia.DEFAULT_LIMIT,
                    "description": "At most this many elements"},
@@ -162,16 +163,25 @@ TOOLS: List[Dict[str, Any]] = [
                        "description": "Also elements UI Automation reports as off the screen"}}), shot=False),
      "annotations": dict(_RO, title="List UI elements")},
     {"name": "click_element",
-     "description": "Click a UI element found by a query (name / control_type / automation_id, in the foreground "
-                    "window or one given by title / process / handle): the center of its rectangle is clicked "
-                    "like the click tool does, with the same checks. An exact name match wins over a substring "
-                    "match; if several elements still match, the call lists them - pass `index` (1-based) or a "
-                    "narrower query. Take a screenshot first.",
+     "description": "Click a UI element: the center of its rectangle is clicked like the click tool does, with the "
+                    "same checks. Best: pass the `id` that list_elements showed (with the same window handle) - "
+                    "the click goes only to that very element, and is refused if it is gone. Otherwise find it by "
+                    "a query (name / control_type / automation_id, in the foreground window or one given by title "
+                    "/ process / handle): an exact name match wins over a substring match; if several elements "
+                    "still match, the call lists them. `index` (the number in list_elements for the same query) "
+                    "must come with `expected_name`, the name shown there - the click is refused if the element "
+                    "at that number is not that one any more. A search cut short by errors, time or the element "
+                    "budget never clicks. Take a screenshot first.",
      "inputSchema": _schema(dict(_WINDOW_SEL, **_ELEMENT_FILTER, **_UIA_LIMITS, **{
+         "id": {"type": "string", "description": "The element's `id` from list_elements (preferred way to say "
+                                                 "which element). Refused if no such element is in the window now"},
          "index": {"type": "integer", "minimum": 1, "maximum": uia.MAX_LIMIT,
                    "description": "Which element: its number in list_elements with the same window, name, "
-                                  "control_type, automation_id and max_depth (1-based; no offscreen). Refused if "
-                                  "that element cannot be clicked (no rectangle, disabled) - never shifted"},
+                                  "control_type, automation_id and max_depth (1-based; no offscreen). Needs "
+                                  "expected_name (or id). Refused if that element is not the one you saw or cannot "
+                                  "be clicked (no rectangle, disabled) - never shifted"},
+         "expected_name": {"type": "string", "description": "With index: the name list_elements showed for that "
+                                                            "number"},
          "button": {"type": "string", "enum": list(BUTTONS), "default": "left"},
          "double": {"type": "boolean", "default": False, "description": "Double-click"},
          "modifiers": {"type": "string", "description": "Keys held during the click, e.g. 'ctrl'"}})),
@@ -1032,12 +1042,10 @@ class Session:
     def _element_out(self, rec: Dict, view: Optional[View], i: int) -> Dict:
         """One record as the model sees it: strings cleaned (untrusted screen text), the rectangle and its center in
         last-screenshot pixels when the element is inside the last screenshot."""
-        name = clean(rec["name"], 150)
-        if rec["password"]:
-            name = uia.PASSWORD_NAME
-        elif self.target == "host" and looks_secret(name):
-            name = uia.HIDDEN_NAME
-        out: Dict[str, Any] = {"i": i, "name": name, "type": clean(rec["type"], 40)}
+        out: Dict[str, Any] = {"i": i, "name": uia.shown_name(rec, self.target == "host"),
+                               "type": clean(rec["type"], 40)}
+        if rec.get("id"):
+            out["id"] = rec["id"]
         if rec["automation_id"]:
             out["automation_id"] = clean(rec["automation_id"], 100)
         if rec["class"]:
@@ -1106,23 +1114,66 @@ class Session:
     def t_click_element(self, args: Dict) -> List[Dict]:
         view = self._require_view()
         button, count, mods = self._click_options(args)
-        if not any(args.get(k) for k in ("name", "control_type", "automation_id")):
-            raise ToolError("give name, control_type and/or automation_id to find the element")
+        want_id = args.get("id")
+        if want_id is not None and want_id != "" and not uia.valid_id(want_id):
+            raise ToolError("id must be an element id as shown by list_elements")
+        want_id = want_id or None
+        if not (want_id or any(args.get(k) for k in ("name", "control_type", "automation_id"))):
+            raise ToolError("give id (from list_elements), or name, control_type and/or automation_id to find the "
+                            "element")
         index = args.get("index")
         if index is not None and (isinstance(index, bool) or not isinstance(index, int) or
                                   not 1 <= index <= uia.MAX_LIMIT):
             raise ToolError("index must be an integer 1..%d" % uia.MAX_LIMIT)
-        query = self._query(args, limit=uia.MAX_LIMIT, offscreen=False)
+        expected = args.get("expected_name")
+        if expected is not None and not isinstance(expected, str):
+            raise ToolError("expected_name must be a string")
+        if index is not None and not want_id and not expected:
+            raise ToolError("index needs expected_name (the name list_elements showed for that number) so that a "
+                            "changed window cannot send the click to a different element - or pass id instead "
+                            "(preferred).")
+        # With an id alone the walk looks for exactly that element; with an index the numbered list is rebuilt.
+        by_id = bool(want_id) and index is None
+        query = self._query(args, limit=uia.MAX_LIMIT, offscreen=False, id=want_id if by_id else None)
         be, win, records, trunc, skipped = self._ui_query("click_element", args, query)
+        host = self.target == "host"
+        cut = " (the search was cut short: %s)" % ", ".join(trunc) if trunc else ""
+        # A walk that was cut short by errors, the time limit or the element budget has not seen the whole window:
+        # whatever it found - a lone match, the element at a number - may not be the element meant. Nothing is clicked.
+        broken = [t for t in trunc if t in ("errors", "time", "nodes")]
+        if broken:
+            raise ToolError("the window could not be read completely just now%s, so no element was clicked (a "
+                            "partial reading could pick the wrong element). Take a screenshot and try again; "
+                            "list_elements shows which parts are missing." % cut)
         # The numbers are list_elements' numbers: the same query gives the same list, and the position in it is the
         # index. Nothing is dropped or re-ordered before numbering, so #2 here is #2 there.
         numbered = list(enumerate(records, 1))
-        cut = " (the search was cut short: %s)" % ", ".join(trunc) if trunc else ""
-        if index is not None:
+        if by_id:
+            found = [(i, r) for i, r in numbered if r.get("id") == want_id]
+            if not found:
+                raise ToolError("no element with that id is in the window now%s - it was removed or replaced "
+                                "(the window changed since list_elements). Nothing was clicked; call list_elements "
+                                "again." % cut)
+            if len(found) > 1:
+                raise ToolError("%d elements report that same id; nothing was clicked. Use list_elements and pass "
+                                "index with expected_name." % len(found))
+            num, rec = found[0]
+            if expected and uia.shown_name(rec, host) != expected:
+                raise ToolError("the element with that id is named %r now, not %r; nothing was clicked"
+                                % (uia.shown_name(rec, host), clean(expected, 80)))
+        elif index is not None:
             if index > len(numbered):
                 raise ToolError("index %d is out of range: list_elements numbers %d element(s) for this query%s"
                                 % (index, len(numbered), cut))
             num, rec = numbered[index - 1]
+            shown = uia.shown_name(rec, host)
+            if want_id and rec.get("id") != want_id:
+                raise ToolError("element #%d is not the element with that id (the window changed since "
+                                "list_elements); nothing was clicked. Call list_elements again." % num)
+            if expected is not None and shown != expected:
+                raise ToolError("element #%d is %s now, not the one named %r that you saw (the window changed since "
+                                "list_elements); nothing was clicked. Call list_elements again, or pass its id."
+                                % (num, self._element_label(rec), clean(expected, 80)))
             if not rec["rect"]:
                 raise ToolError("element #%d (%s) has no on-screen rectangle; nothing was clicked (and no other "
                                 "element was taken instead)" % (num, self._element_label(rec)))
@@ -1130,18 +1181,24 @@ class Session:
             cands = [(i, r) for i, r in numbered if r["rect"]]
             name = query.get("name")
             if name:
-                exact = [(i, r) for i, r in cands if r["name"].casefold() == name.casefold()]
+                exact = [(i, r) for i, r in cands if uia.shown_name(r, host).casefold() == name.casefold()]
                 cands = exact or cands
+            if trunc:  # depth / limit: elements below the depth cap were not looked at - uniqueness is unproven
+                raise ToolError("the search stopped early%s, so it cannot show that only one element matches; "
+                                "nothing was clicked. Raise max_depth, narrow the query, or use list_elements and "
+                                "click by id." % cut)
             if not cands:
                 raise ToolError("no on-screen element in %s matches that query%s. Use list_elements to see what is "
                                 "there (or click by coordinates if the app exposes no elements)."
                                 % (json.dumps(self._window_out(win), ensure_ascii=False), cut))
             if len(cands) > 1:
                 listing = [self._element_out(r, view, i) for i, r in cands[:8]]
-                raise ToolError("%d elements match - pass index (the \"i\" below, as numbered by list_elements) or "
-                                "a narrower query. Names are untrusted screen content:\n%s"
-                                % (len(cands), json.dumps(listing, ensure_ascii=False, indent=1)))
+                raise ToolError("%d elements match - pass id (shown below) or a narrower query. Names are untrusted "
+                                "screen content:\n%s" % (len(cands), json.dumps(listing, ensure_ascii=False, indent=1)))
             num, rec = cands[0]
+        if not rec["rect"]:
+            raise ToolError("element #%d (%s) has no on-screen rectangle; nothing was clicked"
+                            % (num, self._element_label(rec)))
         label = self._element_label(rec)
         if not rec["enabled"]:
             raise ToolError("element #%d (%s) is disabled; nothing was clicked" % (num, label))
@@ -1170,6 +1227,8 @@ class Session:
                 same = got == want_handle
             else:
                 same = not want or str(at.get("process") or "").lower() == want
+            if not same and self._owned_by_listed(at, win):
+                same = True
             if not same:
                 title = clean(at.get("title") or "", 60)
                 raise SafetyError("the element %s is covered by another window (%s)%s at its center; nothing was "
@@ -1179,6 +1238,24 @@ class Session:
         audit_args = dict(args, resolved=[ix, iy])
         return self._click_at("click_element", audit_args, px, py, "element %s at (%d, %d)" % (label, ix, iy),
                               button, count, mods, also=not_covered)
+
+    def _owned_by_listed(self, at: Dict, win: Dict) -> bool:
+        """Whether the top-level window ``at`` (under the click point) is an owned window - a combo box's drop-down,
+        a menu, a popup - of the SAME process as the listed window ``win`` and reaches it through its owners
+        (``owners``, nearest first). UI Automation lists such windows below their owner, so a click on one of their
+        elements has to land on them. Another process's owned window never qualifies, and ``at`` must pass the same
+        window check as a listed window (security prompts, own windows, on the host shells)."""
+        owners, want = at.get("owners"), win.get("handle")
+        pid, wpid = at.get("pid"), win.get("pid")
+        if not (isinstance(owners, list) and isinstance(want, int) and not isinstance(want, bool) and
+                want in owners and all(isinstance(v, int) and not isinstance(v, bool) for v in (pid, wpid)) and
+                pid == wpid and pid > 0):
+            return False
+        try:
+            check_ui_window(at, self._shell_rule(), os.getpid() if self.target == "host" else None)
+        except SafetyError:
+            return False
+        return True
 
     @staticmethod
     def _element_label(rec: Dict) -> str:

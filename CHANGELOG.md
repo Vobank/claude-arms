@@ -25,6 +25,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   at the click point is exactly the listed window (not just the same program); an element that vanishes mid-walk
   or times out gives a partial result instead of an error; a guest's refusal is audited as "refused" (HTTP 422); the
   server's own pid is only compared on the host (393 tests).
+- **UI elements, second review round** (430 tests): every listed element has an opaque `id` (its UI Automation
+  RuntimeId, read from the cache request and freed properly; the fake and guest backends carry it too) and
+  `click_element` takes `id` (preferred) - the click goes only to that element and is refused if it is gone; `index`
+  now needs `expected_name` and is refused if the element at that number is not the one the model saw; a click-time
+  walk that was cut short by errors, the time limit or the element budget never clicks (and neither does a lone match
+  from a depth-limited walk); a child that cannot be fetched from a UI Automation array now counts as an error.
+  On the host, windows parked outside every monitor and fully transparent layered windows (alpha 0) are refused like
+  minimized ones, and a failing cloaked-state query counts as cloaked. An owned popup of the same process as the
+  listed window (combo box drop-down, menu) no longer counts as "another window covering the element" (other guards
+  unchanged); UWP frames (`ApplicationFrameHost.exe`) read their one hosted `Windows.UI.Core.CoreWindow` process
+  after the same window check (not verified live: documented in SECURITY.md). Name filters match only the shown
+  (150-character) name, and the secret check runs on the whole name before it is cut. The after-read re-check of the
+  Win32 backend, the fake backend and the guest's 422 -> refused mapping are covered by tests.
 
 ### Documentation
 - The repository is also a one-plugin marketplace (`vobank-arms`), so `arms` can be installed straight from it as well as from the `vobank` marketplace; a clean install was checked to connect.

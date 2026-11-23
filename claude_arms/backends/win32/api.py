@@ -94,6 +94,10 @@ GetSystemMetrics = _proto(user32, "GetSystemMetrics", ctypes.c_int, ctypes.c_int
 EnumDisplayMonitors = _proto(user32, "EnumDisplayMonitors", W.BOOL, W.HDC, ctypes.POINTER(W.RECT),
                              MONITORENUMPROC, W.LPARAM)
 GetMonitorInfoW = _proto(user32, "GetMonitorInfoW", W.BOOL, HMONITOR, ctypes.POINTER(MONITORINFOEXW))
+MonitorFromRect = _proto(user32, "MonitorFromRect", HMONITOR, ctypes.POINTER(W.RECT), W.DWORD)
+GetLayeredWindowAttributes = _proto(user32, "GetLayeredWindowAttributes", W.BOOL, W.HWND,
+                                    ctypes.POINTER(W.DWORD), ctypes.POINTER(ctypes.c_ubyte),
+                                    ctypes.POINTER(W.DWORD))
 GetDC = _proto(user32, "GetDC", W.HDC, W.HWND)
 ReleaseDC = _proto(user32, "ReleaseDC", ctypes.c_int, W.HWND, W.HDC)
 GetCursorPos = _proto(user32, "GetCursorPos", W.BOOL, ctypes.POINTER(W.POINT))
@@ -200,6 +204,9 @@ CURSOR_SHOWING = 1
 DI_NORMAL = 3
 GWL_EXSTYLE = -20
 WS_EX_TOOLWINDOW = 0x00000080
+WS_EX_LAYERED = 0x00080000
+LWA_ALPHA = 0x2
+MONITOR_DEFAULTTONULL = 0
 WS_EX_APPWINDOW = 0x00040000
 GA_PARENT = 1
 GA_ROOT = 2

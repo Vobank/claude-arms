@@ -171,9 +171,11 @@ set through UI Automation. Element names are untrusted screen text (cleaned and 
 listed without their name, field values are never read, and the elements of the consent window, Windows' security
 prompts (UAC, credentials, lock screen) and - on the host - shells and launchers are not listed at all; windows of
 other programs owned by the listed one (a credential prompt owned by a browser) are left out and counted, and on the
-host minimized or hidden windows are not read and secret-looking names are hidden before the filters run. `index` is
-the number `list_elements` shows for the same query, and a click only goes ahead if the window at that point is the
-listed window itself. Standard library only (raw ctypes COM calls to `IUIAutomation`), in the world and on the host. Details:
+host minimized, hidden, off-screen or fully transparent windows are not read and secret-looking names are hidden before
+the filters run. Every listed element has an `id` (its UI Automation runtime id): pass it to `click_element` and the
+click goes only to that very element, or is refused if it is gone; an `index` needs `expected_name`, and a search that
+was cut short by errors, time or depth never clicks. A click only goes ahead if the window at that point is the listed
+window itself or one of its own owned popups. Standard library only (raw ctypes COM calls to `IUIAutomation`), in the world and on the host. Details:
 [SECURITY.md](SECURITY.md#defenses) ("UI elements").
 
 ## Configuration
@@ -290,7 +292,7 @@ value is reported in `world_status` and the default is used instead.
 python -m unittest discover -s tests -t .
 ```
 
-374 tests, fake backends only (nothing touches the real mouse, keyboard or power state, and no real dialog is
+430 tests, fake backends only (nothing touches the real mouse, keyboard or power state, and no real dialog is
 shown). CI runs them on Windows and Ubuntu with Python 3.9 and 3.13; the tests that need Windows (Windows Sandbox
 preparation, the `.cmd` launcher) skip themselves on Ubuntu.
 
