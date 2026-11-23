@@ -75,6 +75,7 @@ Essas variáveis apenas tornam o controle do host *possível*: o `.claude/settin
 | `press_keys` | Tecla ou combinação, p. ex. `ctrl+s`, ou uma sequência |
 | `list_windows` | Janelas de nível superior com título, processo, estado, rect |
 | `focus_window` | Trazer uma janela para frente por título/processo, com verificação |
+| `list_elements`, `click_element` | Listar os elementos de interface de uma janela (Windows UI Automation: nome, tipo, retângulo) e clicar em um por nome/tipo/automation id, com as mesmas verificações de `click` |
 | `wait` | Esperar a interface e depois capturar a tela |
 | `world_status` | Estado do mundo e do destino ativo |
 | `world_start` | Iniciar o mundo paralelo e defini-lo como destino |

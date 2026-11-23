@@ -14,6 +14,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 from .base import AbortCheck, Backend, BackendError, Capture, check_abort
 from ..geometry import Monitor, Rect, order_monitors
 from .. import keys as K, png, uia
+from ..safety import SafetyError
 
 
 class FakeBackend(Backend):
@@ -174,9 +175,13 @@ class FakeBackend(Backend):
         if win is None:
             raise BackendError("no such window" if handle is not None or title or proc else "no foreground window")
         info = dict(win["info"], handle=win["handle"], rect=list(win.get("rect") or [0, 0, 0, 0]))
+        if query.get("on_screen_only") and (win.get("minimized") or win.get("cloaked")):
+            raise SafetyError("refused on the user's real desktop: the window is minimized or hidden - its "
+                              "elements are not listed while the user cannot see it.")
         if window_check is not None:
             window_check(dict(info))
         self._record("ui_elements", handle=win["handle"])
+        foreign = uia.make_foreign(info.get("pid"))
 
         def children(node: Dict):
             if self.ui_block is not None:
@@ -185,7 +190,9 @@ class FakeBackend(Backend):
 
         def run():
             deadline = time.monotonic() + query["timeout"] * uia.COOPERATIVE_SHARE
-            return uia.walk({"children": win.get("tree") or []}, children, lambda n: n, query, deadline)
+            return uia.walk({"children": win.get("tree") or []}, children,
+                            lambda n: dict(n, pid=n.get("pid", info.get("pid"))), query, deadline,
+                            foreign=foreign)
         res = self.ui_runner.run(run, query["timeout"])
         res["window"] = {k: info.get(k) for k in ("handle", "title", "process", "class", "pid", "rect")}
         return res

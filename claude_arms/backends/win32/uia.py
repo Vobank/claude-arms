@@ -8,7 +8,7 @@ layout is part of the published ABI) since Windows 7, so a stock Windows 10/11 -
 fragile part of raw vtable calls is getting an index wrong, so every index below is the position of the method's
 name in the interface's method list as declared in UIAutomationClient.h (tests check the lists), not a bare number.
 
-What is read: per element only the cached properties Name, ControlType, AutomationId, ClassName,
+What is read: per element only the cached properties ProcessId, Name, ControlType, AutomationId, ClassName,
 BoundingRectangle, IsEnabled, HasKeyboardFocus, IsOffscreen and IsPassword - one cross-process call per expanded
 element (``FindAllBuildCache`` on its children with a cache request). No pattern is ever requested: no Value, no
 Text, no Invoke - this module cannot read a field's content or press anything.
@@ -83,10 +83,10 @@ IID_IUIAUTOMATION = "{30cbe57d-d9d0-452a-ab13-7ac5ac4825ee}"
 IID_IUIAUTOMATION2 = "{34723aff-0c9d-49d0-9896-7ab52df8cd8a}"
 
 # UIA_<X>PropertyId
-PROP_BOUNDING_RECTANGLE, PROP_CONTROL_TYPE, PROP_NAME = 30001, 30003, 30005
+PROP_BOUNDING_RECTANGLE, PROP_PROCESS_ID, PROP_CONTROL_TYPE, PROP_NAME = 30001, 30002, 30003, 30005
 PROP_HAS_KEYBOARD_FOCUS, PROP_IS_ENABLED, PROP_AUTOMATION_ID, PROP_CLASS_NAME = 30008, 30010, 30011, 30012
 PROP_IS_PASSWORD, PROP_IS_OFFSCREEN = 30019, 30022
-CACHED_PROPERTIES = (PROP_NAME, PROP_CONTROL_TYPE, PROP_AUTOMATION_ID, PROP_CLASS_NAME, PROP_BOUNDING_RECTANGLE,
+CACHED_PROPERTIES = (PROP_PROCESS_ID, PROP_NAME, PROP_CONTROL_TYPE, PROP_AUTOMATION_ID, PROP_CLASS_NAME, PROP_BOUNDING_RECTANGLE,
                      PROP_IS_ENABLED, PROP_HAS_KEYBOARD_FOCUS, PROP_IS_OFFSCREEN, PROP_IS_PASSWORD)
 TREESCOPE_CHILDREN = 2
 CLSCTX_INPROC_SERVER = 1
@@ -179,15 +179,21 @@ def _cached_bool(el: int, prop: str) -> Optional[bool]:
     return bool(out.value) if hr >= 0 else None
 
 
+def _cached_int(el: int, prop: str) -> Optional[int]:
+    out = ctypes.c_int()
+    hr = vcall(el, vindex(_E, "get_Cached" + prop), (ctypes.POINTER(ctypes.c_int),), ctypes.byref(out))
+    return int(out.value) if hr >= 0 else None
+
+
 def read_element(el: int) -> Dict:
     """The raw properties of an element from its cache (:func:`claude_arms.uia.element_record` turns them into a
-    record). Never a value or text pattern."""
+    record; ``pid`` is only for the foreign-subtree check of the walk). Never a value or text pattern."""
     ct = ctypes.c_int()
     hr = vcall(el, vindex(_E, "get_CachedControlType"), (ctypes.POINTER(ctypes.c_int),), ctypes.byref(ct))
     r = W.RECT()
     rect_ok = vcall(el, vindex(_E, "get_CachedBoundingRectangle"), (ctypes.POINTER(W.RECT),), ctypes.byref(r)) >= 0
     password = _cached_bool(el, "IsPassword")
-    return {"control_type": int(ct.value) if hr >= 0 else None,
+    return {"pid": _cached_int(el, "ProcessId"), "control_type": int(ct.value) if hr >= 0 else None,
             # a password field's name is not even read (element_record replaces it anyway)
             "name": "" if password else _cached_bstr(el, "Name"),
             "automation_id": _cached_bstr(el, "AutomationId"), "class": _cached_bstr(el, "ClassName"),
@@ -245,9 +251,12 @@ def _create_automation(timeout_ms: int) -> int:
     return auto
 
 
-def query_window(hwnd: int, query: Dict) -> Dict:
+def query_window(hwnd: int, query: Dict, root_pid: int = 0) -> Dict:
     """Walk the control view below the top-level window ``hwnd`` (on the calling thread; COM is initialised here).
-    Returns :func:`claude_arms.uia.walk`'s result."""
+    Subtrees of other processes than ``root_pid`` (owned windows of another process, which UI Automation lists as
+    children of their owner) are skipped (:func:`claude_arms.uia.make_foreign`). Returns
+    :func:`claude_arms.uia.walk`'s result."""
+    foreign = uia.make_foreign(root_pid)
     start = time.monotonic()
     deadline = start + query["timeout"] * uia.COOPERATIVE_SHARE
     hr_init = _CoInitializeEx(None, COINIT_MULTITHREADED)
@@ -265,7 +274,7 @@ def query_window(hwnd: int, query: Dict) -> Dict:
             raise BackendError("UI Automation has no element for that window (it may have closed)")
         node, root = root, 0  # released by the walk
         return uia.walk(node, lambda el: _children(el, condition, cache), read_element, query, deadline,
-                        release=release)
+                        release=release, foreign=foreign)
     finally:
         for p in (root, condition, cache, auto):
             release(p)
@@ -276,6 +285,6 @@ def query_window(hwnd: int, query: Dict) -> Dict:
 _RUNNER = uia.Bounded()  # one per process: a stuck worker blocks queries from every backend instance
 
 
-def run_query(hwnd: int, query: Dict) -> Dict:
+def run_query(hwnd: int, query: Dict, root_pid: int = 0) -> Dict:
     """:func:`query_window` on a worker thread with the query's hard timeout (:class:`claude_arms.uia.Bounded`)."""
-    return _RUNNER.run(lambda: query_window(hwnd, query), query["timeout"])
+    return _RUNNER.run(lambda: query_window(hwnd, query, root_pid), query["timeout"])

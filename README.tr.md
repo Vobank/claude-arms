@@ -75,6 +75,7 @@ Bu değişkenler host denetimini yalnızca *mümkün* kılar; klonlanmış bir p
 | `press_keys` | Tuş veya kombinasyon, ör. `ctrl+s`, ya da bir dizi |
 | `list_windows` | Başlık, süreç, durum, rect ile üst düzey pencereler |
 | `focus_window` | Bir pencereyi başlığa/sürece göre öne getir, doğrulanır |
+| `list_elements`, `click_element` | Bir pencerenin arayüz öğelerini (Windows UI Automation: ad, tür, dikdörtgen) listeler ve ad/tür/automation id ile birine tıklar; `click` ile aynı denetimlerden geçer |
 | `wait` | Arayüzü bekle, sonra ekran görüntüsü al |
 | `world_status` | Dünyanın ve etkin hedefin durumu |
 | `world_start` | Paralel dünyayı başlat ve hedef yap |

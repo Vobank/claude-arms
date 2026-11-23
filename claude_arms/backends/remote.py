@@ -9,13 +9,18 @@ import socket
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import urlsplit
 
-from .base import AbortCheck, Backend, BackendError, BackendUnavailable, Capture
+from .base import AbortCheck, Backend, BackendError, BackendUnavailable, Capture, Refused
 from ..geometry import Monitor, Rect
 from ..sanitize import UNTRUSTED, clean
 
 MAX_RESPONSE = 64 * 1024 * 1024
 
 Resolver = Callable[[], Optional[Tuple[str, str]]]
+
+
+def _count(v) -> int:
+    """A counter from the world agent: a small non-negative integer, else 0."""
+    return v if isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 1 << 20 else 0
 
 
 class AuthFailed(BackendUnavailable):
@@ -89,7 +94,7 @@ class RemoteBackend(Backend):
         if resp.status != 200:
             msg = payload.get("error") if isinstance(payload, dict) else None
             if msg:  # written inside the world, which may be compromised
-                raise BackendError("world agent error (HTTP %d) [%s]: <<%s>>" % (resp.status, UNTRUSTED, clean(msg, 300)))
+                raise (Refused if resp.status == 422 else BackendError)("world agent error (HTTP %d) [%s]: <<%s>>" % (resp.status, UNTRUSTED, clean(msg, 300)))
             raise BackendError("world: HTTP %d" % resp.status)
         if not isinstance(payload, dict):
             raise BackendError("the world agent sent an unexpected response")
@@ -191,7 +196,8 @@ class RemoteBackend(Backend):
             window_check(dict(win))
         return {"window": dict(win), "elements": [e for e in els[:1000] if isinstance(e, dict)],
                 "truncated": [t for t in trunc if isinstance(t, str)][:8] if isinstance(trunc, list) else [],
-                "visited": r.get("visited") if isinstance(r.get("visited"), int) else None}
+                "visited": r.get("visited") if isinstance(r.get("visited"), int) else None,
+                "skipped_foreign": _count(r.get("skipped_foreign")), "errors": _count(r.get("errors"))}
 
     def shutdown(self, os_shutdown: bool) -> Dict:
         return self.call("POST", "/v1/shutdown", {"os": os_shutdown}, timeout=10.0)

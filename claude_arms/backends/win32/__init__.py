@@ -74,13 +74,24 @@ class Win32Backend(Backend):
     # --- UI elements (UI Automation, read-only) ---
     def ui_elements(self, query: Dict, window_check=None) -> Dict:
         hwnd = self._windows.ui_window(query.get("handle"), query.get("title"), query.get("process"))
+        if query.get("on_screen_only"):  # the host: only what the user can see (the world lists any window)
+            self._windows.ensure_on_screen(hwnd)
         info = self._windows.window_info(hwnd) or {}
         _, pid = self._windows._thread_process(hwnd)
         info = dict(info, handle=int(hwnd), pid=pid, rect=self._windows._rect(hwnd))
         if window_check is not None:
             window_check(dict(info))  # before a single element is read
         from . import uia
-        res = uia.run_query(int(hwnd), query)
+        res = uia.run_query(int(hwnd), query, pid)
+        # After the read: still the same window (a handle can be destroyed and reused), checked once more.
+        _, pid_now = self._windows._thread_process(hwnd)
+        if not self._api.IsWindow(hwnd) or pid_now != pid:
+            raise BackendError("the window changed while its elements were read (it closed or was replaced); "
+                               "nothing was returned. Take a screenshot and try again.")
+        if window_check is not None:
+            window_check(dict(info, process=self._windows.process_name_now(pid_now) or info.get("process")))
+        if query.get("on_screen_only"):
+            self._windows.ensure_on_screen(hwnd)
         res["window"] = {k: info.get(k) for k in ("handle", "title", "process", "class", "pid", "rect")}
         return res
 

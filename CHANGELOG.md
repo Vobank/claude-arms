@@ -17,6 +17,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   security prompts and (on the host) shells and launchers are never listed. Raw ctypes COM calls to
   `IUIAutomation` (no comtypes, no PowerShell); also in the world via a new authenticated guest route
   `POST /v1/elements`; the fake backend supports it (374 tests).
+  Hardened after review: owned windows of other processes (a credential prompt owned by a browser) are left out of a
+  listing and counted; on the host minimized, cloaked and other-virtual-desktop windows are not read, and
+  secret-looking names, automation ids and classes are hidden before the filters run (so match counts cannot leak
+  them) and in click messages; `click_element`'s `index` is the number `list_elements` shows for the same query, and
+  an unclickable element at that number is refused instead of being replaced; a click is refused unless the window
+  at the click point is exactly the listed window (not just the same program); an element that vanishes mid-walk
+  or times out gives a partial result instead of an error; a guest's refusal is audited as "refused" (HTTP 422); the
+  server's own pid is only compared on the host (393 tests).
 
 ### Documentation
 - The repository is also a one-plugin marketplace (`vobank-arms`), so `arms` can be installed straight from it as well as from the `vobank` marketplace; a clean install was checked to connect.

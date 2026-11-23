@@ -75,6 +75,7 @@ set ARMS_WORLD_TOKEN_FILE=<absolute path to a copy of the token file>
 | `press_keys` | 按键或组合键，例如 `ctrl+s`，或一个序列 |
 | `list_windows` | 顶层窗口：标题、进程、状态、矩形 |
 | `focus_window` | 按标题/进程置顶窗口，并验证 |
+| `list_elements`, `click_element` | 列出窗口的界面元素（Windows UI Automation：名称、类型、矩形），并按名称/类型/automation id 点击其中之一，经过与 `click` 相同的检查 |
 | `wait` | 等待界面，然后截图 |
 | `world_status` | 世界的状态和当前目标 |
 | `world_start` | 启动平行世界并以其为目标 |

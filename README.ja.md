@@ -75,6 +75,7 @@ Claude Code を起動する環境で `ARMS_ALLOW_HOST=1` と `ARMS_TARGET=host` 
 | `press_keys` | キーまたは組み合わせ（例：`ctrl+s`）、あるいはシーケンス |
 | `list_windows` | 最上位ウィンドウ一覧（タイトル、プロセス、状態、rect） |
 | `focus_window` | タイトル/プロセスでウィンドウを前面に出し、確認 |
+| `list_elements`, `click_element` | ウィンドウの UI 要素（Windows UI Automation：名前、種類、矩形）を一覧し、名前/種類/automation id で指定してクリック（`click` と同じチェックを通る） |
 | `wait` | UI を待ってからスクリーンショット |
 | `world_status` | 世界とアクティブな対象の状態 |
 | `world_start` | 並行世界を起動し、対象にする |

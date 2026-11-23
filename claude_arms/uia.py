@@ -47,6 +47,7 @@ COOPERATIVE_SHARE = 0.75  # the walk stops by itself (partial result) after this
 MAX_TEXT = 500            # query strings
 NAME_LIMIT = 300          # element names as read (the tool layer cuts further)
 PASSWORD_NAME = "(password field)"
+HIDDEN_NAME = "(hidden: looks like a secret)"
 MAX_HANDLE = 1 << 48
 
 
@@ -109,6 +110,34 @@ def element_record(raw: Dict, depth: int) -> Dict:
             "class": cls[:NAME_LIMIT] if isinstance(cls, str) else "",
             "rect": rect, "enabled": raw.get("enabled") is not False, "focused": raw.get("focused") is True,
             "offscreen": raw.get("offscreen") is True, "password": password, "depth": int(depth)}
+
+
+def redact_secrets(rec: Dict) -> Dict:
+    """The host's secret hiding: ``name``, ``automation_id`` and ``class`` of ``rec`` that look like a credential
+    (:func:`claude_arms.safety.looks_secret`, on the text as read and as the tool layer shows it) are replaced by
+    :data:`HIDDEN_NAME`. Done before the filters run, so a name filter can only ever match what is shown - the number
+    of matches cannot reveal a hidden name piece by piece. Returns ``rec`` (changed in place)."""
+    from .safety import looks_secret
+    from .sanitize import clean
+    for key in ("name", "automation_id", "class"):
+        v = rec.get(key)
+        if isinstance(v, str) and v and v not in (PASSWORD_NAME, HIDDEN_NAME) and (
+                looks_secret(v) or looks_secret(clean(v, NAME_LIMIT))):
+            rec[key] = HIDDEN_NAME
+    return rec
+
+
+def make_foreign(root_pid: Any) -> Callable[[Dict], bool]:
+    """A predicate ``foreign(raw)`` for :func:`walk`: whether the element ``raw`` (with its ``pid``) belongs to another
+    process than the listed window. UI Automation shows owned top-level windows (a credential prompt owned by a
+    browser or mstsc, a file dialog) as children of their owner, also from other processes, and those were never
+    checked by :func:`claude_arms.safety.check_ui_window` - which is why only the root's own process is allowed:
+    another process is foreign even if it is another instance of the same program (so a Windows security prompt, a
+    shell, claude-arms' own window or a lookalike can never be read through an owner), and so is an unknown pid."""
+    def foreign(raw: Dict) -> bool:
+        pid = raw.get("pid")
+        return isinstance(pid, bool) or not isinstance(pid, int) or pid != root_pid or root_pid <= 0
+    return foreign
 
 
 def _opt_text(q: Dict, key: str) -> Optional[str]:
@@ -188,7 +217,8 @@ def matches(rec: Dict, query: Dict) -> bool:
 
 def walk(root: Any, children: Callable[[Any], Sequence[Any]], read: Callable[[Any], Dict], query: Dict,
          deadline: float, clock: Callable[[], float] = time.monotonic,
-         release: Callable[[Any], None] = lambda node: None) -> Dict:
+         release: Callable[[Any], None] = lambda node: None,
+         foreign: Optional[Callable[[Dict], bool]] = None) -> Dict:
     """Depth-first walk below ``root`` (not included), in tree order.
 
     ``children(node)`` lists a node's children, ``read(node)`` returns its raw properties (:func:`element_record`),
@@ -196,11 +226,17 @@ def walk(root: Any, children: Callable[[Any], Sequence[Any]], read: Callable[[An
     exactly once, also when the walk stops early). Stops at ``query["limit"]`` matches, after :data:`MAX_VISIT`
     elements and at ``deadline`` (``clock`` time) - the result then says so in ``truncated``; elements deeper than
     ``query["max_depth"]`` are not read (``truncated`` has "depth" if some element at that depth was not expanded).
-    Returns ``{"elements": [...], "truncated": [...], "visited": n}``."""
+    ``foreign(raw)`` true: the element and everything below it is skipped - neither returned nor descended into -
+    and counted in ``skipped_foreign``. A node that cannot be read, or whose children cannot be listed (it vanished
+    mid-walk, a call timed out), is skipped the same way: counted in ``errors`` and ``truncated`` gets "errors" -
+    the rest of the tree is still returned. With ``query["hide_secrets"]`` (the host) secret-looking texts are
+    replaced before the filters see them (:func:`redact_secrets`).
+    Returns ``{"elements": [...], "truncated": [...], "visited": n, "skipped_foreign": n, "errors": n}``."""
     limit, max_depth = query.get("limit", DEFAULT_LIMIT), query.get("max_depth", DEFAULT_DEPTH)
+    hide = bool(query.get("hide_secrets"))
     out: List[Dict] = []
     truncated: List[str] = []
-    visited = 0
+    visited = skipped = errors = 0
     stack: List[Any] = [(root, 0)]
     try:
         while stack:
@@ -208,7 +244,17 @@ def walk(root: Any, children: Callable[[Any], Sequence[Any]], read: Callable[[An
             try:
                 if depth > 0:
                     visited += 1
-                    rec = element_record(read(node), depth)
+                    try:
+                        raw = read(node)
+                        if foreign is not None and foreign(raw):
+                            skipped += 1
+                            continue
+                        rec = element_record(raw, depth)
+                    except Exception:
+                        errors += 1
+                        continue
+                    if hide:
+                        redact_secrets(rec)
                     if matches(rec, query):
                         out.append(rec)
                         if len(out) >= limit:
@@ -224,14 +270,21 @@ def walk(root: Any, children: Callable[[Any], Sequence[Any]], read: Callable[[An
                 if clock() >= deadline:
                     truncated.append("time")
                     break
-                kids = list(children(node) or ())
+                try:
+                    kids = list(children(node) or ())
+                except Exception:
+                    errors += 1
+                    continue
                 stack.extend((k, depth + 1) for k in reversed(kids))
             finally:
                 release(node)
     finally:
         for node, _ in stack:
             release(node)
-    return {"elements": out, "truncated": truncated, "visited": visited}
+    if errors:
+        truncated.append("errors")
+    return {"elements": out, "truncated": truncated, "visited": visited, "skipped_foreign": skipped,
+            "errors": errors}
 
 
 class UIATimeout(BackendError):
@@ -289,13 +342,16 @@ class Bounded:
 
 def filter_records(records: Iterable[Any], query: Dict) -> List[Dict]:
     """Records (from a backend, possibly a compromised guest) re-normalised and re-filtered: malformed entries are
-    dropped, password names replaced again, at most ``query["limit"]`` kept."""
+    dropped, password names replaced again (and, with ``query["hide_secrets"]``, secret-looking texts, before the
+    filters), at most ``query["limit"]`` kept."""
     out: List[Dict] = []
     for r in records:
         if not isinstance(r, dict):
             continue
         depth = r.get("depth")
         rec = element_record(r, depth if isinstance(depth, int) and not isinstance(depth, bool) else 0)
+        if query.get("hide_secrets"):
+            redact_secrets(rec)
         if matches(rec, query):
             out.append(rec)
             if len(out) >= query.get("limit", DEFAULT_LIMIT):

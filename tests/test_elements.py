@@ -223,6 +223,7 @@ class Win32LayoutTest(unittest.TestCase):
                   (WU.IUIAUTOMATION2, "put_ConnectionTimeout", 61), (WU.IUIAUTOMATION2, "put_TransactionTimeout", 63),
                   (WU.IUIAUTOMATIONELEMENT, "FindAllBuildCache", 8), (WU.IUIAUTOMATIONELEMENT, "get_CurrentProcessId", 20),
                   (WU.IUIAUTOMATIONELEMENT, "get_CurrentProviderDescription", 51),
+                  (WU.IUIAUTOMATIONELEMENT, "get_CachedProcessId", 52),
                   (WU.IUIAUTOMATIONELEMENT, "get_CachedControlType", 53), (WU.IUIAUTOMATIONELEMENT, "get_CachedName", 55),
                   (WU.IUIAUTOMATIONELEMENT, "get_CachedHasKeyboardFocus", 58),
                   (WU.IUIAUTOMATIONELEMENT, "get_CachedIsEnabled", 60),
@@ -242,9 +243,9 @@ class Win32LayoutTest(unittest.TestCase):
         import re
         src = inspect.getsource(WU)
         used = set(re.findall(r'(?:vindex\(\s*\w+\s*,\s*|_out_ptr\(\s*\w+\s*,\s*\w+\s*,\s*)"(\w+)"(?!\s*\+)', src))
-        used |= {"get_Cached" + p for p in re.findall(r'_cached_(?:bstr|bool)\(el,\s*"(\w+)"\)', src)}
+        used |= {"get_Cached" + p for p in re.findall(r'_cached_(?:bstr|bool|int)\(el,\s*"(\w+)"\)', src)}
         self.assertEqual(used, {"ElementFromHandleBuildCache", "get_ControlViewCondition", "CreateCacheRequest",
-                                "FindAllBuildCache", "get_CachedControlType", "get_CachedBoundingRectangle",
+                                "FindAllBuildCache", "get_CachedProcessId", "get_CachedControlType", "get_CachedBoundingRectangle",
                                 "get_CachedName", "get_CachedAutomationId", "get_CachedClassName",
                                 "get_CachedIsEnabled", "get_CachedHasKeyboardFocus", "get_CachedIsOffscreen",
                                 "get_CachedIsPassword", "AddProperty", "get_Length", "GetElement",
@@ -289,6 +290,7 @@ class Win32LayoutTest(unittest.TestCase):
         for prop in ("Name", "AutomationId", "ClassName"):
             getter(prop, ctypes.c_void_p)
         getter("ControlType", ctypes.c_int)
+        getter("ProcessId", ctypes.c_int)
         for prop in ("IsEnabled", "HasKeyboardFocus", "IsOffscreen", "IsPassword"):
             getter(prop, ctypes.wintypes.BOOL)
         getter("BoundingRectangle", ctypes.wintypes.RECT)
@@ -300,8 +302,10 @@ class Win32LayoutTest(unittest.TestCase):
         calls = []
         el, keep = self.fake_element({"Name": "Save", "AutomationId": "saveBtn", "ClassName": "Button",
                                       "ControlType": 50000, "IsEnabled": 1, "HasKeyboardFocus": 0, "IsOffscreen": 0,
-                                      "IsPassword": 0, "BoundingRectangle": (10, 20, 110, 50)}, calls)
+                                      "IsPassword": 0, "BoundingRectangle": (10, 20, 110, 50),
+                                      "ProcessId": 4242}, calls)
         raw = self.WU.read_element(el)
+        self.assertEqual(raw["pid"], 4242)
         rec = uia.element_record(raw, 1)
         self.assertEqual((rec["name"], rec["type"], rec["automation_id"], rec["class"], rec["rect"], rec["enabled"],
                           rec["focused"], rec["password"]),
@@ -418,7 +422,6 @@ class ElementToolTest(Base):
     def test_protected_windows_are_never_listed(self):
         s = self.world_session()
         cases = [({"process": "python.exe", "class": "claude-arms-consent-1", "title": "claude-arms"}, "consent"),
-                 ({"process": "python.exe", "class": "X", "title": "t", "pid": os.getpid()}, "own windows"),
                  ({"process": "consent.exe", "class": "Credential Dialog Xaml Host", "title": "UAC"}, "security"),
                  ({"process": "CredentialUIBroker.exe", "class": "X", "title": "Windows Security"}, "security"),
                  ({"process": "LogonUI.exe", "class": "X", "title": ""}, "security"),
@@ -598,6 +601,323 @@ class ClickElementTest(Base):
         self.assertEqual(len(self.clicks(self.world.be)), 1)
 
 
+# --- strict-review fixes: foreign subtrees, numbering, hidden windows, partial walks, secrets, covering ---------------
+
+def popup(pid, process, name="Windows Security"):
+    """An owned top-level window of another program, as UI Automation lists it: a child of its owner."""
+    return {"name": name, "control_type": 50032, "pid": pid, "process": process, "rect": [400, 300, 300, 200],
+            "children": [{"name": "Password", "control_type": 50004, "rect": [410, 340, 200, 24]},
+                         {"name": "OwnedSecretButton", "control_type": 50000, "rect": [410, 380, 80, 30]}]}
+
+
+class ForeignSubtreeTest(Base):
+    def tree(self):
+        return [{"name": "Own button", "control_type": 50000, "rect": [300, 400, 80, 30]},
+                popup(7777, "CredentialUIBroker.exe"),
+                popup(8888, "mstsc.exe", "Remote dialog"),
+                popup(4242, "notepad.exe", "Same process dialog"),       # same pid: listed
+                popup(4243, "notepad.exe", "Same program, other pid"),   # another instance: foreign too
+                {"name": "Unknown pid", "control_type": 50032, "pid": 0, "process": "", "rect": [1, 1, 5, 5],
+                 "children": [{"name": "Below unknown", "control_type": 50000, "rect": [2, 2, 3, 3]}]}]
+
+    def names(self, be, **q):
+        res = be.ui_elements(uia.normalize_query(dict({"limit": 200}, **q)))
+        return [e["name"] for e in res["elements"]], res
+
+    def test_foreign_subtrees_are_skipped_and_counted(self):
+        be = FakeBackend()
+        be.ui = {101: window(NOTEPAD, children=self.tree())}
+        names, res = self.names(be)
+        self.assertEqual(names, ["Own button", "Same process dialog", "Password", "OwnedSecretButton"])
+        # the credential prompt, mstsc's dialog, another instance of the program, the unknown pid
+        self.assertEqual(res["skipped_foreign"], 4)
+        blob = json.dumps(res)
+        for gone in ("Windows Security", "Remote dialog", "Same program, other pid", "Unknown pid", "Below unknown"):
+            self.assertNotIn(gone, blob)
+
+    def test_only_the_roots_own_process_is_allowed(self):
+        foreign = uia.make_foreign(5)
+        self.assertFalse(foreign({"pid": 5}))
+        for pid in (6, 0, None, "5", True, -5):
+            self.assertTrue(foreign({"pid": pid}), pid)
+        self.assertTrue(foreign({}))
+        self.assertTrue(uia.make_foreign(0)({"pid": 0}))  # an unknown root pid allows nothing
+
+    def test_tools_report_the_skipped_subtrees(self):
+        s = self.session()
+        self.world.be.ui = {101: window(NOTEPAD, children=self.tree())}
+        out = s.call("list_elements", {"limit": 200})
+        self.assertIn("4 subtree(s) of other programs", text(out))
+        self.assertNotIn("Windows Security", text(out))
+        s.call("screenshot", {})
+        with self.assertRaises(ToolError):  # nothing to click in a skipped subtree
+            s.call("click_element", {"name": "Windows Security"})
+        self.assertFalse([e for e in self.world.be.log if e["op"] == "click"])
+        hs = self.host_session()
+        self.host.ui = {101: window(NOTEPAD, children=self.tree())}
+        self.assertNotIn("Windows Security", text(hs.call("list_elements", {"limit": 200})))
+
+    def test_remote_backend_passes_the_count(self):
+        # the guest runs the same walk; its count reaches the host through the protocol
+        logging.getLogger("claude_arms.guest").setLevel(logging.CRITICAL)
+        token = secrets.token_urlsafe(32)
+        backend = FakeBackend()
+        backend.ui = {101: window(NOTEPAD, children=self.tree())}
+        server = G.make_server(backend, token, "127.0.0.1", 0)
+        G.serve_in_thread(server)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        be = RemoteBackend("http://127.0.0.1:%d" % server.server_address[1], token)
+        res = be.ui_elements(uia.normalize_query({"limit": 200}))
+        self.assertEqual(res["skipped_foreign"], 4)
+        self.assertNotIn("Windows Security", json.dumps(res))
+
+
+class IndexNumberingTest(Base):
+    OK_TREE = [{"name": "OK", "control_type": 50000, "rect": [300, 400, 80, 30]},
+               {"name": "OK, delete all", "control_type": 50000, "rect": [400, 400, 80, 30]},
+               {"name": "OK", "control_type": 50000, "rect": [500, 400, 80, 30]}]
+
+    def clicks(self, be):
+        return [e for e in be.log if e["op"] == "click"]
+
+    def test_index_is_the_number_list_elements_shows(self):
+        s = self.session()
+        self.world.be.ui = {101: window(NOTEPAD, children=list(self.OK_TREE))}
+        s.call("screenshot", {})
+        shown = listing(s.call("list_elements", {"name": "OK"}))
+        self.assertEqual([(e["i"], e["name"]) for e in shown], [(1, "OK"), (2, "OK, delete all"), (3, "OK")])
+        s.call("click_element", {"name": "OK", "index": 2, "screenshot": False})
+        self.assertEqual(self.clicks(self.world.be)[-1]["x"], 440)  # "OK, delete all" - the element listed as #2
+        s.call("click_element", {"name": "OK", "index": 3, "screenshot": False})
+        self.assertEqual(self.clicks(self.world.be)[-1]["x"], 540)
+        s.call("click_element", {"name": "OK", "index": 1, "screenshot": False})
+        self.assertEqual(self.clicks(self.world.be)[-1]["x"], 340)
+
+    def test_ambiguity_listing_uses_the_same_numbers(self):
+        s = self.session()
+        self.world.be.ui = {101: window(NOTEPAD, children=list(self.OK_TREE))}
+        s.call("screenshot", {})
+        with self.assertRaises(ToolError) as cm:  # the exact matches win without an index: #1 and #3
+            s.call("click_element", {"name": "OK"})
+        msg = str(cm.exception)
+        self.assertIn("2 elements match", msg)
+        nums = json.loads(msg[msg.index("\n[") + 1:])
+        self.assertEqual([(e["i"], e["name"]) for e in nums], [(1, "OK"), (3, "OK")])
+
+    def test_an_unclickable_element_at_the_index_is_refused_not_skipped(self):
+        s = self.session()
+        self.world.be.ui = {101: window(NOTEPAD, children=[
+            {"name": "OK", "control_type": 50000, "rect": [300, 400, 80, 30]},
+            {"name": "OK", "control_type": 50000},  # no rectangle (listed as #2)
+            {"name": "OK", "control_type": 50000, "rect": [500, 400, 80, 30], "enabled": False},
+            {"name": "OK", "control_type": 50000, "rect": [600, 400, 80, 30]}])}
+        s.call("screenshot", {})
+        self.assertEqual(len(listing(s.call("list_elements", {"name": "OK"}))), 4)
+        with self.assertRaises(ToolError) as cm:
+            s.call("click_element", {"name": "OK", "index": 2})
+        self.assertIn("#2", str(cm.exception))
+        self.assertIn("no on-screen rectangle", str(cm.exception))
+        with self.assertRaises(ToolError) as cm:
+            s.call("click_element", {"name": "OK", "index": 3})
+        self.assertIn("disabled", str(cm.exception))
+        with self.assertRaises(ToolError) as cm:
+            s.call("click_element", {"name": "OK", "index": 5})
+        self.assertIn("out of range", str(cm.exception))
+        self.assertFalse(self.clicks(self.world.be))
+        s.call("click_element", {"name": "OK", "index": 4, "screenshot": False})
+        self.assertEqual(self.clicks(self.world.be)[-1]["x"], 640)
+
+
+class HiddenWindowTest(Base):
+    def test_host_refuses_minimized_and_cloaked_windows_the_world_lists_them(self):
+        for flag in ("minimized", "cloaked"):
+            win = window(NOTEPAD)
+            win[flag] = True
+            self.host.ui = {101: win}
+            self.world.be.ui = {101: dict(win)}
+            hs = self.host_session()
+            self.host.log.clear()
+            with self.assertRaises(ToolError, msg=flag) as cm:
+                hs.call("list_elements", {"handle": 101})
+            self.assertIn("cannot see it", str(cm.exception))
+            with self.assertRaises(ToolError):
+                hs.call("list_elements", {})
+            self.assertFalse([e for e in self.host.log if e["op"] == "ui_elements"])
+            self.assertEqual([e for e in self.audit() if e.get("tool") == "list_elements"][-1]["result"], "refused")
+            ws = self.session()
+            self.assertTrue(listing(ws.call("list_elements", {"handle": 101})), flag)  # the world: any window
+
+    def test_win32_checks_exist(self):
+        if sys.platform != "win32":
+            self.skipTest("Windows only")
+        from claude_arms.backends.win32 import windows
+        from claude_arms.safety import SafetyError
+        with mock.patch.object(windows.api, "IsWindow", return_value=True), \
+                mock.patch.object(windows.api, "IsWindowVisible", return_value=True), \
+                mock.patch.object(windows.api, "IsIconic", return_value=True):
+            with self.assertRaises(SafetyError):
+                windows.ensure_on_screen(1)
+        with mock.patch.object(windows.api, "IsWindow", return_value=True), \
+                mock.patch.object(windows.api, "IsWindowVisible", return_value=True), \
+                mock.patch.object(windows.api, "IsIconic", return_value=False), \
+                mock.patch.object(windows, "_cloaked", return_value=True):
+            with self.assertRaises(SafetyError):
+                windows.ensure_on_screen(1)
+        with mock.patch.object(windows.api, "IsWindow", return_value=True), \
+                mock.patch.object(windows.api, "IsWindowVisible", return_value=True), \
+                mock.patch.object(windows.api, "IsIconic", return_value=False), \
+                mock.patch.object(windows, "_cloaked", return_value=False):
+            windows.ensure_on_screen(1)
+
+
+class PartialWalkTest(unittest.TestCase):
+    def test_a_vanishing_subtree_gives_a_partial_result_not_an_error(self):
+        nodes = [{"name": "a", "children": [{"name": "a1"}]}, {"name": "boom", "children": [{"name": "b1"}]},
+                 {"name": "c"}, {"name": "unreadable"}]
+
+        def children(n):
+            if n.get("name") == "boom":
+                raise BackendError("UI Automation: FindAllBuildCache failed (HRESULT 0x80040201)")
+            return n.get("children") or []
+
+        def read(n):
+            if n["name"] == "unreadable":
+                raise OSError("gone")
+            return n
+        released = []
+        res = uia.walk({"name": "<root>", "children": nodes}, children, read, uia.normalize_query({"limit": 50}),
+                       1e18, release=lambda n: released.append(n["name"]))
+        self.assertEqual([e["name"] for e in res["elements"]], ["a", "a1", "boom", "c"])
+        self.assertEqual(res["errors"], 2)
+        self.assertIn("errors", res["truncated"])
+        self.assertEqual(released.count("boom"), 1)
+        self.assertNotIn("b1", released)  # never listed: its parent's children call failed
+
+
+class PartialToolTest(Base):
+    def test_the_tool_says_the_list_is_partial(self):
+        s = self.session()
+        self.world.be.ui = {101: window(NOTEPAD, children=[
+            {"name": "ok", "control_type": 50000, "rect": [1, 1, 5, 5]}])}
+        real = uia.walk
+
+        def walk(root, children, *a, **kw):
+            def failing(n):
+                if n is root:
+                    return [{"name": "ok", "control_type": 50000, "rect": [1, 1, 5, 5]}]
+                raise BackendError("gone")
+            return real(root, failing, *a, **kw)
+        with mock.patch.object(uia, "walk", walk):
+            out = s.call("list_elements", {})
+        self.assertEqual([e["name"] for e in listing(out)], ["ok"])
+        self.assertIn("could not be read", text(out))
+
+
+class SecretHidingTest(Base):
+    TOKEN = "ghp_" + "a1B2c3D4e5F6g7H8i9J0" * 2
+
+    def tree(self):
+        return [{"name": self.TOKEN, "control_type": 50000, "rect": [300, 400, 80, 30], "automation_id": "id-" + self.TOKEN,
+                 "class": self.TOKEN},
+                {"name": "Plain", "control_type": 50000, "rect": [400, 400, 80, 30]}]
+
+    def test_filters_cannot_probe_a_hidden_name(self):
+        self.host.ui = {101: window(NOTEPAD, children=self.tree())}
+        s = self.host_session()
+        # a name filter is matched against what is shown, never against the hidden text
+        for probe in ("ghp_", self.TOKEN[:10], "a1B2", self.TOKEN):
+            self.assertEqual(listing(s.call("list_elements", {"name": probe})), [], probe)
+        shown = listing(s.call("list_elements", {"name": "secret"}))
+        self.assertEqual([e["name"] for e in shown], [uia.HIDDEN_NAME])
+        self.assertEqual(listing(s.call("list_elements", {"automation_id": "id-" + self.TOKEN})), [])
+        t = text(s.call("list_elements", {}))
+        self.assertNotIn(self.TOKEN, t)
+        self.assertNotIn("a1B2c3D4", t)
+        self.assertIn(uia.HIDDEN_NAME, t)
+        # the world shows (and matches) what it is - nothing is hidden there
+        self.world.be.ui = {101: window(NOTEPAD, children=self.tree())}
+        ws = self.session()
+        self.assertEqual(len(listing(ws.call("list_elements", {"name": "ghp_"}))), 1)
+
+    def test_click_messages_never_show_a_hidden_name(self):
+        children = self.tree()
+        children[0]["enabled"] = False
+        self.host.ui = {101: window(NOTEPAD, children=children)}
+        s = self.host_session()
+        with self.assertRaises(ToolError) as cm:
+            s.call("click_element", {"control_type": "Button", "index": 1})
+        msg = str(cm.exception)
+        self.assertIn("disabled", msg)
+        self.assertNotIn(self.TOKEN, msg)
+        self.assertNotIn("a1B2c3D4", msg)
+        children[0]["enabled"] = True
+        out = s.call("click_element", {"control_type": "Button", "index": 1, "screenshot": False})
+        self.assertNotIn(self.TOKEN, text(out))
+        self.assertNotIn(self.TOKEN, self.raw_audit())
+
+    def test_redaction_helper(self):
+        rec = {"name": self.TOKEN, "automation_id": "x" + self.TOKEN, "class": "Edit", "type": "Edit"}
+        uia.redact_secrets(rec)
+        self.assertEqual((rec["name"], rec["automation_id"], rec["class"]), (uia.HIDDEN_NAME, uia.HIDDEN_NAME, "Edit"))
+
+
+class CoveredWindowTest(Base):
+    def test_another_window_of_the_same_program_over_the_element_is_refused(self):
+        self.host.ui = {101: window(NOTEPAD, handle=101)}
+        s = self.host_session()
+        twin = dict(NOTEPAD, handle=555, title="other notes - Notepad")
+        self.host.point_info = lambda x, y: twin
+        with self.assertRaises(ToolError) as cm:
+            s.call("click_element", {"name": "Save", "screenshot": False})
+        self.assertIn("covered by another window (notepad.exe)", str(cm.exception))
+        self.assertIn("other notes", str(cm.exception))
+        self.assertFalse([e for e in self.host.log if e["op"] == "click"])
+        self.host.point_info = lambda x, y: dict(NOTEPAD, handle=101)
+        s.call("click_element", {"name": "Save", "screenshot": False})
+        self.assertEqual(len([e for e in self.host.log if e["op"] == "click"]), 1)
+
+    def test_win32_reports_the_handle_under_the_point(self):
+        if sys.platform != "win32":
+            self.skipTest("Windows only")
+        from claude_arms.backends.win32 import windows
+        with mock.patch.object(windows.api, "WindowFromPoint", return_value=77), \
+                mock.patch.object(windows.api, "GetAncestor", return_value=99), \
+                mock.patch.object(windows, "window_info", return_value={"process": "notepad.exe", "class": "Notepad"}):
+            self.assertEqual(windows.window_info_at(1, 2)["handle"], 99)
+
+
+class WindowCheckContractTest(Base):
+    def test_a_backend_that_skips_the_window_check_is_discarded(self):
+        s = self.session()
+        self.world.be.ui = {101: window({"process": "consent.exe", "class": "X", "title": "UAC"})}
+        real = self.world.be.ui_elements
+        self.world.be.ui_elements = lambda query, window_check=None: real(query)  # ignores the check
+        with self.assertRaises(ToolError) as cm:
+            s.call("list_elements", {})
+        self.assertIn("did not check the window", str(cm.exception))
+
+    def test_the_servers_own_pid_is_a_host_matter(self):
+        info = {"process": "python.exe", "class": "X", "title": "t", "pid": os.getpid()}
+        self.world.be.ui = {101: window(info)}
+        self.assertTrue(listing(self.session().call("list_elements", {})))  # a guest pid is not ours
+        self.host.ui = {101: window(info)}
+        with self.assertRaises(ToolError) as cm:
+            self.host_session().call("list_elements", {})
+        self.assertIn("own windows", str(cm.exception))
+
+    def test_a_guest_refusal_is_audited_as_refused(self):
+        from claude_arms.backends.base import Refused
+        s = self.session()
+
+        def refuse(query, window_check=None):
+            raise Refused("world agent error (HTTP 422): <<refused: security prompt>>")
+        self.world.be.ui_elements = refuse
+        with self.assertRaises(ToolError):
+            s.call("list_elements", {})
+        self.assertEqual([e for e in self.audit() if e.get("tool") == "list_elements"][-1]["result"], "refused")
+
+
 # --- the guest agent: the same capability over the authenticated protocol ------------------------------------------
 
 class GuestElementsTest(unittest.TestCase):
@@ -635,7 +955,7 @@ class GuestElementsTest(unittest.TestCase):
     def test_guest_refuses_protected_windows(self):
         self.backend.ui = {101: window({"process": "consent.exe", "class": "X", "title": "UAC"})}
         st, body = http_req(self.host, self.port, "POST", "/v1/elements", token=self.token, body={"query": {}})
-        self.assertEqual(st, 409)
+        self.assertEqual(st, 422)  # a refusal, not a failure
         self.assertIn("security prompt", body["error"])
 
     def test_remote_backend(self):

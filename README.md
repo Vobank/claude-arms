@@ -169,8 +169,11 @@ such a query and clicks the center of its rectangle through the ordinary `click`
 rule, the taskbar rules, fail-safe corners, human yield and the rate limit apply unchanged; nothing is invoked or
 set through UI Automation. Element names are untrusted screen text (cleaned and labelled), password fields are
 listed without their name, field values are never read, and the elements of the consent window, Windows' security
-prompts (UAC, credentials, lock screen) and - on the host - shells and launchers are not listed at all. Standard
-library only (raw ctypes COM calls to `IUIAutomation`), in the world and on the host. Details:
+prompts (UAC, credentials, lock screen) and - on the host - shells and launchers are not listed at all; windows of
+other programs owned by the listed one (a credential prompt owned by a browser) are left out and counted, and on the
+host minimized or hidden windows are not read and secret-looking names are hidden before the filters run. `index` is
+the number `list_elements` shows for the same query, and a click only goes ahead if the window at that point is the
+listed window itself. Standard library only (raw ctypes COM calls to `IUIAutomation`), in the world and on the host. Details:
 [SECURITY.md](SECURITY.md#defenses) ("UI elements").
 
 ## Configuration

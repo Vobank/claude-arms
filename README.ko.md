@@ -75,6 +75,7 @@ Claude Code를 시작하는 환경에서 `ARMS_ALLOW_HOST=1`과 `ARMS_TARGET=hos
 | `press_keys` | 키 또는 조합(예: `ctrl+s`), 혹은 시퀀스 |
 | `list_windows` | 최상위 창 목록(제목, 프로세스, 상태, rect) |
 | `focus_window` | 제목/프로세스로 창을 앞으로 가져오고 확인 |
+| `list_elements`, `click_element` | 창의 UI 요소(Windows UI Automation: 이름, 유형, 사각형)를 나열하고 이름/유형/automation id로 클릭(`click`과 같은 검사를 거침) |
 | `wait` | UI를 기다린 뒤 스크린샷 |
 | `world_status` | 세계와 활성 대상의 상태 |
 | `world_start` | 병렬 세계를 시작하고 대상으로 지정 |

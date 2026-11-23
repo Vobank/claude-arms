@@ -75,6 +75,7 @@ Esas variables solo hacen *posible* el control del host: el `.claude/settings.js
 | `press_keys` | Tecla o combinación, p. ej. `ctrl+s`, o una secuencia |
 | `list_windows` | Ventanas de nivel superior con título, proceso, estado, rect |
 | `focus_window` | Traer una ventana al frente por título/proceso, verificado |
+| `list_elements`, `click_element` | Listar los elementos de interfaz de una ventana (Windows UI Automation: nombre, tipo, rectángulo) y hacer clic en uno por nombre/tipo/automation id, con las mismas comprobaciones que `click` |
 | `wait` | Esperar a la interfaz y luego capturar |
 | `world_status` | Estado del mundo y del objetivo activo |
 | `world_start` | Iniciar el mundo paralelo y apuntarlo como objetivo |

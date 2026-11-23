@@ -75,6 +75,7 @@ Ces variables ne rendent le contrôle de l'hôte que *possible* : le `.claude/se
 | `press_keys` | Touche ou combinaison, p. ex. `ctrl+s`, ou une séquence |
 | `list_windows` | Fenêtres de premier niveau avec titre, processus, état, rect |
 | `focus_window` | Amener une fenêtre au premier plan par titre/processus, avec vérification |
+| `list_elements`, `click_element` | Lister les éléments d'interface d'une fenêtre (Windows UI Automation : nom, type, rectangle) et cliquer sur l'un d'eux par nom/type/automation id, avec les mêmes contrôles que `click` |
 | `wait` | Attendre l'interface, puis capturer l'écran |
 | `world_status` | État du monde et de la cible active |
 | `world_start` | Démarrer le monde parallèle et le cibler |

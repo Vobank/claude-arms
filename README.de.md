@@ -75,6 +75,7 @@ Diese Variablen machen Host-Steuerung nur *möglich*, die `.claude/settings.json
 | `press_keys` | Taste oder Kombination, z. B. `ctrl+s`, oder eine Folge |
 | `list_windows` | Top-Level-Fenster mit Titel, Prozess, Zustand, Rechteck |
 | `focus_window` | Fenster nach Titel/Prozess nach vorn holen, verifiziert |
+| `list_elements`, `click_element` | UI-Elemente eines Fensters (Windows UI Automation: Name, Typ, Rechteck) auflisten und per Name/Typ/Automation-ID anklicken, über dieselben Prüfungen wie `click` |
 | `wait` | Auf die Oberfläche warten, dann Screenshot |
 | `world_status` | Zustand der Welt und des aktiven Ziels |
 | `world_start` | Parallelwelt starten und als Ziel setzen |

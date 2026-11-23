@@ -75,6 +75,7 @@ Te zmienne tylko *umożliwiają* kontrolę hosta - ustawić je może też `.clau
 | `press_keys` | Klawisz lub kombinacja, np. `ctrl+s`, albo sekwencja |
 | `list_windows` | Okna najwyższego poziomu z tytułem, procesem, stanem, rect |
 | `focus_window` | Wysuwa okno na wierzch według tytułu/procesu, z weryfikacją |
+| `list_elements`, `click_element` | Lista elementów interfejsu okna (Windows UI Automation: nazwa, typ, prostokąt) i kliknięcie jednego z nich po nazwie/typie/automation id, z tymi samymi kontrolami co `click` |
 | `wait` | Czeka na interfejs, potem zrzut ekranu |
 | `world_status` | Stan świata i aktywnego celu |
 | `world_start` | Uruchamia równoległy świat i ustawia go jako cel |

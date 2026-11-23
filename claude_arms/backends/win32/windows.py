@@ -12,7 +12,7 @@ from . import api
 from .inputs import nudge_foreground_lock
 from ..base import BackendError
 from ... import _exts_win32
-from ...safety import name_box_name, save_dialog, wants_command_line
+from ...safety import SafetyError, name_box_name, save_dialog, wants_command_line
 
 _SKIP_CLASSES = {"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"}
 
@@ -433,6 +433,8 @@ def window_info_at(x: int, y: int) -> Optional[Dict]:
         return None
     root = api.GetAncestor(h, api.GA_ROOT) or h
     info = window_info(root)
+    if info is not None:
+        info["handle"] = int(root)  # which window exactly (click_element: the element's own window, not a twin)
     if info is not None and str(info.get("class") or "").lower() in _TASKBARS:
         parts = [(c, bool(api.IsWindowVisible(ch)), _window_rect(ch)) for ch, c, _ in _controls(root, 64)]
         info["tray_area"] = tray_point(parts, x, y)
@@ -540,6 +542,20 @@ def ui_window(handle: Optional[int], title: Optional[str], process: Optional[str
         raise BackendError("there is no foreground window right now (switching windows, or a secure desktop); take a "
                            "screenshot and try again")
     return int(api.GetAncestor(fg, api.GA_ROOT) or fg)
+
+
+def ensure_on_screen(hwnd) -> None:
+    """Raise SafetyError unless the top-level window ``hwnd`` is shown on the current desktop: not minimized, not
+    cloaked (DWM cloaks windows of other virtual desktops and suspended UWP windows), still visible. Used on the
+    host, where listing elements must not read what the user cannot see; the world does not apply it."""
+    if not api.IsWindow(hwnd) or not api.IsWindowVisible(hwnd):
+        raise SafetyError("refused on the user's real desktop: that window is not visible any more.")
+    if api.IsIconic(hwnd):
+        raise SafetyError("refused on the user's real desktop: the window is minimized - its elements are not "
+                          "listed while the user cannot see it. Restore it first (focus_window) or ask the user.")
+    if _cloaked(hwnd):
+        raise SafetyError("refused on the user's real desktop: the window is hidden (on another virtual desktop or "
+                          "suspended) - its elements are not listed while the user cannot see it.")
 
 
 def _is_foreground(hwnd) -> bool:

@@ -211,10 +211,7 @@ def r_elements(g: "Guest", body: Dict) -> Dict:
     except ValueError as e:
         raise BadRequest(str(e))
     own = os.getpid()
-    try:
-        return g.backend.ui_elements(query, window_check=lambda info: check_ui_window(info, False, own))
-    except SafetyError as e:
-        raise BackendError(str(e))
+    return g.backend.ui_elements(query, window_check=lambda info: check_ui_window(info, False, own))
 
 
 def r_shutdown(g: "Guest", body: Dict) -> Dict:
@@ -439,6 +436,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(404, {"error": "not found"})
         except (BadRequest, K.KeySpecError, GeometryError) as e:
             return self._send(400, {"error": str(e)})
+        except SafetyError as e:  # a refusal on safety grounds (422), not a failure (409)
+            return self._send(422, {"error": str(e)})
         except BackendError as e:
             return self._send(409, {"error": str(e)})
         except Exception:

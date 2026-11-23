@@ -19,6 +19,10 @@ class BackendError(RuntimeError):
     """An error whose message is safe and useful to show to the model."""
 
 
+class Refused(BackendError):
+    """The backend (the world agent) refused the request on safety grounds; audited as "refused", not "error"."""
+
+
 class BackendUnavailable(BackendError):
     """The backend cannot be reached or is not running."""
 
