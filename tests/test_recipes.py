@@ -956,7 +956,8 @@ class ReviewFixesTest(RecipeBase):
             s.call("press_keys", {"keys": "ctrl+s"})  # the keys went out; the screenshot after them fails
         self.assertTrue(self.ops(be, "keys"))
         self.assertIsNotNone(s.recording)
-        self.assertTrue(any("stopped part-way" in p for p in s.recording.problems), s.recording.problems)
+        self.assertTrue(any("sent but the call failed afterwards" in p for p in s.recording.problems),
+                        s.recording.problems)
 
     def test_unexpected_exception_is_audited(self):
         s = self.wsession()

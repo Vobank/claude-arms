@@ -7,8 +7,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ## [Unreleased]
 
 ### Fixed (recipes, round 5)
-- A step whose input was sent but whose follow-up screenshot failed (world dropped / host error) is no longer lost from
-  the recording: the recording becomes unsavable instead of silently missing the step.
+- A step whose input was sent but whose follow-up screenshot then raised (`BackendUnavailable`: the world dropped or
+  the host backend went away; other backend errors only become a text note and the step is recorded) is no longer lost
+  from the recording: the recording becomes unsavable instead of silently missing the step. Its problem text says "the
+  input was sent but the call failed afterwards".
 - Docs: example parameters are substituted only in typed text and the expected window title of typing steps.
 
 ### Fixed (recipes, rounds 3-4)

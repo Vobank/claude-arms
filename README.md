@@ -190,9 +190,9 @@ Claude's **own** `focus_window`, `click_element`, `type_text`, `press_keys` and 
 keyboard. Steps are stored by structure, not by pixels or ids: a window by program and title pattern, an element by
 control type, automation id, name and ancestor path, typed text as a template where the example values became
 `{param}` placeholders (only in typed text and in the window title a typing step expects - not in element names, window
-patterns or `focus_window` titles). `stop_recipe` saves it as JSON in `%LOCALAPPDATA%\claude-arms\recipes` (at most 100 steps,
+patterns or `focus_window` titles; `press_keys` values are stored literally, never parameterised). `stop_recipe` saves it as JSON in `%LOCALAPPDATA%\claude-arms\recipes` (at most 100 steps,
 128 KB per file, 200 recipes). Nothing is saved if the recording used `click` / `move` / `drag` / `scroll`, changed
-the target, had input stopped part-way, or typed secret-looking text or into a password field. `run_recipe` finds
+the target, had input stopped part-way or sent and then followed by a failed call (the follow-up screenshot), or typed secret-looking text or into a password field. `run_recipe` finds
 every step again (`list_windows` / `list_elements`) and performs it through the very same tool code and checks
 (consent, host shell rule, point check, rate limit, human yield, fail-safe); it stops at the first window or element
 that is missing or ambiguous and says which step. Typing steps are replayed only while the same program and window title are in front (an unexpected dialog stops the

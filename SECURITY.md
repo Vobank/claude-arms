@@ -665,7 +665,7 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
   is not recorded and makes the recording unsavable) and ancestor path (control type + automation id of each
   ancestor, reported by `uia.walk`; an older world agent that does not report paths makes the recording unsavable).
   **What makes a recording unsavable** (`stop_recipe` saves nothing and says why): `click` / `move` / `drag` /
-  `scroll` (pixels), `world_start` / `world_stop` / a target change, input stopped part-way (the screen no longer
+  `scroll` (pixels), `world_start` / `world_stop` / a target change, input stopped part-way, or input sent and the follow-up call (the screenshot) then failing (the step would be missing; the screen no longer
   matches the steps), a typed or spelled text that `looks_secret` flags (also when `ARMS_ALLOW_SECRETS=1` let it be
   typed), typing right after clicking a password field, typing while the foreground window has a focused password
   field, and typing when that cannot be checked (the window could not be read completely: fail closed); a typing step
@@ -675,7 +675,7 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
   names are `[a-z0-9_-]`, at most 100 steps, 128 KB per file, 200 recipes, 5 minutes of waits; written atomically
   through a unique temporary file; a link (symlink, junction, reparse point) as the folder or as a file is refused,
   as for the sandbox files (`sandbox.is_link`, `sandbox.open_plain_file`); parameter example values are at least 3
-  characters and replace whole tokens only;
+  characters and replace whole tokens only, in `type_text` text and the context title (`press_keys` values are stored literally, never parameterised);
   every load re-validates the whole file (known fields only, known control types, a click without an automation id needs a name that is not empty or only wildcards, parseable keys, placeholders equal
   to the declared parameters, no secret-looking text anywhere, the name inside equal to the file name) - a
   hand-edited or damaged file is listed as not usable and never run. Name patterns are matched by a linear wildcard

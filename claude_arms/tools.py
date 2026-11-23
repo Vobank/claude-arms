@@ -749,7 +749,7 @@ class Session:
         self.audit.write(dict(entry, result="ok"))
         # The input is out. If the follow-up screenshot below raises, call() never reaches _record, so the recording
         # would silently miss this step: the flag makes the recording unsavable in that case (it is read only then).
-        self._rec_ctx["partial"] = True
+        self._rec_ctx["sent"] = True
         content = [text_block(summary)]
         if args.get("screenshot", self.cfg.auto_screenshot):
             self.sleep(self.cfg.settle_ms / 1000.0)
@@ -1951,6 +1951,9 @@ class Session:
         except ToolError as e:
             if recording and self.recording is not None and self._rec_ctx.get("partial"):
                 self.recording.problem("%s was stopped part-way (the screen no longer matches the steps)" % name)
+            elif recording and self.recording is not None and self._rec_ctx.get("sent"):
+                self.recording.problem("%s: the input was sent but the call failed afterwards (the step is not "
+                                       "recorded)" % name)
             if self.audit.broken:
                 raise ToolError("%s\n%s" % (e, AUDIT_BROKEN % self.audit.broken))
             raise
