@@ -17,6 +17,34 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - UI element records carry `path` (control type + automation id of each ancestor), set by `uia.walk` in every
   backend and passed through the guest.
 
+### Fixed (first live run in Windows Sandbox; 529 tests)
+- `list_elements` / `click_element` found nothing in the parallel world: inside Windows Sandbox UI Automation reports
+  ProcessId 0 for every element, so every subtree counted as "another program" (seen live with File Explorer and cmd).
+  An element with its own window now takes the process of that window from Win32; one without a window takes its
+  parent's (it is served by that window's provider). Known process ids are never changed, so the host behaves as
+  before; an owned window of another or an unknown process is still skipped.
+- `world_start` refused for ~10 minutes after `world_stop` ("a Windows Sandbox is already running"), and `world_stop`
+  answered "stopping": on Windows 11 26100 the sandbox's windowless viewer process (WindowsSandboxRemoteSession.exe)
+  outlives the VM. A viewer alone - no server/client process, no VM memory process - no longer counts as a running
+  sandbox; stop now reports "stopped" (~14 s) and a new world starts right away.
+
+### Security (hidden-text / "ASCII smuggling"; 525 tests)
+- `sanitize.clean` / `clean_tail` (UI element names and ids, window titles, guest data, log tails, consent dialog text) now remove control characters, U+2028/U+2029 and every Unicode format character (category Cf: tag characters U+E0000-E007F, zero-width characters including ZWJ/ZWNJ, word joiner and invisible operators U+2060-2064, soft hyphen, U+180E, U+061C, interlinear annotation, bidi controls, BOM), plus Hangul fillers, U+034F, U+17B4/5 and variation selectors (both blocks). Single linear pass over at most 4x the field limit. When invisible characters were removed the field ends with "[hidden characters removed]" (inside the field limit). ZWJ is stripped as well: emoji sequences fall apart into their parts, which is harmless in UI names.
+
+### Fixed (round 14; 520 tests)
+- `read_handshake` treats a deeply nested `guest.json` (RecursionError within the 16 KiB cap) as malformed instead of
+  failing `world_status`/start.
+- `open_plain_file` compares st_dev as well as st_ino (an inode of 0 is no longer skipped); a refused link log shows
+  "(log not shown: it is a link)"; tests create a real Windows junction (`mklink /J`).
+
+### Fixed (round 13; 517 tests)
+- Element name filters on the host match exactly the name shown (a secret-looking name hidden as `(hidden: ...)` can no longer be
+  probed piece by piece). Unused import removed; README: elements without a RuntimeId get no id.
+- `guest.json` and the `boot.log`/`guest.log` tails are opened only if they are regular files: symlinks, junctions
+  and other reparse points are refused (lstat + reparse attribute, `O_NOFOLLOW` where available); reads stay bounded.
+- Documented that the remote VM mode is plain HTTP (the token can be sniffed on any LAN); use a host-only/NAT network or SSH tunnel.
+- Deeply nested JSON bodies/responses (RecursionError) give a clean 400 / invalid-response error.
+
 ### Fixed (UI elements, round 10; 513 tests)
 - `click_element` point check: a matching RuntimeId is no longer enough. The element's current control type,
   automation id, name and class are hashed (same keyed hash as the id) and compared with the id's hash, so a legacy

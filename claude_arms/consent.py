@@ -61,7 +61,7 @@ PASS, DROP, DENY = "pass", "drop", "deny"
 # Where an input message came from (GetCurrentInputMessageSource, Windows 8+).
 SOURCE_HARDWARE, SOURCE_INJECTED, SOURCE_POSTED, SOURCE_UNKNOWN = "hardware", "injected", "posted", "unknown"
 
-_UNSAFE = re.compile("[\x00-\x1f\x7f-\x9f​-‏‪-‮⁦-⁩﻿]+")
+from .sanitize import UNSAFE as _UNSAFE  # control, bidi and invisible format characters
 
 
 def launched_by_launcher(argv: Optional[Sequence[str]] = None) -> bool:

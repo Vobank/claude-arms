@@ -127,6 +127,17 @@ class QueryTest(unittest.TestCase):
         self.assertEqual(out[1]["name"], uia.PASSWORD_NAME)
 
 
+class HiddenNameFilterTest(unittest.TestCase):
+    def test_filter_matches_only_the_shown_name(self):
+        tok = "ghp_" + "Ab3dE5fG7hJ9Gh2Vb3pQ5rS7tU9vW1xY3zA5"
+        rec = uia.element_record({"name": tok, "control_type": 50000, "runtime_id": [42, 1]}, 1, True)
+        rec["name"] = tok
+        host = dict(uia.normalize_query({"name": "Gh2Vb"}), hide_secrets=True)
+        self.assertEqual(uia.shown_name(rec, True), uia.HIDDEN_NAME)
+        self.assertFalse(uia.matches(rec, host))
+        self.assertTrue(uia.matches(rec, uia.normalize_query({"name": "Gh2Vb"})))
+
+
 class WalkTest(unittest.TestCase):
     def walk(self, nodes, clock=None, deadline=1e18, **q):
         query = uia.normalize_query(q)
@@ -717,7 +728,9 @@ class ForeignSubtreeTest(Base):
                 popup(8888, "mstsc.exe", "Remote dialog"),
                 popup(4242, "notepad.exe", "Same process dialog"),       # same pid: listed
                 popup(4243, "notepad.exe", "Same program, other pid"),   # another instance: foreign too
+                # a window of its own whose process is unknown (gone): foreign, never inherits the owner's process
                 {"name": "Unknown pid", "control_type": 50032, "pid": 0, "process": "", "rect": [1, 1, 5, 5],
+                 "native_hwnd": 0x5150,
                  "children": [{"name": "Below unknown", "control_type": 50000, "rect": [2, 2, 3, 3]}]}]
 
     def names(self, be, **q):
@@ -742,6 +755,47 @@ class ForeignSubtreeTest(Base):
             self.assertTrue(foreign({"pid": pid}), pid)
         self.assertTrue(foreign({}))
         self.assertTrue(uia.make_foreign(0)({"pid": 0}))  # an unknown root pid allows nothing
+
+    def test_windows_sandbox_reports_no_process_ids(self):
+        """Inside Windows Sandbox UI Automation says ProcessId 0 for every element (seen live: Explorer and cmd listed
+        nothing). Elements without a window of their own belong to their window's process; owned windows are still
+        judged by the process of their own handle."""
+        def zero(nodes):
+            for n in nodes:
+                n.setdefault("pid", 0)
+                zero(n.get("children") or [])
+            return nodes
+        be = FakeBackend()
+        own = {"name": "Own dialog", "control_type": 50032, "pid": 4242, "native_hwnd": 0x6000, "rect": [5, 5, 50, 50],
+               "children": [{"name": "Inside own dialog", "control_type": 50000, "rect": [6, 6, 9, 9]}]}
+        be.ui = {101: window(NOTEPAD, children=zero(
+            [{"name": "Address", "control_type": 50033, "rect": [300, 400, 300, 30],
+              "children": [{"name": "Back", "control_type": 50000, "rect": [300, 400, 30, 30]}]},
+             own, popup(7777, "CredentialUIBroker.exe")] + self.tree()[-1:]))}
+        names, res = self.names(be)
+        self.assertEqual(names, ["Address", "Back", "Own dialog", "Inside own dialog"])
+        self.assertEqual(res["skipped_foreign"], 2)  # the credential prompt and the window of an unknown process
+        self.assertNotIn("Below unknown", json.dumps(res))
+
+    def test_inherit_pid(self):
+        self.assertEqual(uia.inherit_pid({"pid": 0}, 5), {"pid": 5})
+        self.assertEqual(uia.inherit_pid({}, 5), {"pid": 5})
+        for raw in ({"pid": 6}, {"pid": 0, "native_hwnd": 77}, {"pid": None, "native_hwnd": 77}):
+            self.assertEqual(uia.inherit_pid(raw, 5), raw)  # a known process or a window of its own: unchanged
+        for parent in (0, None, -1, True, "5"):
+            self.assertEqual(uia.inherit_pid({"pid": 0}, parent), {"pid": 0})
+        raw = {"pid": 0}
+        uia.inherit_pid(raw, 5)
+        self.assertEqual(raw, {"pid": 0})  # a copy: the backend's record is not changed
+        self.assertTrue(uia.make_foreign(5)(uia.inherit_pid({"pid": 0, "native_hwnd": 9}, 5)))
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows only")
+    def test_win32_read_element_takes_the_windows_process(self):
+        from claude_arms.backends.win32 import uia as WU, windows as WN
+        for cached, native, want in ((0, 0x10, 31), (None, 0x10, 31), (0, 0, 0), (55, 0x10, 55)):
+            with mock.patch.object(WU, "_cached_int", return_value=cached),                     mock.patch.object(WU, "_cached_hwnd", return_value=native),                     mock.patch.object(WU, "_cached_runtime_id", return_value=[1, 2]),                     mock.patch.object(WU, "_cached_bool", return_value=False),                     mock.patch.object(WU, "_cached_bstr", return_value=""),                     mock.patch.object(WU, "vcall", return_value=-1),                     mock.patch.object(WN, "window_pid", return_value=31) as wp,                     mock.patch.object(WN, "root_of", return_value=0x20):
+                self.assertEqual(WU.read_element(1)["pid"], want, (cached, native))
+                self.assertEqual(wp.called, bool(native) and cached != 55)
 
     def test_tools_report_the_skipped_subtrees(self):
         s = self.session()

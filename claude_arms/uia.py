@@ -136,6 +136,21 @@ def valid_hwnd(v: Any) -> int:
     return v if isinstance(v, int) and not isinstance(v, bool) and 0 < v < MAX_HANDLE else 0
 
 
+def _pos_int(v: Any) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool) and v > 0
+
+
+def inherit_pid(raw: Dict, parent_pid: Any) -> Dict:
+    """``raw`` with the process of its parent when UI Automation reports no process for it (ProcessId 0 - Windows
+    Sandbox does that for every element) and it has no window of its own. Such an element is served by the provider
+    of the window it is drawn in, i.e. by its nearest ancestor's process; an element WITH its own window (an owned
+    top-level window of another program, a hosted CoreWindow) keeps what the backend found for that window (the
+    Win32 owner of the handle), so it is still judged on its own. Never changes a known process; a copy is returned."""
+    if _pos_int(raw.get("pid")) or valid_hwnd(raw.get("native_hwnd")) or not _pos_int(parent_pid):
+        return raw
+    return dict(raw, pid=parent_pid)
+
+
 def valid_id(text: Any) -> bool:
     return isinstance(text, str) and _ID_RE.fullmatch(text) is not None
 
@@ -390,7 +405,7 @@ def matches(rec: Dict, query: Dict) -> bool:
     if not query.get("offscreen") and rec.get("offscreen"):
         return False
     name = query.get("name")
-    if name and name.casefold() not in shown_name(rec).casefold():  # only what the model can see
+    if name and name.casefold() not in shown_name(rec, bool(query.get("hide_secrets"))).casefold():  # exactly what the model sees in this mode
         return False
     if query.get("id") and rec.get("id") != query["id"]:
         return False
@@ -406,7 +421,7 @@ def matches(rec: Dict, query: Dict) -> bool:
 def walk(root: Any, children: Callable[[Any], Sequence[Any]], read: Callable[[Any], Dict], query: Dict,
          deadline: float, clock: Callable[[], float] = time.monotonic,
          release: Callable[[Any], None] = lambda node: None,
-         foreign: Optional[Callable[[Dict], bool]] = None, root_hwnd: int = 0) -> Dict:
+         foreign: Optional[Callable[[Dict], bool]] = None, root_hwnd: int = 0, root_pid: Any = 0) -> Dict:
     """Depth-first walk below ``root`` (not included), in tree order. Every record's ``hwnd`` is the top-level window
     of the element when the backend knows it (``raw["hwnd"]``), else that of its nearest ancestor that does, else
     ``root_hwnd`` (the listed window).
@@ -417,8 +432,9 @@ def walk(root: Any, children: Callable[[Any], Sequence[Any]], read: Callable[[An
     elements and at ``deadline`` (``clock`` time) - the result then says so in ``truncated``; elements deeper than
     ``query["max_depth"]`` are not read (``truncated`` has "depth" if some element at that depth was not expanded).
     ``foreign(raw)`` true: the element and everything below it is skipped - neither returned nor descended into -
-    and counted in ``skipped_foreign``. A node that cannot be read, or whose children cannot be listed (it vanished
-    mid-walk, a call timed out), is skipped the same way: counted in ``errors`` and ``truncated`` gets "errors" -
+    and counted in ``skipped_foreign``. Before that check an element without a process of its own gets its parent's
+    (:func:`inherit_pid`; the root's process is ``root_pid``). A node that cannot be read, or whose children cannot be
+    listed (it vanished mid-walk, a call timed out), is skipped the same way: counted in ``errors`` and ``truncated`` gets "errors" -
     the rest of the tree is still returned. With ``query["hide_secrets"]`` (the host) secret-looking texts are
     replaced before the filters see them (:func:`redact_secrets`).
     Every record gets its ``path``: the :func:`path_label` of its ancestors below ``root`` (recipes address elements by
@@ -428,15 +444,16 @@ def walk(root: Any, children: Callable[[Any], Sequence[Any]], read: Callable[[An
     out: List[Dict] = []
     truncated: List[str] = []
     visited = skipped = errors = 0
-    stack: List[Any] = [(root, 0, valid_hwnd(root_hwnd), ())]
+    stack: List[Any] = [(root, 0, valid_hwnd(root_hwnd), root_pid, ())]
     try:
         while stack:
-            node, depth, owner, path = stack.pop()
+            node, depth, owner, ppid, path = stack.pop()
             try:
                 if depth > 0:
                     visited += 1
                     try:
-                        raw = read(node)
+                        raw = inherit_pid(read(node), ppid)
+                        ppid = raw.get("pid")
                         if foreign is not None and foreign(raw):
                             skipped += 1
                             continue
@@ -469,11 +486,11 @@ def walk(root: Any, children: Callable[[Any], Sequence[Any]], read: Callable[[An
                 except Exception:
                     errors += 1
                     continue
-                stack.extend((k, depth + 1, owner, path) for k in reversed(kids))
+                stack.extend((k, depth + 1, owner, ppid, path) for k in reversed(kids))
             finally:
                 release(node)
     finally:
-        for node, _, _, _ in stack:
+        for node, _, _, _, _ in stack:
             release(node)
     if errors:
         truncated.append("errors")

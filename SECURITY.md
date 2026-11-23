@@ -54,7 +54,7 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
   host *possible*. On the first host activation in every server process a native topmost window asks the
   person at the keyboard, explaining that Claude wants to control the real mouse and keyboard and showing the
   folder Claude Code was started in (recorded by the launchers as `ARMS_LAUNCH_CWD`, stripped of line breaks and
-  bidi characters; the variable is trusted only when the server was started with the launchers' own
+  bidi and invisible format characters; the variable is trusted only when the server was started with the launchers' own
   `--from-launcher` flag, since the launchers always overwrite it - otherwise `CLAUDE_PROJECT_DIR` or the
   working directory is shown). Everything in the text that depends on the configuration is built from it
   (`consent.consent_text`, `consent.weakened_settings`): how to stop host control (the corner is not offered
@@ -472,6 +472,8 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
   a warning and is listed in `world_status`. Limit: a repository's settings can set that variable too, and any
   other machine on your private network is accepted - together with the token-file check this stops sending
   arbitrary files to arbitrary hosts, not a deliberate configuration of all three variables.
+  The transport is plain HTTP (`backends/remote.py`): the Bearer token and screenshots can be sniffed by anyone on
+  the same LAN, not only on public routes. Run the VM on a host-only/NAT network, or tunnel the port over SSH.
 - **`ARMS_WORLD_TOKEN` / `ARMS_WORLD_TOKEN_FILE`** (`config.read_token_file`, `config.token_problem`): the token
   is sent as a Bearer header to the world URL, so a repository's settings must not be able to name an arbitrary
   file (say `~/.claude/.credentials.json`) and have its content sent away. The file path must be absolute and
@@ -679,7 +681,7 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
   first refused, missing or ambiguous step and reports its number and what was done before it.
 - **Untrusted text from the world** (`claude_arms/sanitize.py`): the guest agent's error messages, window
   titles and process names (`list_windows`, `focus_window`; on the host too, since titles come from web pages),
-  the agent version and monitor list in `world_status` are capped and stripped of control and bidi characters;
+  the agent version and monitor list in `world_status` are capped and stripped of control, bidi and invisible format characters;
   errors and titles are labelled as untrusted data, malformed entries are dropped. Values of the wrong type
   (`windows`, `window`, `cursor`, monitors) are refused with a clear error rather than crashing a tool call, and
   an agent that answers with an error is reported by `world_status` as state `agent-error`. The `boot.log`/`guest.log`

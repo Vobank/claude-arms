@@ -114,6 +114,10 @@ link-local addresses (`169.254.x`, `fe80::`) are always refused. A public addres
 token is sent to it - unless you also set `ARMS_WORLD_ALLOW_PUBLIC=1` (dangerous: the token and every screenshot
 then cross networks you do not control; a project's settings could set it as well, so a startup warning is shown).
 
+**The connection is plain HTTP**: the bearer token and every screenshot are sent unencrypted, so on any LAN (not only
+across public addresses) anyone on the same network segment can sniff the token and drive the world. Use a host-only
+or NAT network for the VM, or an SSH tunnel (`ssh -L`) and point `ARMS_WORLD_URL` at the tunnel's private end.
+
 ### The real desktop (opt-in)
 
 Set **both** `ARMS_ALLOW_HOST=1` and `ARMS_TARGET=host` in the environment that starts Claude Code, then start
@@ -175,7 +179,7 @@ listed without their name, field values are never read, and the elements of the 
 prompts (UAC, credentials, lock screen) and - on the host - shells and launchers are not listed at all; windows of
 other programs owned by the listed one (a credential prompt owned by a browser) are left out and counted, and on the
 host minimized, hidden, off-screen or fully transparent windows are not read and secret-looking names are hidden before
-the filters run. Every listed element has an `id` (its UI Automation runtime id plus a keyed hash of its type, automation id, name and class, so that
+the filters run. Every listed element with a UI Automation RuntimeId has an `id` (one without a RuntimeId gets none and cannot be clicked; the id is its runtime id plus a keyed hash of its type, automation id, name and class, so that
 the shifted positions of list boxes and tabs cannot redirect it): pass it to `click_element` and the click goes only
 to that very element, or is refused if it is gone or changed; an `index` needs `expected_name`, and a search by name
 or type that was cut short by errors, time, the element budget or depth never clicks (an `id` or `index` click names
@@ -311,7 +315,7 @@ value is reported in `world_status` and the default is used instead.
 python -m unittest discover -s tests -t .
 ```
 
-513 tests, fake backends only (nothing touches the real mouse, keyboard or power state, and no real dialog is
+520 tests, fake backends only (nothing touches the real mouse, keyboard or power state, and no real dialog is
 shown). CI runs them on Windows and Ubuntu with Python 3.9 and 3.13; the tests that need Windows (Windows Sandbox
 preparation, the `.cmd` launcher) skip themselves on Ubuntu.
 

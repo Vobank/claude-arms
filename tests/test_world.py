@@ -106,6 +106,22 @@ class WsbTest(unittest.TestCase):
                 self.assertTrue(os.path.isdir(os.path.join(root, "System32")), root)
 
 
+class LiveSandboxProcessesTest(unittest.TestCase):
+    def test_a_viewer_left_behind_is_not_a_running_sandbox(self):
+        live = SB.live_sandbox_processes
+        # seen live on Windows 11 26100: the viewer outlived the VM by ~10 minutes and blocked world_start
+        self.assertEqual(live(["explorer.exe", "WindowsSandboxRemoteSession.exe", "vmmemCmZygote"]), [])
+        self.assertEqual(live(["WindowsSandboxRemoteSession.exe", "vmmemWindowsSandbox"]),
+                         ["WindowsSandboxRemoteSession.exe"])  # the VM still runs
+        self.assertEqual(live(["WindowsSandboxRemoteSession.exe", "WindowsSandboxServer.exe"]),
+                         ["WindowsSandboxRemoteSession.exe", "WindowsSandboxServer.exe"])
+        self.assertEqual(live(["WindowsSandboxClient.exe"]), ["WindowsSandboxClient.exe"])  # Windows 10 / 11 22H2
+        self.assertEqual(live(["WindowsSandbox.exe"]), ["WindowsSandbox.exe"])
+        self.assertEqual(live(["vmmemWindowsSandbox"]), [])  # no sandbox process listed: nothing to name
+        self.assertEqual(live([]), [])
+        self.assertEqual(live([None, 5, "notepad.exe"]), [])
+
+
 class HandshakeTest(unittest.TestCase):
     def write(self, d, obj):
         with open(os.path.join(d, "guest.json"), "w", encoding="utf-8") as f:

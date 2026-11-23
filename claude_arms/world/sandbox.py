@@ -183,6 +183,22 @@ def prepare(lay: SandboxLayout, port: int, bind: str, memory_mb: int, vgpu: bool
         f.write(build_wsb(lay, memory_mb, vgpu))
 
 
+# The sandbox's viewer process; it can outlive the sandbox itself (seen live on Windows 11 26100: after a shutdown from
+# inside, WindowsSandboxRemoteSession.exe stayed, windowless, for many minutes after the VM and server had exited).
+VIEWER_ONLY = ("windowssandboxremotesession",)
+VM_PROCESS_PREFIX = "vmmemwindowssandbox"
+
+
+def live_sandbox_processes(names: List[str]) -> List[str]:
+    """The Windows Sandbox processes among ``names`` (all running process names) if they show a running sandbox, else
+    []. A viewer process alone - no server/client process and no VM memory process - is a leftover of a sandbox that
+    has already shut down; it does not stop a new one."""
+    hits = [n for n in names if isinstance(n, str) and n.lower().startswith(SANDBOX_PROCESS_PREFIX)]
+    core = [n for n in hits if os.path.splitext(n.lower())[0] not in VIEWER_ONLY]
+    vm = any(isinstance(n, str) and n.lower().startswith(VM_PROCESS_PREFIX) for n in names)
+    return hits if core or vm else []
+
+
 def running_sandbox_processes() -> List[str]:
     if sys.platform != "win32":
         return []
@@ -190,13 +206,45 @@ def running_sandbox_processes() -> List[str]:
         from ..backends.win32.windows import running_process_names
     except ImportError:
         return []
-    return [n for n in running_process_names() if n.lower().startswith(SANDBOX_PROCESS_PREFIX)]
+    return live_sandbox_processes(running_process_names())
+
+
+def is_link(path: str) -> bool:
+    """True if ``path`` is a symlink, junction or other reparse point."""
+    import stat
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return bool(stat.S_ISLNK(st.st_mode) or getattr(st, "st_file_attributes", 0) & 0x400)
+
+
+def open_plain_file(path: str):
+    """Open a file the sandbox can write for binary reading, refusing links: a symlink, a junction or any
+    other reparse point (or anything that is not a regular file) raises OSError. ``O_NOFOLLOW`` is used where
+    the platform has it; the lstat check covers Windows."""
+    import stat
+    st = os.lstat(path)
+    if stat.S_ISLNK(st.st_mode) or getattr(st, "st_file_attributes", 0) & 0x400 or not stat.S_ISREG(st.st_mode):
+        raise OSError("refusing a link or a non-regular file: %s" % path)
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags)
+    try:
+        st2 = os.fstat(fd)
+        # st_ino 0 (no file ids) is not skipped: (0, dev) must still equal on both sides, and a file that
+        # reports ino 0 on one side only is refused as changed
+        if not stat.S_ISREG(st2.st_mode) or (st.st_ino, st.st_dev) != (st2.st_ino, st2.st_dev):
+            raise OSError("the file changed while opening: %s" % path)
+        return os.fdopen(fd, "rb")
+    except BaseException:
+        os.close(fd)
+        raise
 
 
 def tail(path: str, max_bytes: int = 1500) -> str:
     """At most the last ``max_bytes`` bytes of a file (never the whole file: the sandbox writes it)."""
     try:
-        with open(path, "rb") as f:
+        with open_plain_file(path) as f:
             f.seek(0, 2)
             size = f.tell()
             f.seek(max(0, size - max_bytes))
@@ -207,6 +255,10 @@ def tail(path: str, max_bytes: int = 1500) -> str:
 
 def file_size(path: str) -> int:
     try:
-        return os.path.getsize(path)
+        import stat
+        st = os.lstat(path)
+        if not stat.S_ISREG(st.st_mode) or getattr(st, "st_file_attributes", 0) & 0x400:
+            return 0
+        return st.st_size
     except OSError:
         return 0
