@@ -127,6 +127,17 @@ class QueryTest(unittest.TestCase):
         self.assertEqual(out[1]["name"], uia.PASSWORD_NAME)
 
 
+class HiddenNameFilterTest(unittest.TestCase):
+    def test_filter_matches_only_the_shown_name(self):
+        tok = "ghp_" + "Ab3dE5fG7hJ9Gh2Vb3pQ5rS7tU9vW1xY3zA5"
+        rec = uia.element_record({"name": tok, "control_type": 50000, "runtime_id": [42, 1]}, 1, True)
+        rec["name"] = tok
+        host = dict(uia.normalize_query({"name": "Gh2Vb"}), hide_secrets=True)
+        self.assertEqual(uia.shown_name(rec, True), uia.HIDDEN_NAME)
+        self.assertFalse(uia.matches(rec, host))
+        self.assertTrue(uia.matches(rec, uia.normalize_query({"name": "Gh2Vb"})))
+
+
 class WalkTest(unittest.TestCase):
     def walk(self, nodes, clock=None, deadline=1e18, **q):
         query = uia.normalize_query(q)

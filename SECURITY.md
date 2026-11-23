@@ -472,6 +472,8 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
   a warning and is listed in `world_status`. Limit: a repository's settings can set that variable too, and any
   other machine on your private network is accepted - together with the token-file check this stops sending
   arbitrary files to arbitrary hosts, not a deliberate configuration of all three variables.
+  The transport is plain HTTP (`backends/remote.py`): the Bearer token and screenshots can be sniffed by anyone on
+  the same LAN, not only on public routes. Run the VM on a host-only/NAT network, or tunnel the port over SSH.
 - **`ARMS_WORLD_TOKEN` / `ARMS_WORLD_TOKEN_FILE`** (`config.read_token_file`, `config.token_problem`): the token
   is sent as a Bearer header to the world URL, so a repository's settings must not be able to name an arbitrary
   file (say `~/.claude/.credentials.json`) and have its content sent away. The file path must be absolute and

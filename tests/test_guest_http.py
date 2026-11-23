@@ -40,6 +40,11 @@ class GuestHTTPTest(unittest.TestCase):
             token = self.token
         return http_req(self.host, self.port, method, path, token=token, **kw)
 
+    def test_deeply_nested_json_is_a_clean_400(self):
+        body = ("[" * 300000 + "]" * 300000).encode()
+        st, _ = self.req("POST", "/v1/move", body=body)
+        self.assertEqual(st, 400)
+
     # --- auth ---
     def test_info_with_token(self):
         st, body = self.req("GET", "/v1/info")

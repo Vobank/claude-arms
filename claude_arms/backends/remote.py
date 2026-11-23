@@ -87,7 +87,7 @@ class RemoteBackend(Backend):
             raise BackendError("response from the world agent is too large")
         try:
             payload = json.loads(raw.decode("utf-8")) if raw else {}
-        except (UnicodeDecodeError, ValueError):
+        except (UnicodeDecodeError, ValueError, RecursionError):
             raise BackendError("the world agent sent an invalid response (HTTP %d)" % resp.status)
         if resp.status == 401:
             raise AuthFailed("the world agent rejected the token (it may have restarted)")

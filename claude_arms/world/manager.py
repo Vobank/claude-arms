@@ -171,7 +171,7 @@ def read_handshake(exchange_dir: str, allow_loopback: bool = False,
     """
     path = os.path.join(exchange_dir, "guest.json")
     try:
-        with open(path, "rb") as f:
+        with SB.open_plain_file(path) as f:
             raw = f.read(HANDSHAKE_MAX + 1)
     except OSError:
         return None

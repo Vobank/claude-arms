@@ -279,5 +279,39 @@ class LogTailTest(unittest.TestCase):
             self.assertLess(len(note), 1500)
 
 
+class LinkRefusalTest(unittest.TestCase):
+    def _link(self, target, link):
+        try:
+            os.symlink(target, link)
+            return True
+        except (OSError, NotImplementedError):
+            pass
+        if os.name == "nt":  # a junction needs no privilege, but works for directories only
+            return False
+        return False
+
+    def test_symlinked_handshake_and_logs_are_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            real = os.path.join(d, "real.txt")
+            with open(real, "w", encoding="utf-8") as f:
+                json.dump({"url": "http://172.25.1.9:47801", "token": TOK}, f)
+            link = os.path.join(d, "guest.json")
+            if not self._link(real, link):
+                self.skipTest("cannot create symlinks here")
+            self.assertIsNone(M.read_handshake(d))
+            log = os.path.join(d, "boot.log")
+            self._link(real, log)
+            self.assertEqual(SB.tail(log), "")
+            self.assertEqual(SB.file_size(log), 0)
+
+    def test_regular_files_still_read(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "boot.log")
+            with open(p, "wb") as f:
+                f.write(b"hello")
+            self.assertEqual(SB.tail(p), "hello")
+            self.assertEqual(SB.file_size(p), 5)
+
+
 if __name__ == "__main__":
     unittest.main()

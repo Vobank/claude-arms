@@ -447,7 +447,7 @@ class Handler(BaseHTTPRequestHandler):
             raw = self.rfile.read(length)
             try:
                 body = json.loads(raw.decode("utf-8")) if raw else {}
-            except (UnicodeDecodeError, ValueError):
+            except (UnicodeDecodeError, ValueError, RecursionError):
                 return self._send(400, {"error": "body is not valid JSON"})
             if not isinstance(body, dict):
                 return self._send(400, {"error": "body must be a JSON object"})

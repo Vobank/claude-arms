@@ -370,7 +370,7 @@ def matches(rec: Dict, query: Dict) -> bool:
     if not query.get("offscreen") and rec.get("offscreen"):
         return False
     name = query.get("name")
-    if name and name.casefold() not in shown_name(rec).casefold():  # only what the model can see
+    if name and name.casefold() not in shown_name(rec, bool(query.get("hide_secrets"))).casefold():  # exactly what the model sees in this mode
         return False
     if query.get("id") and rec.get("id") != query["id"]:
         return False

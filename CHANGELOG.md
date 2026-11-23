@@ -6,6 +6,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Fixed (round 13; 517 tests)
+- Element name filters on the host match exactly the name shown (a secret-looking name hidden as `(hidden: ...)` can no longer be
+  probed piece by piece). Unused import removed; README: elements without a RuntimeId get no id.
+- `guest.json` and the `boot.log`/`guest.log` tails are opened only if they are regular files: symlinks, junctions
+  and other reparse points are refused (lstat + reparse attribute, `O_NOFOLLOW` where available); reads stay bounded.
+- Documented that the remote VM mode is plain HTTP (the token can be sniffed on any LAN); use a host-only/NAT network or SSH tunnel.
+- Deeply nested JSON bodies/responses (RecursionError) give a clean 400 / invalid-response error.
+
 ### Fixed (UI elements, round 10; 513 tests)
 - `click_element` point check: a matching RuntimeId is no longer enough. The element's current control type,
   automation id, name and class are hashed (same keyed hash as the id) and compared with the id's hash, so a legacy

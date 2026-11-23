@@ -31,7 +31,7 @@ from .safety import (HOST_SHELL_HINT, AuditLog, HostGuard, HostTypingTail, RateL
                      check_host_shell_keys, check_host_shell_pointer, check_host_taskbar_pointer,
                      check_host_shell_text, check_target_point, double_click_refusal, explorer_menu,
                      file_name_view, file_name_window, has_alt_f4,
-                     host_file_name_next_refusal, host_keyboard_refusal, looks_secret, only_leave_combos,
+                     host_file_name_next_refusal, host_keyboard_refusal, only_leave_combos,
                      pointer_may_open_launcher, secret_guard, spell_keys, summarize_args, switch_combo,
                      tray_click)
 
