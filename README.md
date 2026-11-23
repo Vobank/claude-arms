@@ -298,7 +298,7 @@ value is reported in `world_status` and the default is used instead.
 python -m unittest discover -s tests -t .
 ```
 
-517 tests, fake backends only (nothing touches the real mouse, keyboard or power state, and no real dialog is
+520 tests, fake backends only (nothing touches the real mouse, keyboard or power state, and no real dialog is
 shown). CI runs them on Windows and Ubuntu with Python 3.9 and 3.13; the tests that need Windows (Windows Sandbox
 preparation, the `.cmd` launcher) skip themselves on Ubuntu.
 

@@ -6,6 +6,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Fixed (round 14; 520 tests)
+- `read_handshake` treats a deeply nested `guest.json` (RecursionError within the 16 KiB cap) as malformed instead of
+  failing `world_status`/start.
+- `open_plain_file` compares st_dev as well as st_ino (an inode of 0 is no longer skipped); a refused link log shows
+  "(log not shown: it is a link)"; tests create a real Windows junction (`mklink /J`).
+
 ### Fixed (round 13; 517 tests)
 - Element name filters on the host match exactly the name shown (a secret-looking name hidden as `(hidden: ...)` can no longer be
   probed piece by piece). Unused import removed; README: elements without a RuntimeId get no id.

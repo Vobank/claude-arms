@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import socket
+import subprocess
 import tempfile
 import unittest
 from unittest import mock
@@ -286,8 +287,9 @@ class LinkRefusalTest(unittest.TestCase):
             return True
         except (OSError, NotImplementedError):
             pass
-        if os.name == "nt":  # a junction needs no privilege, but works for directories only
-            return False
+        if os.name == "nt" and os.path.isdir(target):  # a junction needs no privilege, but works for directories only
+            r = subprocess.run(["cmd", "/c", "mklink", "/J", link, target], capture_output=True)
+            return r.returncode == 0 and os.path.exists(link)
         return False
 
     def test_symlinked_handshake_and_logs_are_refused(self):
@@ -311,6 +313,41 @@ class LinkRefusalTest(unittest.TestCase):
                 f.write(b"hello")
             self.assertEqual(SB.tail(p), "hello")
             self.assertEqual(SB.file_size(p), 5)
+
+
+    def test_link_tail_shows_note(self):
+        with tempfile.TemporaryDirectory() as d:
+            real = os.path.join(d, "real.txt")
+            with open(real, "w", encoding="utf-8") as f:
+                f.write("secret")
+            log = os.path.join(d, "boot.log")
+            if not self._link(real, log):
+                self.skipTest("cannot create symlinks here")
+            self.assertEqual(M.untrusted_tail(log), "(log not shown: it is a link)")
+
+    @unittest.skipUnless(os.name == "nt", "junctions are Windows-only")
+    def test_junction_is_refused_by_reparse_check(self):
+        with tempfile.TemporaryDirectory() as d:
+            target = os.path.join(d, "target")
+            os.mkdir(target)
+            junction = os.path.join(d, "junction")
+            if not self._link(target, junction):
+                self.skipTest("mklink /J failed")
+            try:
+                self.assertTrue(SB.is_link(junction))
+                with self.assertRaises(OSError):
+                    SB.open_plain_file(junction)
+                self.assertEqual(SB.file_size(junction), 0)
+            finally:
+                os.rmdir(junction)  # removes the junction only, not the target
+
+
+class DeepJsonHandshakeTest(unittest.TestCase):
+    def test_deeply_nested_handshake_is_malformed(self):
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "guest.json"), "w", encoding="utf-8") as f:
+                f.write("[" * 5000 + "]" * 5000)
+            self.assertIsNone(M.read_handshake(d))
 
 
 if __name__ == "__main__":

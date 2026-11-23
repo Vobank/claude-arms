@@ -193,6 +193,16 @@ def running_sandbox_processes() -> List[str]:
     return [n for n in running_process_names() if n.lower().startswith(SANDBOX_PROCESS_PREFIX)]
 
 
+def is_link(path: str) -> bool:
+    """True if ``path`` is a symlink, junction or other reparse point."""
+    import stat
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return bool(stat.S_ISLNK(st.st_mode) or getattr(st, "st_file_attributes", 0) & 0x400)
+
+
 def open_plain_file(path: str):
     """Open a file the sandbox can write for binary reading, refusing links: a symlink, a junction or any
     other reparse point (or anything that is not a regular file) raises OSError. ``O_NOFOLLOW`` is used where
@@ -205,7 +215,9 @@ def open_plain_file(path: str):
     fd = os.open(path, flags)
     try:
         st2 = os.fstat(fd)
-        if not stat.S_ISREG(st2.st_mode) or (st.st_ino and st2.st_ino and st.st_ino != st2.st_ino):
+        # st_ino 0 (no file ids) is not skipped: (0, dev) must still equal on both sides, and a file that
+        # reports ino 0 on one side only is refused as changed
+        if not stat.S_ISREG(st2.st_mode) or (st.st_ino, st.st_dev) != (st2.st_ino, st2.st_dev):
             raise OSError("the file changed while opening: %s" % path)
         return os.fdopen(fd, "rb")
     except BaseException:
