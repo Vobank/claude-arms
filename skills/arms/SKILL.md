@@ -65,7 +65,7 @@ with `focus_window`, `click_element`, `type_text`, `press_keys` and `wait` only 
 `move` while recording, never type secrets, and leave passwords to the user: any of these makes the recording
 unsavable. Address windows by `title` substring when the title matters (otherwise any window of that program
 matches). Replay with `run_recipe` (all `params`) after a `screenshot`; it stops at the first step whose window or
-element is missing or ambiguous - then take a screenshot, finish by hand or re-record. Recipes run in the parallel
+element is missing or ambiguous, and `type_text` / `press_keys` steps stop if the foreground window's program or title differs from the recorded one (exact title, case-insensitive) - then take a screenshot, finish by hand or re-record. Recipes run in the parallel
 world; pass `on_host: true` only if the user explicitly asked to run that recipe on their real desktop.
 
 ## Safety rules

@@ -808,6 +808,82 @@ class ReviewFixesTest(RecipeBase):
             self.assertIn("could not be read completely", str(cm.exception), why)
             self.assertFalse(self.ops(self.world.be, "click"), why)
 
+    def test_unknown_or_empty_foreground_at_record_time_is_unsavable(self):
+        for fg in (None, {}, {"process": "", "title": "x"}):
+            for tool, args in (("press_keys", {"keys": "ctrl+s"}), ("type_text", {"text": "hello there"})):
+                s = self.wsession()
+                s.call("record_recipe", {"name": "fgx", "overwrite": True})
+                self.world.be.fg_info = fg
+                s.call(tool, dict(args, screenshot=False)) if fg is not None else self._try(s, tool, args)
+                self.assertTrue(s.recording.problems, (fg, tool))
+                with self.assertRaises(ToolError) as cm:
+                    s.call("stop_recipe", {})
+                self.assertIn("foreground window could not be identified", str(cm.exception))
+                self.world.be.fg_info = {"process": "notepad.exe", "class": "Notepad", "title": "Untitled - Notepad"}
+
+    def _try(self, s, tool, args):
+        try:
+            s.call(tool, dict(args, screenshot=False))
+        except ToolError:
+            pass
+
+    def test_unknown_or_empty_foreground_at_replay_sends_nothing(self):
+        s = self.wsession()
+        s.call("record_recipe", {"name": "two"})
+        s.call("type_text", {"text": "hello there", "screenshot": False})
+        s.call("stop_recipe", {})
+        s.call("record_recipe", {"name": "keys"})
+        s.call("press_keys", {"keys": "ctrl+s", "screenshot": False})
+        s.call("stop_recipe", {})
+        be = self.world.be
+        for fg in (None, {}, {"process": "", "title": "Untitled - Notepad"}):
+            be.fg_info = fg
+            be.log.clear()
+            typed = len(be.typed)
+            for name in ("two", "keys"):
+                with self.assertRaises(ToolError, msg=repr(fg)) as cm:
+                    s.call("run_recipe", {"name": name, "screenshot": False})
+                self.assertIn("STOPPED at step 1", str(cm.exception))
+                self.assertIn("cannot be identified", str(cm.exception), repr(fg))
+            self.assertEqual(len(be.typed), typed)
+            self.assertFalse(self.ops(be, "keys"))
+
+    def test_context_must_be_text(self):
+        for title in (5, None, ["x"], {"a": 1}):
+            with self.assertRaises(R.RecipeError, msg=repr(title)):
+                R.validate({"format": R.FORMAT, "name": "x", "recorded_on": "world", "params": [],
+                            "steps": [{"do": "press_keys", "keys": "enter",
+                                       "context": {"process": "a.exe", "title": title}}]})
+        with self.assertRaises(R.RecipeError):
+            R.validate({"format": R.FORMAT, "name": "x", "recorded_on": "world", "params": [],
+                        "steps": [{"do": "press_keys", "keys": "enter", "context": {"process": 7, "title": "t"}}]})
+
+    def test_unhashable_params_are_a_recipe_error(self):
+        for params in ([["x"]], [{}], [1], "x", [None]):
+            with self.assertRaises(R.RecipeError, msg=repr(params)):
+                R.validate({"format": R.FORMAT, "name": "x", "recorded_on": "world", "params": params,
+                            "steps": [{"do": "wait", "ms": 1}]})
+
+    def test_load_wraps_odd_files(self):
+        s = self.wsession()
+        folder = os.path.join(self.tmp, "recipes")
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, "odd.json"), "w", encoding="utf-8") as f:
+            json.dump({"format": R.FORMAT, "name": "odd", "recorded_on": "world", "params": [["x"]],
+                       "steps": [{"do": "wait", "ms": 1}]}, f)
+        self.assertIn("- odd: NOT usable", text(s.call("list_recipes", {})))
+        with self.assertRaises(ToolError):
+            s.call("run_recipe", {"name": "odd"})
+
+    def test_click_with_any_name_and_no_automation_id_is_invalid(self):
+        step = {"do": "click_element", "window": {"process": "notepad.exe", "title": "*"},
+                "element": {"type": "Button", "automation_id": "", "name": "*", "path": []},
+                "button": "left", "double": False, "modifiers": ""}
+        with self.assertRaises(R.RecipeError):
+            R.validate({"format": R.FORMAT, "name": "x", "recorded_on": "world", "params": [], "steps": [step]})
+        ok = dict(step, element=dict(step["element"], automation_id="saveBtn"))
+        R.validate({"format": R.FORMAT, "name": "x", "recorded_on": "world", "params": [], "steps": [ok]})
+
     def test_unexpected_exception_is_audited(self):
         s = self.wsession()
         self.record_click_enter(s)

@@ -242,6 +242,10 @@ def _step(s: Any, i: int) -> Dict:
             raise RecipeError("%s: element path must be a list of at most %d labels" % (where, uia.MAX_DEPTH))
         if len(path) >= uia.MAX_DEPTH:
             raise RecipeError("%s: element path too deep" % where)
+        if not _str(e, "automation_id", uia.NAME_LIMIT, False, True) and _tokens(_str(e, "name", MAX_PATTERN,
+                                                                                         empty=True)) == [None]:
+            raise RecipeError("%s: an element with no automation id must be named (name \"*\" could be any element)"
+                              % where)
         button = s.get("button", "left")
         if button not in BUTTONS:
             raise RecipeError("%s: button must be left, right or middle" % where)
@@ -308,8 +312,9 @@ def validate(recipe: Any) -> Dict:
     if on not in ("world", "host"):
         raise RecipeError("recorded_on must be world or host")
     params = recipe.get("params", [])
-    if (not isinstance(params, list) or len(params) > MAX_PARAMS or len(set(params)) != len(params)
-            or not all(isinstance(p, str) and _PARAM_RE.fullmatch(p) for p in params)):
+    if (not isinstance(params, list) or len(params) > MAX_PARAMS
+            or not all(isinstance(p, str) and _PARAM_RE.fullmatch(p) for p in params)
+            or len(set(params)) != len(params)):
         raise RecipeError("params must be a list of at most %d distinct parameter names" % MAX_PARAMS)
     steps = recipe.get("steps")
     if not isinstance(steps, list) or not 1 <= len(steps) <= MAX_STEPS:
@@ -389,7 +394,12 @@ class Store:
             recipe = json.loads(data.decode("utf-8"))
         except (UnicodeDecodeError, ValueError):
             raise RecipeError("the recipe file %r is not valid JSON; it is not used" % check_name(name))
-        canon = validate(recipe)
+        try:
+            canon = validate(recipe)
+        except (TypeError, ValueError, KeyError, AttributeError, RecursionError) as e:
+            if isinstance(e, RecipeError):
+                raise
+            raise RecipeError("the recipe file %r is malformed; it is not used" % check_name(name))
         if canon["name"] != check_name(name):
             raise RecipeError("the recipe file %r names another recipe; it is not used" % check_name(name))
         return canon
