@@ -921,6 +921,27 @@ class ReviewFixesTest(RecipeBase):
         with self.assertRaises(R.RecipeError):
             R.validate({"format": R.FORMAT, "name": "x", "recorded_on": "world", "params": [], "steps": [step]})
 
+    def test_foreign_subtree_makes_password_check_unverifiable(self):
+        s = self.wsession()
+        t = tree()
+        t.append({"name": "Hosted", "control_type": 50004, "automation_id": "hp", "password": True, "pid": 9999,
+                  "rect": [210, 650, 300, 24]})
+        self.world.be.ui = {101: window(children=t)}
+        s.call("record_recipe", {"name": "fo"})
+        s.call("type_text", {"text": "plain words", "screenshot": False})
+        self.assertTrue(any("could not be read completely" in p for p in s.recording.problems), s.recording.problems)
+        with self.assertRaises(ToolError) as cm:
+            s.call("stop_recipe", {})
+        self.assertIn("NOT saved", str(cm.exception))
+
+    def test_wildcard_only_name_without_automation_id_is_invalid(self):
+        for name in ("*", " * ", "**", ""):
+            step = {"do": "click_element", "window": {"process": "notepad.exe", "title": "*"},
+                    "element": {"type": "Button", "automation_id": "", "name": name, "path": []},
+                    "button": "left", "double": False, "modifiers": ""}
+            with self.assertRaises(R.RecipeError, msg=repr(name)):
+                R.validate({"format": R.FORMAT, "name": "x", "recorded_on": "world", "params": [], "steps": [step]})
+
     def test_unexpected_exception_is_audited(self):
         s = self.wsession()
         self.record_click_enter(s)

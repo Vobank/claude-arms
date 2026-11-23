@@ -6,6 +6,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Fixed (recipes, rounds 3-4)
+- The password-field check while recording fails closed also when the walk hit the element limit or max depth, or
+  skipped a subtree of another process (a hosted WebView2 / RDP child could hide a focused password field).
+- `record_recipe` refuses a link (symlink / junction) at the recipe folder or file up front.
+- Validation: a click without an automation id needs a name that is not empty or only wildcards / spaces.
+- Docs: replay does not repeat the password-field check; the context title match and the ordinary checks guard it.
+
 ### Fixed (recipes, strict review)
 - A recorded click always stores the element's shown name (never "any name"); a click on an element with neither a
   name nor an automation id is not recorded (the recording becomes unsavable and the model is told why).

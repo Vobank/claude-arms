@@ -1839,10 +1839,10 @@ class Session:
             return "%s right after clicking a password field" % name
         try:
             query = uia.normalize_query({"control_type": "Edit", "limit": uia.MAX_LIMIT, "max_depth": uia.MAX_DEPTH})
-            _, _, records, trunc, _ = self._ui_query("record_recipe", {}, query)
+            _, _, records, trunc, skipped = self._ui_query("record_recipe", {}, query)
         except ToolError as e:
             return "%s: could not check that the focused field is not a password field (%s)" % (name, clean(str(e), 120))
-        if any(t in ("errors", "time", "nodes", "limit", "depth") for t in trunc):
+        if skipped or any(t in ("errors", "time", "nodes", "limit", "depth") for t in trunc):  # skipped: foreign subtrees
             return "%s: the window could not be read completely to check for a password field" % name
         if any(r["focused"] and r["password"] for r in records):
             return "%s into a password field" % name

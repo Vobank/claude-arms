@@ -676,7 +676,7 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
   through a unique temporary file; a link (symlink, junction, reparse point) as the folder or as a file is refused,
   as for the sandbox files (`sandbox.is_link`, `sandbox.open_plain_file`); parameter example values are at least 3
   characters and replace whole tokens only;
-  every load re-validates the whole file (known fields only, known control types, parseable keys, placeholders equal
+  every load re-validates the whole file (known fields only, known control types, a click without an automation id needs a name that is not empty or only wildcards, parseable keys, placeholders equal
   to the declared parameters, no secret-looking text anywhere, the name inside equal to the file name) - a
   hand-edited or damaged file is listed as not usable and never run. Name patterns are matched by a linear wildcard
   matcher, not a regular expression. **Replaying:** refused while recording, and on the host unless `on_host: true`
@@ -697,7 +697,7 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
   just before the step at record time (the title is a template: example values become `{param}`); before such a step
   is replayed the foreground window must be the same program with the same title (case-insensitive, after the
   parameters are put in) - an unexpected dialog or another program stops the run before a key is sent (the
-  focused control is not compared). Any unexpected exception inside a step also stops the run and is audited. The run stops at the
+  focused control is not compared). Replay does not repeat the password-field check of the recording: only the context title match and the ordinary tool checks guard a typing step. While recording, a password field that could not be seen (partial reading, or a subtree of another process skipped) makes a typing step unrecordable. Any unexpected exception inside a step also stops the run and is audited. The run stops at the
   first refused, missing or ambiguous step and reports its number and what was done before it.
 - **Untrusted text from the world** (`claude_arms/sanitize.py`): the guest agent's error messages, window
   titles and process names (`list_windows`, `focus_window`; on the host too, since titles come from web pages),

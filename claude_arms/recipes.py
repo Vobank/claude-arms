@@ -242,8 +242,8 @@ def _step(s: Any, i: int) -> Dict:
             raise RecipeError("%s: element path must be a list of at most %d labels" % (where, uia.MAX_DEPTH))
         if len(path) >= uia.MAX_DEPTH:
             raise RecipeError("%s: element path too deep" % where)
-        if not _str(e, "automation_id", uia.NAME_LIMIT, False, True) and _tokens(_str(e, "name", MAX_PATTERN,
-                                                                                         empty=True)) in ([], [None]):
+        if not _str(e, "automation_id", uia.NAME_LIMIT, False, True) and all(
+                t is None or not t.strip() for t in _tokens(_str(e, "name", MAX_PATTERN, empty=True))):
             raise RecipeError("%s: an element with no automation id must be named (name \"*\" could be any element)"
                               % where)
         button = s.get("button", "left")
