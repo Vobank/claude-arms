@@ -687,7 +687,8 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
   Each step is resolved again: exactly one window of that program matching the title pattern (`list_windows`;
   two or more stop the run as ambiguous; for `focus_window` no other window of the program may contain the title),
   then one element read with `list_elements` semantics at exactly the recorded depth and path with the same type,
-  automation id and name pattern; a partial reading (errors, time, element budget, limit) stops the run. The step is
+  automation id and name pattern; a partial reading (errors, time, element budget, limit) stops the run (subtrees of other processes that the walk
+  skipped are not counted as a partial reading on replay: only elements of the window's own program can match). The step is
   then performed by the ordinary tool method - `t_click_element` with the freshly found id (point check, covered
   window check, shell and taskbar rules), `t_type_text`, `t_press_keys`, `t_focus_window`, `t_wait` - so the rate
   limit, human yield, fail-safe, denylist, typing tail and audit apply per step; audit entries carry the recipe

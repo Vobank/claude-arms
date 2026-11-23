@@ -189,7 +189,8 @@ A task done once can be saved and replayed. `record_recipe` (a name, optional ex
 Claude's **own** `focus_window`, `click_element`, `type_text`, `press_keys` and `wait` calls - never your mouse and
 keyboard. Steps are stored by structure, not by pixels or ids: a window by program and title pattern, an element by
 control type, automation id, name and ancestor path, typed text as a template where the example values became
-`{param}` placeholders. `stop_recipe` saves it as JSON in `%LOCALAPPDATA%\claude-arms\recipes` (at most 100 steps,
+`{param}` placeholders (only in typed text and in the window title a typing step expects - not in element names, window
+patterns or `focus_window` titles). `stop_recipe` saves it as JSON in `%LOCALAPPDATA%\claude-arms\recipes` (at most 100 steps,
 128 KB per file, 200 recipes). Nothing is saved if the recording used `click` / `move` / `drag` / `scroll`, changed
 the target, had input stopped part-way, or typed secret-looking text or into a password field. `run_recipe` finds
 every step again (`list_windows` / `list_elements`) and performs it through the very same tool code and checks

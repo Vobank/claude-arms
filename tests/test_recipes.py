@@ -942,6 +942,22 @@ class ReviewFixesTest(RecipeBase):
             with self.assertRaises(R.RecipeError, msg=repr(name)):
                 R.validate({"format": R.FORMAT, "name": "x", "recorded_on": "world", "params": [], "steps": [step]})
 
+    def test_failed_follow_up_screenshot_makes_the_recording_unsavable(self):
+        from claude_arms.backends.base import BackendUnavailable
+        s = self.wsession()
+        s.call("record_recipe", {"name": "fu"})
+        s.call("click_element", {"automation_id": "openBtn", "screenshot": False})
+        be = self.world.be
+
+        def boom(*a, **k):
+            raise BackendUnavailable("the world went away")
+        be.capture = boom
+        with self.assertRaises(ToolError):
+            s.call("press_keys", {"keys": "ctrl+s"})  # the keys went out; the screenshot after them fails
+        self.assertTrue(self.ops(be, "keys"))
+        self.assertIsNotNone(s.recording)
+        self.assertTrue(any("stopped part-way" in p for p in s.recording.problems), s.recording.problems)
+
     def test_unexpected_exception_is_audited(self):
         s = self.wsession()
         self.record_click_enter(s)

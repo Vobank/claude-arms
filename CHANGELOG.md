@@ -6,6 +6,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Fixed (recipes, round 5)
+- A step whose input was sent but whose follow-up screenshot failed (world dropped / host error) is no longer lost from
+  the recording: the recording becomes unsavable instead of silently missing the step.
+- Docs: example parameters are substituted only in typed text and the expected window title of typing steps.
+
 ### Fixed (recipes, rounds 3-4)
 - The password-field check while recording fails closed also when the walk hit the element limit or max depth, or
   skipped a subtree of another process (a hosted WebView2 / RDP child could hide a focused password field).

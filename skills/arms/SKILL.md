@@ -59,7 +59,8 @@ Small targets: take a `screenshot` with a `region` to zoom in before clicking.
 ### Recipes (repeatable tasks)
 
 When the user wants a task repeated later, record it: `record_recipe` with a name and, for text that will change,
-example `params` (`{"file": "report.txt"}` - type exactly that value and it becomes `{file}`). Then do the task once
+example `params` (`{"file": "report.txt"}` - type exactly that value and it becomes `{file}`; this works only in `type_text` text and in the window title a typing step expects, not in element
+names or `focus_window` titles). Then do the task once
 with `focus_window`, `click_element`, `type_text`, `press_keys` and `wait` only (look with `screenshot` /
 `list_elements` as usual - looking is not recorded) and call `stop_recipe`. Do not use `click` / `drag` / `scroll` /
 `move` while recording, never type secrets, and leave passwords to the user: any of these makes the recording

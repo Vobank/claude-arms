@@ -747,6 +747,9 @@ class Session:
             if guard is not None:
                 guard.after_action(aborted)
         self.audit.write(dict(entry, result="ok"))
+        # The input is out. If the follow-up screenshot below raises, call() never reaches _record, so the recording
+        # would silently miss this step: the flag makes the recording unsavable in that case (it is read only then).
+        self._rec_ctx["partial"] = True
         content = [text_block(summary)]
         if args.get("screenshot", self.cfg.auto_screenshot):
             self.sleep(self.cfg.settle_ms / 1000.0)
