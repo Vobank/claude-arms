@@ -6,6 +6,43 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Fixed (recipes, round 5)
+- A step whose input was sent but whose follow-up screenshot then raised (`BackendUnavailable`: the world dropped or
+  the host backend went away; other backend errors only become a text note and the step is recorded) is no longer lost
+  from the recording: the recording becomes unsavable instead of silently missing the step. Its problem text says "the
+  input was sent but the call failed afterwards".
+- Docs: example parameters are substituted only in typed text and the expected window title of typing steps.
+
+### Fixed (recipes, rounds 3-4)
+- The password-field check while recording fails closed also when the walk hit the element limit or max depth, or
+  skipped a subtree of another process (a hosted WebView2 / RDP child could hide a focused password field).
+- `record_recipe` refuses a link (symlink / junction) at the recipe folder or file up front.
+- Validation: a click without an automation id needs a name that is not empty or only wildcards / spaces.
+- Docs: replay does not repeat the password-field check; the context title match and the ordinary checks guard it.
+
+### Fixed (recipes, strict review)
+- A recorded click always stores the element's shown name (never "any name"); a click on an element with neither a
+  name nor an automation id is not recorded (the recording becomes unsavable and the model is told why).
+- `type_text` / `press_keys` steps carry the foreground window's program and title (a template with the example
+  parameters) and a replay stops, before sending anything, when another window or an unexpected dialog is in front.
+  Recipe files without that context are not usable.
+- Recipe store: refuses a link as the folder or a file (`is_link` / `open_plain_file`), unique temporary file per write.
+- Example parameter values must be 3+ characters and replace whole tokens only ("ab" no longer rewrites "table").
+- Replay reads elements with `offscreen=False` like `click_element`; an unexpected exception inside a step still writes
+  the "stopped" audit line. Tests for a truncated walk (errors / time / nodes / limit) stopping the click.
+- Docs: `on_host` is advisory (host consent is the real gate), `recorded_on` is not enforced on replay.
+
+### Added (recipes)
+- `record_recipe` / `stop_recipe` / `run_recipe` / `list_recipes`: record the model's own `focus_window`,
+  `click_element`, `type_text`, `press_keys` and `wait` calls as a named recipe addressed by structure (window:
+  program + title pattern; element: control type, automation id, name pattern, ancestor path; text with `{param}`
+  placeholders made from example values) and replay it. A replay re-resolves every step and runs it through the same
+  tool methods and checks; it stops at the first missing / ambiguous / refused step and reports where. World only
+  unless `on_host: true`. Recordings with pixel actions, target changes, partial input, secret-looking text or
+  typing into password fields are not saved. JSON in `<state dir>\recipes`, validated on every load, size-bounded.
+- UI element records carry `path` (control type + automation id of each ancestor), set by `uia.walk` in every
+  backend and passed through the guest.
+
 ### Fixed (first live run in Windows Sandbox; 533 tests)
 - `list_elements` / `click_element` found nothing in the parallel world: inside Windows Sandbox UI Automation reports
   ProcessId 0 for every element, so every subtree counted as "another program" (seen live with File Explorer and cmd).

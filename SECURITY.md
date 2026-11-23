@@ -655,6 +655,51 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
   the read together with the frame (a different process, moved out of the frame or turned into a prompt discards the
   answer). This path was implemented conservatively and covered by tests with
   fakes; it was not verified live against a real UWP app (no own UWP window was available for a listing-only check).
+- **Recipes** (`record_recipe`, `stop_recipe`, `run_recipe`, `list_recipes`; `claude_arms/recipes.py`,
+  `tools.Session._record`, `tools.Session.t_run_recipe`). **What is recorded:** only the model's own successful
+  `focus_window`, `click_element`, `type_text`, `press_keys` and `wait` calls - recording sits in `Session.call`, so
+  the human's mouse and keyboard can never end up in a recipe. Steps hold no pixels, handles or element ids: a window
+  is a program plus a title pattern (the substring the model asked for, else any title; the exact title for
+  `ApplicationFrameHost.exe`, which all UWP apps share), an element is its control type, automation id, the name it showed when
+  recorded (always, however the model addressed it; a click on an element with neither a name nor an automation id
+  is not recorded and makes the recording unsavable) and ancestor path (control type + automation id of each
+  ancestor, reported by `uia.walk`; an older world agent that does not report paths makes the recording unsavable).
+  **What makes a recording unsavable** (`stop_recipe` saves nothing and says why): `click` / `move` / `drag` /
+  `scroll` (pixels), `world_start` / `world_stop` / a target change, input stopped part-way, or input sent and the follow-up call (the screenshot) then failing (the step would be missing; the screen no longer
+  matches the steps), a typed or spelled text that `looks_secret` flags (also when `ARMS_ALLOW_SECRETS=1` let it be
+  typed), typing right after clicking a password field, typing while the foreground window has a focused password
+  field, and typing when that cannot be checked (the window could not be read completely: fail closed); a typing step
+  whose foreground window cannot be identified; an element
+  name or automation id hidden as secret-looking. Example parameter values that look like secrets are refused at
+  `record_recipe`. **Storage:** `<state dir>\recipes\<name>.json` (the per-user state folder, with its path checks);
+  names are `[a-z0-9_-]`, at most 100 steps, 128 KB per file, 200 recipes, 5 minutes of waits; written atomically
+  through a unique temporary file; a link (symlink, junction, reparse point) as the folder or as a file is refused,
+  as for the sandbox files (`sandbox.is_link`, `sandbox.open_plain_file`); parameter example values are at least 3
+  characters and replace whole tokens only, in `type_text` text and the context title (`press_keys` values are stored literally, never parameterised);
+  every load re-validates the whole file (known fields only, known control types, a click without an automation id needs a name that is not empty or only wildcards, parseable keys, placeholders equal
+  to the declared parameters, no secret-looking text anywhere, the name inside equal to the file name) - a
+  hand-edited or damaged file is listed as not usable and never run. Name patterns are matched by a linear wildcard
+  matcher, not a regular expression. **Replaying:** refused while recording, and on the host unless `on_host: true`
+  (the user's Allow, the fail-safe and every host rule still apply - the option only lifts the recipe's own
+  world-only default; it is advisory: the real gate on the host is the user's Allow and the host rules, not this
+  flag, and `recorded_on` in the file is informational and is **not** enforced on replay - a recipe recorded in
+  the world can be run on the host with the option, and the other way round). All typed texts are rendered and checked (`secret_guard`, key plan) before the first step.
+  Each step is resolved again: exactly one window of that program matching the title pattern (`list_windows`;
+  two or more stop the run as ambiguous; for `focus_window` no other window of the program may contain the title),
+  then one element read with `list_elements` semantics at exactly the recorded depth and path with the same type,
+  automation id and name pattern; a partial reading (errors, time, element budget, limit) stops the run (subtrees of other processes that the walk
+  skipped are not counted as a partial reading on replay: only elements of the window's own program can match). The step is
+  then performed by the ordinary tool method - `t_click_element` with the freshly found id (point check, covered
+  window check, shell and taskbar rules), `t_type_text`, `t_press_keys`, `t_focus_window`, `t_wait` - so the rate
+  limit, human yield, fail-safe, denylist, typing tail and audit apply per step; audit entries carry the recipe
+  name, parameter values are audited like typed text. On the host the run cannot take screenshots for the model:
+  a step that needs a fresh look (after a window-switching key) is refused and stops the run. `type_text` and
+  `press_keys` act blind on whatever is in front, so each carries the foreground window's program and title as it was
+  just before the step at record time (the title is a template: example values become `{param}`); before such a step
+  is replayed the foreground window must be the same program with the same title (case-insensitive, after the
+  parameters are put in) - an unexpected dialog or another program stops the run before a key is sent (the
+  focused control is not compared). Replay does not repeat the password-field check of the recording: only the context title match and the ordinary tool checks guard a typing step. While recording, a password field that could not be seen (partial reading, or a subtree of another process skipped) makes a typing step unrecordable. Any unexpected exception inside a step also stops the run and is audited. The run stops at the
+  first refused, missing or ambiguous step and reports its number and what was done before it.
 - **Untrusted text from the world** (`claude_arms/sanitize.py`): the guest agent's error messages, window
   titles and process names (`list_windows`, `focus_window`; on the host too, since titles come from web pages),
   the agent version and monitor list in `world_status` are capped and stripped of control, bidi and invisible format characters;
