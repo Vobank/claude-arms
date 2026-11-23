@@ -6,6 +6,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Added (recipes)
+- `record_recipe` / `stop_recipe` / `run_recipe` / `list_recipes`: record the model's own `focus_window`,
+  `click_element`, `type_text`, `press_keys` and `wait` calls as a named recipe addressed by structure (window:
+  program + title pattern; element: control type, automation id, name pattern, ancestor path; text with `{param}`
+  placeholders made from example values) and replay it. A replay re-resolves every step and runs it through the same
+  tool methods and checks; it stops at the first missing / ambiguous / refused step and reports where. World only
+  unless `on_host: true`. Recordings with pixel actions, target changes, partial input, secret-looking text or
+  typing into password fields are not saved. JSON in `<state dir>\recipes`, validated on every load, size-bounded.
+- UI element records carry `path` (control type + automation id of each ancestor), set by `uia.walk` in every
+  backend and passed through the guest.
+
 ### Fixed (UI elements, round 10; 513 tests)
 - `click_element` point check: a matching RuntimeId is no longer enough. The element's current control type,
   automation id, name and class are hashed (same keyed hash as the id) and compared with the id's hash, so a legacy

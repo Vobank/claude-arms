@@ -155,6 +155,9 @@ world by default" and "The human's own Allow". On the host, command shells and l
 | `world_start` | Start the parallel world and target it |
 | `world_stop` | Close the world (a sandbox is discarded) |
 | `set_target` | `world` or `host` (host only in a server started with `ARMS_ALLOW_HOST=1` and `ARMS_TARGET=host`, after you click Allow in the dialog) |
+| `record_recipe` / `stop_recipe` | Record Claude's own structural actions as a named recipe, then save it |
+| `run_recipe` | Replay a recipe (with `params`); world only unless `on_host: true` |
+| `list_recipes` | The saved recipes, their parameters and steps |
 
 Actions return a fresh screenshot by default (`ARMS_AUTO_SCREENSHOT`). Coordinates refer to the last screenshot.
 
@@ -179,6 +182,20 @@ or type that was cut short by errors, time, the element budget or depth never cl
 its element exactly: only errors, time and the budget refuse it). A click only goes ahead if the window at that point
 is the listed window itself, or - for an element that lives in it - one of its own popups (an owned window, a combo box drop-down or a menu), and just before it UI Automation is asked which element is at that point (`ElementFromPoint`): it must be the target, or inside it with only passive Text / Image elements on the way (a tab's own close button, a link inside a paragraph, any Button / Hyperlink / Group on the path refuses and says to click that element directly; for an editable combo box click its inner Edit or drop-down Button), so a sibling control, a web modal or a cookie banner over a still-listed element refuses the click (no answer refuses too; the world's agent does the same check); a name / index click on an element without a RuntimeId is refused. Standard library only (raw ctypes COM calls to `IUIAutomation`), in the world and on the host. Details:
 [SECURITY.md](SECURITY.md#defenses) ("UI elements").
+
+### Recipes
+
+A task done once can be saved and replayed. `record_recipe` (a name, optional example `params`) starts recording
+Claude's **own** `focus_window`, `click_element`, `type_text`, `press_keys` and `wait` calls - never your mouse and
+keyboard. Steps are stored by structure, not by pixels or ids: a window by program and title pattern, an element by
+control type, automation id, name and ancestor path, typed text as a template where the example values became
+`{param}` placeholders. `stop_recipe` saves it as JSON in `%LOCALAPPDATA%\claude-arms\recipes` (at most 100 steps,
+128 KB per file, 200 recipes). Nothing is saved if the recording used `click` / `move` / `drag` / `scroll`, changed
+the target, had input stopped part-way, or typed secret-looking text or into a password field. `run_recipe` finds
+every step again (`list_windows` / `list_elements`) and performs it through the very same tool code and checks
+(consent, host shell rule, point check, rate limit, human yield, fail-safe); it stops at the first window or element
+that is missing or ambiguous and says which step. Recipes run only in the parallel world unless `on_host: true` is
+passed (and you have allowed host control). Details: [SECURITY.md](SECURITY.md#defenses) ("Recipes").
 
 ## Configuration
 
