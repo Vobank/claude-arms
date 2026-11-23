@@ -8,6 +8,9 @@ Examples::
     # Inside a Hyper-V VM / another PC you control (see "A VM or another PC instead" in the README):
     python -m claude_arms.guest --bind 192.168.1.50 --port 47801 --token-file %LOCALAPPDATA%\\claude-arms\\guest-token.txt
 
+    # Inside the Linux world (a container / VM with Xvfb; see docs/linux-world.md):
+    DISPLAY=:99 python3 -s -m claude_arms.guest --x11 --bind auto --token-file /run/arms/guest-token.txt
+
     # Tests: a fake desktop on loopback
     python -m claude_arms.guest --fake --bind 127.0.0.1 --port 0 --exchange <dir>
 """
@@ -130,6 +133,8 @@ def main(argv=None) -> int:
     p.add_argument("--allow-os-shutdown", action="store_true", help="let world_stop shut this OS down (sandbox)")
     p.add_argument("--supervise", action="store_true", help="restart the agent if it crashes")
     p.add_argument("--fake", action="store_true", help="fake desktop (tests): no real input or capture")
+    p.add_argument("--x11", action="store_true",
+                   help="drive the X display in $DISPLAY (the Linux world: Xvfb inside a container / VM only)")
     p.add_argument("--log", default="", help="log file (default: <exchange>/guest.log or stderr)")
     p.add_argument("--version", action="version", version=__version__)
     args = p.parse_args(argv)
@@ -137,6 +142,17 @@ def main(argv=None) -> int:
         # A fake agent runs on a real PC (tests); it must never be able to ask for an OS shutdown.
         if sys.stderr is not None:
             sys.stderr.write("claude-arms guest: --allow-os-shutdown cannot be combined with --fake\n")
+        return 2
+    if args.fake and args.x11:
+        if sys.stderr is not None:
+            sys.stderr.write("claude-arms guest: --x11 cannot be combined with --fake\n")
+        return 2
+    if not args.fake and not args.x11 and sys.platform != "win32":
+        # No silent default off Windows: the X11 backend drives whatever display $DISPLAY names, and on a Linux
+        # desktop that is the user's real session. It is opted into explicitly, inside the world (the Dockerfile).
+        if sys.stderr is not None:
+            sys.stderr.write("claude-arms guest: pass --x11 to drive the X display in $DISPLAY (only inside the "
+                             "Linux world: a container / VM with Xvfb, see docs/linux-world.md), or --fake\n")
         return 2
 
     if args.supervise:
@@ -159,6 +175,9 @@ def main(argv=None) -> int:
         if args.fake:
             from ..backends.fake import FakeBackend
             backend = FakeBackend()
+        elif args.x11:
+            from ..backends.x11 import X11Backend
+            backend = X11Backend()
         else:
             from ..backends.win32 import Win32Backend
             backend = Win32Backend()
