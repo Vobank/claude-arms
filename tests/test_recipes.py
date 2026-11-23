@@ -959,6 +959,24 @@ class ReviewFixesTest(RecipeBase):
         self.assertTrue(any("sent but the call failed afterwards" in p for p in s.recording.problems),
                         s.recording.problems)
 
+    def test_rec_ctx_is_reset_for_every_call(self):
+        from claude_arms.backends.base import BackendUnavailable
+        s = self.wsession()
+        s.call("record_recipe", {"name": "rc"})
+        be = self.world.be
+
+        def boom(*a, **k):
+            raise BackendUnavailable("the world went away")
+        be.capture = boom
+        with self.assertRaises(ToolError):
+            s.call("press_keys", {"keys": "ctrl+s"})
+        sent = [p for p in s.recording.problems if "sent but the call failed afterwards" in p]
+        self.assertEqual(len(sent), 1, s.recording.problems)
+        before = list(s.recording.problems)
+        with self.assertRaises(ToolError):  # fails before any input is sent
+            s.call("click_element", {"name": "No such thing", "screenshot": False})
+        self.assertEqual(s.recording.problems, before)
+
     def test_unexpected_exception_is_audited(self):
         s = self.wsession()
         self.record_click_enter(s)
