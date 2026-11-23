@@ -6,6 +6,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Fixed (UI elements, nits; 502 tests)
+- `before_action`: a failing input probe no longer drops pending human activity or the baseline, so the human refusal
+  still fires once on the next good probe.
+- `click_element` no longer passes the always-false `exact` argument (the wire field and its echo check stay).
+- Docs: editable combo boxes (click the inner Edit / drop-down Button), README.ru.md describes the point check.
+
 ### Fixed (UI elements, round 8; 501 tests)
 - `click_element` point check: replaces the control-type allowlist (`LEAF_CONTROL_TYPES` is gone). A hit inside the target is
   allowed only if the hit element and every element up to the target are Text or Image; any other type on the path

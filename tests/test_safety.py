@@ -136,6 +136,24 @@ class Probe(S.HostProbe):
 
 
 class HostGuardTest(unittest.TestCase):
+    def test_probe_failure_keeps_pending_human_activity(self):
+        p = Probe()
+        g = S.HostGuard(p)
+        g.before_action()
+        g.human_pending = "input during the last action"
+        good = p.last_input_tick
+        p.last_input_tick = mock.Mock(side_effect=OSError("probe"))
+        with self.assertRaises(S.SafetyError) as cm:
+            g.before_action()
+        self.assertIn("probe failed", str(cm.exception))
+        self.assertEqual(g.human_pending, "input during the last action")
+        self.assertEqual(g.baseline, 1)
+        p.last_input_tick = good
+        with self.assertRaises(S.SafetyError) as cm:
+            g.before_action()
+        self.assertIn("a human is using this PC", str(cm.exception))
+        g.before_action()  # fired once only
+
     def test_corner_trips_and_stays_tripped(self):
         p = Probe()
         g = S.HostGuard(p)

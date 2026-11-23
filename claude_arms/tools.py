@@ -1253,7 +1253,7 @@ class Session:
                 raise SafetyError("the element %s has no identity that can be checked at its click point; nothing was "
                                   "clicked. Click by coordinates after a screenshot instead." % label)
             try:
-                ok = self.backend().element_at_point_matches(rid, px, py, exact=False)
+                ok = self.backend().element_at_point_matches(rid, px, py)
             except SafetyError:
                 raise
             except (BackendError, Refused) as e:
