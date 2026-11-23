@@ -268,9 +268,11 @@ def _cached_runtime_id(el: int) -> Optional[List[int]]:
         VariantClear(ctypes.byref(var))
 
 
-def read_element(el: int) -> Dict:
+def read_element(el: int, no_pids: bool = False) -> Dict:
     """The raw properties of an element from its cache (:func:`claude_arms.uia.element_record` turns them into a
-    record; ``pid`` is only for the foreign-subtree check of the walk). Never a value or text pattern."""
+    record; ``pid`` is only for the foreign-subtree check of the walk). Never a value or text pattern. ``no_pids``:
+    UI Automation reports no process ids in this session (Windows Sandbox) - an element with a window of its own then
+    gets that window's process from Win32."""
     ct = ctypes.c_int()
     hr = vcall(el, vindex(_E, "get_CachedControlType"), (ctypes.POINTER(ctypes.c_int),), ctypes.byref(ct))
     r = W.RECT()
@@ -279,10 +281,9 @@ def read_element(el: int) -> Dict:
     native = _cached_hwnd(el)
     from . import windows
     pid = _cached_int(el, "ProcessId")
-    if not (isinstance(pid, int) and pid > 0) and native:
-        # Windows Sandbox: UI Automation reports ProcessId 0 for every element. An element with its own window
-        # belongs to that window's process (0 if the window is gone: foreign); one without gets its parent's in
-        # the walk (claude_arms.uia.inherit_pid).
+    if no_pids and not (isinstance(pid, int) and pid > 0) and native:
+        # An element with its own window belongs to that window's process (0 if the window is gone: foreign); one
+        # without gets its parent's in the walk (claude_arms.uia.inherit_pid).
         pid = windows.window_pid(native)
     return {"pid": pid, "runtime_id": _cached_runtime_id(el),
             "control_type": int(ct.value) if hr >= 0 else None,
@@ -380,9 +381,14 @@ def query_window(hwnd: int, query: Dict, root_pid: int = 0, root_process: str = 
                         argtypes=(W.HWND, ctypes.c_void_p))
         if not root:
             raise BackendError("UI Automation has no element for that window (it may have closed)")
+        # No-pid mode only when UI Automation reports no process even for the window itself (Windows Sandbox: every
+        # ProcessId is 0); anywhere else an element without a process stays foreign, as before.
+        root_uia_pid = _cached_int(root, "ProcessId")
+        no_pids = not (isinstance(root_uia_pid, int) and root_uia_pid > 0)
         node, root = root, 0  # released by the walk
-        res = uia.walk(node, lambda el: _children(el, condition, cache, stats), read_element, query, deadline,
-                       release=release, foreign=foreign, root_hwnd=hwnd, root_pid=root_pid)
+        res = uia.walk(node, lambda el: _children(el, condition, cache, stats),
+                       (lambda el: read_element(el, True)) if no_pids else read_element, query, deadline,
+                       release=release, foreign=foreign, root_hwnd=hwnd, inherit_from=root_pid if no_pids else 0)
         res["hosted"] = [list(a) for a in foreign.adopted]  # [pid, hwnd]: the backend re-checks them after the read
         if stats["errors"]:  # children that could not be fetched were skipped silently: the result is partial
             res["errors"] += stats["errors"]

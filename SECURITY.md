@@ -537,7 +537,15 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
   `mstsc`, a dialog of another program), and the window check above only covers the root. So every element carries
   its process id (UIA `ProcessId`, read with the other properties) and any subtree whose process is not the root
   window's - another instance of the same program included, and an unknown id - is neither returned nor descended
-  into; the answer says how many subtrees were left out. **Visibility on the host:** a window the user cannot see is
+  into; the answer says how many subtrees were left out. *No-pid mode (the world):* inside Windows Sandbox UI
+  Automation reports ProcessId 0 for every element, the listed window itself included. Only then (the root's own UIA
+  process is 0) an element with a window of its own takes that window's process from Win32
+  (`GetWindowThreadProcessId`), and an element without a window takes its parent's - it is served by the provider of
+  the window it is drawn in. Known limit, world only: the walk follows the control view, so a window of another process
+  whose element is marked "not a control element" is skipped by the view and its windowless children would be judged
+  as its control-view parent's; the world is a disposable desktop and the isolation is the sandbox itself. Wherever UI
+  Automation reports processes (the host), nothing is inherited and an unknown process stays foreign.
+  **Visibility on the host:** a window the user cannot see is
   not read - minimized, cloaked by DWM (other virtual desktops, suspended apps) or not visible windows are refused
   (`windows.ensure_on_screen`), as are windows positioned outside every monitor (`MonitorFromRect`, e.g. at
   -30000,-30000) and layered windows with a constant alpha below 8 of 255 (`GetLayeredWindowAttributes`; 1 draws as little as 0); an unanswerable

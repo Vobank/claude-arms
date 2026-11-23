@@ -195,8 +195,10 @@ def live_sandbox_processes(names: List[str]) -> List[str]:
     has already shut down; it does not stop a new one."""
     hits = [n for n in names if isinstance(n, str) and n.lower().startswith(SANDBOX_PROCESS_PREFIX)]
     core = [n for n in hits if os.path.splitext(n.lower())[0] not in VIEWER_ONLY]
-    vm = any(isinstance(n, str) and n.lower().startswith(VM_PROCESS_PREFIX) for n in names)
-    return hits if core or vm else []
+    vm = [n for n in names if isinstance(n, str) and n.lower().startswith(VM_PROCESS_PREFIX)]
+    if not core and not vm:
+        return []
+    return hits + vm  # the VM memory process alone (a VM still shutting down) is a running sandbox too
 
 
 def running_sandbox_processes() -> List[str]:
