@@ -6,6 +6,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Fixed (UI elements, round 4; 451 tests)
+- An element `id`'s identity hash is now an HMAC-SHA256 under a random per-process key over the unredacted, uncut
+  type, automation id, name and class. Before, on the host secret-looking names were replaced by the hidden
+  placeholder before hashing, so all such items of one type shared a hash and after a positional shift
+  (`LB_DELETESTRING 0`) a stale id clicked the neighbour; the unkeyed hash over the first 300 characters also let the
+  model test guesses about a hidden name offline. Ids are verified by the process that made them (the guest's by the
+  guest).
+- Standard combo box drop-downs (`ComboLBox`) and menus (`#32768`) are unowned top-level windows; a click on an element
+  that lives in one, of the listed window's process, is now allowed (same window checks); other covering windows are
+  refused with their class named and a hint to list that window directly.
+- README: the id hash description includes the automation id; the skill notes that a changing name invalidates an id.
+
 ### Added
 - **UI elements by structure** - `list_elements` lists the controls of the foreground window (or one by title /
   process / handle) through Windows UI Automation: name, control type, automation id, rectangle and center in

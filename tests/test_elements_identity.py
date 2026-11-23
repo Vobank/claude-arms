@@ -585,6 +585,26 @@ class OwnedPopupTest(Base, Clicks):
         self.click()  # "Save" inherits 555 from the list that holds it
         self.assertEqual(len(self.clicks(self.host)), 1)
 
+    def test_unowned_combolbox_and_menu_of_the_same_process_are_allowed(self):
+        for cls in ("ComboLBox", "#32768"):
+            self.popup_listed()
+            self.at(owners=[], **{"class": cls})
+            self.click()
+        self.assertEqual(len(self.clicks(self.host)), 2)
+
+    def test_unowned_popups_stay_refused_when_not_safe(self):
+        self.popup_listed()
+        for over in ({"pid": 5000}, {"handle": 556}, {"process": "consent.exe"}, {"class": "Foo", "owners": []}):
+            self.at(**dict({"owners": [], "class": "ComboLBox"}, **over))
+            with self.assertRaises(ToolError, msg=over):
+                self.click()
+        self.assertFalse(self.clicks(self.host))
+        self.host.ui = {101: window(NOTEPAD, handle=101, children=self.main)}  # element of the main window
+        self.at(owners=[], **{"class": "ComboLBox"})
+        with self.assertRaises(ToolError) as cm:
+            self.click()
+        self.assertIn("class ComboLBox", str(cm.exception))
+
     @unittest.skipUnless(sys.platform == "win32", "Windows only")
     def test_win32_reports_pid_and_owners(self):
         from claude_arms.backends.win32 import windows
@@ -777,3 +797,51 @@ class Win32ChildrenTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HiddenIdentityTest(Base, Clicks):
+    """Round 4: secret-looking names are hashed unredacted under a per-process key; unowned drop-downs."""
+    SECRETS = ("sk-ant-AAAAAAAAAAAAAAAAAAAAAAAAAAAA1", "sk-ant-BBBBBBBBBBBBBBBBBBBBBBBBBBBB2",
+               "sk-ant-CCCCCCCCCCCCCCCCCCCCCCCCCCCC3")
+
+    def setUp(self):
+        super().setUp()
+        self.tree = [{"name": n, "control_type": 50007, "rect": [300, 400 + 30 * i, 200, 25],
+                      "runtime_id": [42, 7, 0xFFFFFFFC, i]} for i, n in enumerate(self.SECRETS)]
+        self.host.ui = {101: window(NOTEPAD, handle=101, children=self.tree)}
+        self.s = self.host_session()
+
+    def test_hidden_names_get_distinct_ids_and_a_stale_id_is_refused(self):
+        shown = listing(self.s.call("list_elements", {"control_type": "ListItem"}))
+        self.assertEqual({e["name"] for e in shown}, {uia.HIDDEN_NAME})
+        ids = [e["id"] for e in shown]
+        self.assertEqual(len(set(ids)), 3)
+        old_b = ids[1]
+        del self.tree[0]  # LB_DELETESTRING 0: positions shift
+        for i, node in enumerate(self.tree):
+            node["runtime_id"] = [42, 7, 0xFFFFFFFC, i]
+            node["rect"] = [300, 400 + 30 * i, 200, 25]
+        with self.assertRaises(ToolError) as cm:
+            self.s.call("click_element", {"id": old_b, "screenshot": False})
+        self.assertIn("no element with that id", str(cm.exception))
+        self.assertFalse(self.clicks(self.host))
+
+    def test_the_hash_depends_on_the_process_key_and_not_on_the_redacted_text(self):
+        from claude_arms import safety
+        args = ("r1.2", "ListItem", "", self.SECRETS[0], "")
+        a = uia.element_id(*args)
+        self.assertEqual(a, uia.element_id(*args))
+        self.assertNotEqual(a, uia.element_id("r1.2", "ListItem", "", uia.HIDDEN_NAME, ""))
+        with mock.patch.object(safety, "_HASH_KEY", b"k" * 32):
+            self.assertNotEqual(a, uia.element_id(*args))
+        import hashlib
+        unkeyed = hashlib.sha256(chr(31).join(args[1:]).encode()).hexdigest()[:uia.ID_HASH_LEN]
+        self.assertNotEqual(a, "r1.2-" + unkeyed)  # not brute-forceable without the key
+
+    def test_the_tail_beyond_the_name_limit_is_part_of_the_identity(self):
+        long_a = "x" * (uia.NAME_LIMIT + 50) + "A"
+        long_b = "x" * (uia.NAME_LIMIT + 50) + "B"
+        ra = uia.element_record({"name": long_a, "control_type": 50000, "runtime_id": [1]}, 1)
+        rb = uia.element_record({"name": long_b, "control_type": 50000, "runtime_id": [1]}, 1)
+        self.assertNotEqual(ra["id"], rb["id"])
+

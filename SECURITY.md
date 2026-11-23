@@ -557,14 +557,19 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
   last screenshot, be enabled and on the screen; `index` is the element's number in `list_elements` for the same
   query - the list is numbered once, before anything is dropped, and an element at that number that has no rectangle
   or is disabled is refused, never replaced by the next one). **Which element:** every listed element carries an
-  opaque `id` (its UI Automation RuntimeId plus a 40-bit hash of its identity: control type, automation id, the
-  name as read, class); `click_element(id=...)` searches the window for exactly that id and refuses if it is not
+  opaque `id` (its UI Automation RuntimeId plus a 40-bit keyed hash of its identity: control type, automation id, the
+  full name as read, class); `click_element(id=...)` searches the window for exactly that id and refuses if it is not
   there exactly once. The hash matters because the RuntimeId of legacy Win32 controls (tabs, list boxes, menus,
   toolbars, combo lists, status-bar parts) is *positional* (`..., 0xfffffffc, item index`): after item 0 is deleted,
   the old id of item 1 is the RuntimeId of the next item (verified live on own windows). With the hash that old id
   matches nothing and the click is refused ("list again") instead of landing on the neighbour. Limit: items that are
   identical in type, automation id, name and class still share an identity (a shift among them is not detected;
-  the screenshot decides there). Ids are at most 160 characters (the longest real one, 16 runtime-id parts, is 155)
+  the screenshot decides there). The hash is an HMAC-SHA256 under a random per-process key (never written
+  anywhere), computed over the UNREDACTED, uncut texts: on the host secret-looking names are hidden in the listing
+  but still tell items apart (hashing the placeholder made all hidden items of one type share one hash, so a stale id
+  resolved to the neighbour), and the model cannot test guesses about a name - or its unshown tail - offline. An id is
+  only valid in the process that made it, which is also the one that checks it (the guest walks and verifies its
+  own ids). Ids are at most 160 characters (the longest real one, 16 runtime-id parts, is 155)
   and validated strictly (the whole text, no trailing newline). `index` must come with `expected_name` (the name shown) - or the id -
   and is refused if the element at that number is not that one (two siblings with the same name remain
   indistinguishable by index: prefer `id`). The click-time walk is never trusted when it was cut short: errors (a
@@ -578,13 +583,14 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
   limiter, the double-click re-check, the fail-safe corners, human yield, rate limit and audit; additionally a
   click is refused unless the top-level window at the click point is exactly the listed window (`WindowFromPoint` ->
   root handle compared with the listed handle: a second window of the same program over the element counts as
-  covering it); an owned popup of the same process (a combo box drop-down, a menu - GetWindow(GW_OWNER) chain reaches
-  the listed window and the process id is the same) is allowed only for an element that lives IN that popup: every
+  covering it); a popup of the same process - an owned window (GetWindow(GW_OWNER) chain reaches the listed window), or
+  a standard combo box drop-down (class ComboLBox) / menu (#32768), which are UNOWNED top-level windows and so are
+  recognised by class - is allowed only for an element that lives IN that popup: every
   element carries the top-level window it lives in (UIA NativeWindowHandle of its nearest window ancestor, resolved
   with GA_ROOT) and that must be the window at the click point, which must also pass the same window check (security
   prompts, own windows, host shells). A popup over an element of another window - the program's own "Save changes?"
   box over a previously listed element - is "covered by another window" (named in the refusal, so it can be listed
-  and decided on); an unknown element window gets no popup allowance; an owned window of another process never does.
+  and decided on); an unknown element window gets no popup allowance; a popup of another process never does.
   (A second check with `ElementFromPoint` + `CompareRuntimeIds` just before the click was considered and not
   added: the window binding already closes the case, and it would need a new backend / guest call.) The
   world's agent has no "window at a point" call, so in the world this check is not made (the world is disposable). Nothing is invoked,

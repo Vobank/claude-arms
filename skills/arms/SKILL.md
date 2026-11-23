@@ -43,7 +43,7 @@ arms for what truly needs a screen.
    call `list_elements` (filter with `name`, `control_type` such as `Button` / `Edit` / `MenuItem`, or
    `automation_id`); every element comes with an `id`. Then call `click_element` with that **`id`** (and the same
    window `handle`) - it clicks exactly that element's center through the normal click checks, and refuses if the
-   element is gone or changed (the id also binds its type, name and class), so a window that changed in between
+   element is gone or changed (the id also binds its type, automation id, name and class, so a name that keeps changing - progress "35%", a counter, a "*" modified marker - invalidates it: list again), so a window that changed in between
    cannot send the click elsewhere. A query by `name` / `control_type` works too, but an `index` must come with
    `expected_name` (the name shown at that number), and a name / type search that was cut short (errors, time,
    element budget, depth) never clicks - nor does any click after errors, time or the budget ran out. If the element

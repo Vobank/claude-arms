@@ -36,6 +36,9 @@ from .safety import (HOST_SHELL_HINT, AuditLog, HostGuard, HostTypingTail, RateL
 
 log = logging.getLogger("claude_arms")
 
+# Top-level popups that have no owner window: a combo box drop-down list and a menu.
+UNOWNED_POPUP_CLASSES = frozenset(("combolbox", "#32768"))
+
 
 class ToolError(Exception):
     """Reported to the model as a tool result with isError=true."""
@@ -1238,9 +1241,12 @@ class Session:
                 same = not want or str(at.get("process") or "").lower() == want
             if not same:
                 title = clean(at.get("title") or "", 60)
-                raise SafetyError("the element %s is covered by another window (%s)%s at its center; nothing was "
-                                  "clicked. Bring its window to the front (focus_window) and take a screenshot first"
-                                  % (label, clean(at.get("process") or "?", 100), " titled %r" % title if title else ""))
+                wcls = clean(at.get("class") or "", 60)
+                raise SafetyError("the element %s is covered by another window (%s)%s%s at its center; nothing was "
+                                  "clicked. Bring its window to the front (focus_window) and take a screenshot first; "
+                                  "if it is a drop-down or popup, list that window directly (handle)"
+                                  % (label, clean(at.get("process") or "?", 100), " titled %r" % title if title else "",
+                                     " of class %s" % wcls if wcls else ""))
         ix, iy = view.to_image(px, py)
         audit_args = dict(args, resolved=[ix, iy])
         return self._click_at("click_element", audit_args, px, py, "element %s at (%d, %d)" % (label, ix, iy),
@@ -1248,15 +1254,21 @@ class Session:
 
     def _owned_by_listed(self, at: Dict, win: Dict) -> bool:
         """Whether the top-level window ``at`` (under the click point) is an owned window - a combo box's drop-down,
-        a menu, a popup - of the SAME process as the listed window ``win`` and reaches it through its owners
+        a menu, a popup - or an unowned drop-down / menu window (:data:`UNOWNED_POPUP_CLASSES`) - of the SAME process as the listed window
+        ``win``; an owned one must reach it through its owners
         (``owners``, nearest first). UI Automation lists such windows below their owner, so a click on one of their
         elements has to land on them. Another process's owned window never qualifies, and ``at`` must pass the same
         window check as a listed window (security prompts, own windows, on the host shells)."""
         owners, want = at.get("owners"), win.get("handle")
         pid, wpid = at.get("pid"), win.get("pid")
-        if not (isinstance(owners, list) and isinstance(want, int) and not isinstance(want, bool) and
-                want in owners and all(isinstance(v, int) and not isinstance(v, bool) for v in (pid, wpid)) and
-                pid == wpid and pid > 0):
+        ints = all(isinstance(v, int) and not isinstance(v, bool) for v in (pid, wpid))
+        if not (ints and pid == wpid and pid > 0):
+            return False
+        # A standard combo box drop-down (ComboLBox) and a menu (#32768) are UNOWNED top-level windows (GW_OWNER is
+        # NULL), so they are recognised by class; the caller already insists the element's own window is this one.
+        unowned_ok = str(at.get("class") or "").lower() in UNOWNED_POPUP_CLASSES
+        if not unowned_ok and not (isinstance(owners, list) and isinstance(want, int) and not isinstance(want, bool)
+                                   and want in owners):
             return False
         try:
             check_ui_window(at, self._shell_rule(), os.getpid() if self.target == "host" else None)

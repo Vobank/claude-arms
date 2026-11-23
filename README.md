@@ -172,12 +172,12 @@ listed without their name, field values are never read, and the elements of the 
 prompts (UAC, credentials, lock screen) and - on the host - shells and launchers are not listed at all; windows of
 other programs owned by the listed one (a credential prompt owned by a browser) are left out and counted, and on the
 host minimized, hidden, off-screen or fully transparent windows are not read and secret-looking names are hidden before
-the filters run. Every listed element has an `id` (its UI Automation runtime id plus a hash of its type, name and class, so that
+the filters run. Every listed element has an `id` (its UI Automation runtime id plus a keyed hash of its type, automation id, name and class, so that
 the shifted positions of list boxes and tabs cannot redirect it): pass it to `click_element` and the click goes only
 to that very element, or is refused if it is gone or changed; an `index` needs `expected_name`, and a search by name
 or type that was cut short by errors, time, the element budget or depth never clicks (an `id` or `index` click names
 its element exactly: only errors, time and the budget refuse it). A click only goes ahead if the window at that point
-is the listed window itself, or - for an element that lives in it - one of its own owned popups. Standard library only (raw ctypes COM calls to `IUIAutomation`), in the world and on the host. Details:
+is the listed window itself, or - for an element that lives in it - one of its own popups (an owned window, a combo box drop-down or a menu). Standard library only (raw ctypes COM calls to `IUIAutomation`), in the world and on the host. Details:
 [SECURITY.md](SECURITY.md#defenses) ("UI elements").
 
 ## Configuration
@@ -294,7 +294,7 @@ value is reported in `world_status` and the default is used instead.
 python -m unittest discover -s tests -t .
 ```
 
-446 tests, fake backends only (nothing touches the real mouse, keyboard or power state, and no real dialog is
+451 tests, fake backends only (nothing touches the real mouse, keyboard or power state, and no real dialog is
 shown). CI runs them on Windows and Ubuntu with Python 3.9 and 3.13; the tests that need Windows (Windows Sandbox
 preparation, the `.cmd` launcher) skip themselves on Ubuntu.
 

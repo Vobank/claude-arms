@@ -139,6 +139,11 @@ def text_fingerprint(text: str) -> str:
     return hmac.new(_HASH_KEY, text.encode("utf-8", "surrogatepass"), hashlib.sha256).hexdigest()[:12]
 
 
+def keyed_digest(domain: str, text: str) -> str:
+    """HMAC-SHA256 hex of ``text`` under the per-process key, separated by ``domain``."""
+    return hmac.new(_HASH_KEY, (domain + chr(0) + text).encode("utf-8", "surrogatepass"), hashlib.sha256).hexdigest()
+
+
 def redact_text(text: str, preview: bool = True) -> Dict:
     """What the audit log keeps of typed text: length, a keyed fingerprint, and (world only) a preview."""
     reason = looks_secret(text)

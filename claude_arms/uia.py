@@ -19,7 +19,6 @@ be returned; element names are untrusted screen text and are cleaned again where
 
 from __future__ import annotations
 
-import hashlib
 import re
 import threading
 import time
@@ -99,16 +98,22 @@ def runtime_id_text(rid: Any) -> str:
 
 
 def element_id(base: str, ctype: str, automation_id: str, name: str, cls: str) -> str:
-    """The opaque element id: the runtime id text plus a short hash that binds the element's identity (control type,
-    automation id, the name as read, class). Legacy Win32 controls (tabs, list boxes, menus, toolbars, combo lists,
-    status-bar parts) have a *positional* RuntimeId (..., 0xfffffffc, item index): after item 0 is deleted, the old
-    id of item 1 belongs to the next item. With the hash that old id no longer matches anything, so a click through
-    it is refused instead of landing on the neighbour. (Items that are identical in all four properties stay
-    indistinguishable; the screenshot decides there.)"""
+    """The opaque element id: the runtime id text plus a short keyed hash that binds the element's identity (control
+    type, automation id, the FULL name as read, class). Legacy Win32 controls (tabs, list boxes, menus, toolbars,
+    combo lists, status-bar parts) have a *positional* RuntimeId (..., 0xfffffffc, item index): after item 0 is
+    deleted, the old id of item 1 belongs to the next item. With the hash that old id no longer matches anything, so
+    a click through it is refused instead of landing on the neighbour. (Items that are identical in all four
+    properties stay indistinguishable; the screenshot decides there.)
+
+    Callers pass the texts UNREDACTED (never the hidden placeholder, or every secret-looking item would share one
+    hash) and uncut. The hash is an HMAC-SHA256 under a per-process random key (:func:`claude_arms.safety.keyed_digest`),
+    so the model cannot test guesses about a name or its unshown tail offline. An id is only meaningful to the
+    process that made it - which is also the one that verifies it (the guest walks and checks its own ids)."""
     if not base:
         return ""
-    ident = chr(31).join((ctype, automation_id, name, cls)).encode("utf-8", "replace")
-    return "%s-%s" % (base, hashlib.sha256(ident).hexdigest()[:ID_HASH_LEN])
+    from .safety import keyed_digest
+    ident = chr(31).join((ctype, automation_id, name, cls))
+    return "%s-%s" % (base, keyed_digest("element-id", ident)[:ID_HASH_LEN])
 
 
 def valid_hwnd(v: Any) -> int:
@@ -164,10 +169,11 @@ def element_record(raw: Dict, depth: int, hide: bool = False) -> Dict:
     else:
         rect = None
     password = raw.get("password") is True
-    texts = []
+    texts, full = [], []
     for key in ("name", "automation_id", "class"):
         v = raw.get(key)
         v = v if isinstance(v, str) else ""
+        full.append(v)
         if hide and v and _looks_secret_whole(v):
             v = HIDDEN_NAME
         texts.append(v[:NAME_LIMIT])
@@ -176,7 +182,9 @@ def element_record(raw: Dict, depth: int, hide: bool = False) -> Dict:
         name = PASSWORD_NAME
     rid = raw.get("id")
     if not valid_id(rid):
-        rid = element_id(runtime_id_text(raw.get("runtime_id")), ctype, aid, name, cls)
+        # the identity is hashed over what was really read (a password field's name is never read: its placeholder)
+        rid = element_id(runtime_id_text(raw.get("runtime_id")), ctype, full[1],
+                         PASSWORD_NAME if password else full[0], full[2])
     return {"name": name, "type": ctype, "id": rid, "hwnd": valid_hwnd(raw.get("hwnd")), "automation_id": aid, "class": cls,
             "rect": rect, "enabled": raw.get("enabled") is not False, "focused": raw.get("focused") is True,
             "offscreen": raw.get("offscreen") is True, "password": password, "depth": int(depth)}
