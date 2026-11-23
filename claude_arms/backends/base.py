@@ -141,7 +141,8 @@ class Backend(abc.ABC):
 
     def element_at_point_matches(self, runtime_id: List[int], x: int, y: int, exact: bool = False) -> bool:
         """Whether the UI element found at the physical screen point (x, y) IS the element with ``runtime_id`` (as
-        :func:`claude_arms.uia.runtime_id_from_id` gives it) or - unless ``exact`` - a descendant of it - i.e. whether a click there
+        :func:`claude_arms.uia.runtime_id_from_id` gives it) or - unless ``exact`` - a descendant of it reached only through passive Text / Image elements (a label inside a button is fine, a
+        button or link inside it is not) - i.e. whether a click there
         reaches that element and not a sibling control, a web modal or a cookie banner drawn over it. Read-only.
         Raises :class:`BackendError` when it cannot be decided (the caller then refuses the click)."""
         raise BackendError("UI element point checks are not supported by this backend; nothing was clicked")

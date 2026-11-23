@@ -52,7 +52,7 @@ class PointCheckTest(Base, Clicks):
     def test_a_descendant_at_a_leaf_targets_point_is_allowed(self):
         # a button whose center is covered by its own child: the element at the point is below the target
         tree = [{"name": "Btn", "control_type": 50000, "rect": [300, 500, 200, 60],
-                 "children": [row("Inner", 310, rect=[300, 500, 200, 60])]}]
+                 "children": [dict(row("Inner", 310, rect=[300, 500, 200, 60]), control_type=50020)]}]
         self.world.be.ui = {101: window(NOTEPAD, children=tree)}
         btns = listing(self.s.call("list_elements", {"name": "Btn"}))
         self.s.call("click_element", {"id": btns[0]["id"], "screenshot": False})
@@ -64,7 +64,7 @@ class PointCheckTest(Base, Clicks):
         groups = listing(self.s.call("list_elements", {"control_type": "Group"}))
         with self.assertRaises(ToolError) as cm:
             self.s.call("click_element", {"id": groups[0]["id"], "screenshot": False})
-        self.assertIn("specific child element", str(cm.exception))
+        self.assertIn("inner element", str(cm.exception))
         self.assertFalse(self.clicks(self.world.be))
 
     def test_a_container_that_is_itself_at_the_point_is_clicked(self):
@@ -195,9 +195,15 @@ class ComFailureTest(unittest.TestCase):
         self.WU = WU
         self.released = []
 
-    def run_check(self, chain, rid, fail_parent=False, exact=False):
+    def run_check(self, chain, rid, fail_parent=False, exact=False, types=None):
         """``chain``: the runtime ids of the element at the point and then its parents (None: unreadable)."""
         elems = {i + 1: c for i, c in enumerate(chain)}  # fake pointer -> runtime id
+        ctypes_ = {i + 1: (types[i] if types else 50020) for i in range(len(chain))}  # default: all Text
+        self.type_reads = []
+
+        def ctype(p):
+            self.type_reads.append(p)
+            return ctypes_[p]
 
         def out_ptr(ptr, methods, name, *args, argtypes=()):
             if name == "get_ControlViewWalker":
@@ -215,6 +221,7 @@ class ComFailureTest(unittest.TestCase):
                 mock.patch.object(WU, "_create_automation", return_value=800), \
                 mock.patch.object(WU, "_out_ptr", side_effect=out_ptr), \
                 mock.patch.object(WU, "_runtime_id_of", side_effect=lambda p: elems.get(p)), \
+                mock.patch.object(WU, "_control_type_of", side_effect=ctype), \
                 mock.patch.object(WU, "release", side_effect=self.released.append):
             return WU.point_matches_on_thread(5, 6, rid, 2.0, exact)
 
@@ -283,46 +290,66 @@ class LeafAllowlistTest(Base, Clicks):
         try:
             s.call("click_element", {"id": els[0]["id"], "screenshot": False})
         except ToolError as e:
-            self.assertIn("specific child element", str(e))
+            self.assertIn("inner element", str(e))
             self.assertFalse(self.clicks(self.world.be))
             return False
         self.assertEqual(len(self.clicks(self.world.be)), 1)
         return True
 
-    def test_a_tab_whose_center_is_an_inner_button_is_refused(self):
-        self.assertFalse(self.clicked(50018, 50000))
+    def test_a_tab_whose_center_is_its_own_close_button_is_refused(self):
+        self.assertFalse(self.clicked(50019, 50000))  # TabItem -> Button
 
-    def test_a_menu_bar_whose_center_is_a_menu_item_is_refused(self):
-        self.assertFalse(self.clicked(50010, 50011))
+    def test_a_tab_whose_center_is_its_label_is_clicked(self):
+        self.assertTrue(self.clicked(50019, 50020))   # TabItem -> Text
+        self.assertTrue(self.clicked(50019, 50006))   # TabItem -> Image
 
-    def test_other_containers_with_clickable_children_are_refused(self):
-        for ctype in (50009, 50021, 50017, 50034, 50001, 50031, 50007, 50024, 50029, 50008, 50030, 50033):
-            self.assertFalse(self.clicked(ctype, 50000), ctype)
+    def test_a_text_with_an_inner_hyperlink_is_refused(self):
+        self.assertFalse(self.clicked(50020, 50005))
 
     def test_a_button_with_an_inner_text_is_clicked(self):
         self.assertTrue(self.clicked(50000, 50020))
 
-    def test_the_other_leaf_types_are_clicked(self):
-        for ctype in (50005, 50002, 50013, 50011, 50019, 50020, 50006, 50004, 50003):
-            self.assertTrue(self.clicked(ctype, 50020), ctype)
+    def test_any_interactive_or_container_inner_type_is_refused(self):
+        for outer in (50000, 50018, 50010, 50025, 99999):
+            for inner in (50000, 50005, 50019, 50011, 50004, 50003, 50026, 50033, 50025, 50038, 99999):
+                self.assertFalse(self.clicked(outer, inner), (outer, inner))
 
-    def test_an_unknown_or_custom_type_needs_an_exact_hit(self):
-        self.assertFalse(self.clicked(50025, 50000))
-        self.assertFalse(self.clicked(99999, 50000))  # not a known control type at all
+    def test_a_deep_path_through_a_group_is_refused(self):
+        # target <- Group <- Text (the hit): the Group on the path is not passive
+        self.assertFalse(self.deep((50026, 50020)))
+        self.assertTrue(self.deep((50020, 50006)))  # Text, Image only: fine
 
-    def test_the_allowlist_has_no_container_in_it(self):
-        from claude_arms.tools import LEAF_CONTROL_TYPES
-        for t in ("Tab", "MenuBar", "Menu", "ToolBar", "StatusBar", "Header", "Calendar", "SplitButton", "ListItem",
-                  "TreeItem", "DataItem", "Document", "Pane", "Group", "Custom", "Window", "List", "Tree"):
-            self.assertNotIn(t, LEAF_CONTROL_TYPES)
+    def deep(self, types):
+        s = self.session()
+        node = {"name": "Leaf", "control_type": types[-1], "rect": [300, 500, 200, 60]}
+        for t in reversed(types[:-1]):
+            node = {"name": "Mid", "control_type": t, "rect": [300, 500, 200, 60], "children": [node]}
+        tree = [{"name": "Outer", "control_type": 50000, "rect": [300, 500, 200, 60], "children": [node]}]
+        self.world.be.ui = {101: window(NOTEPAD, children=tree)}
+        s.call("screenshot", {})
+        self.world.be.log.clear()
+        els = listing(s.call("list_elements", {"name": "Outer"}))
+        try:
+            s.call("click_element", {"id": els[0]["id"], "screenshot": False})
+        except ToolError:
+            self.assertFalse(self.clicks(self.world.be))
+            return False
+        return True
+
+    def test_the_path_check_is_what_decides(self):
+        # mutation guard: with the passive filter disabled the Group path would pass
+        from claude_arms.backends import fake
+        with mock.patch.object(fake, "PASSIVE_TYPES", (50020, 50006, 50026)):
+            self.assertTrue(self.deep((50026, 50020)))
+        self.assertFalse(self.deep((50026, 50020)))
 
     def test_a_guest_that_is_out_of_date_refuses_the_click(self):
         s = self.session()
         self.world.be.ui = {101: window(NOTEPAD, children=typed_tree(50000, 50020))}
         s.call("screenshot", {})
         els = listing(s.call("list_elements", {"name": "Outer"}))
-        err = BackendError("the world agent is out of date (it did not confirm the strict point check); the guest "
-                           "is out of date: update the world and try again")
+        err = BackendError("the world agent did not confirm the strict point check; the guest is out of "
+                           "date: update the world and try again")
         with mock.patch.object(FakeBackend, "element_at_point_matches", side_effect=err):
             with self.assertRaises(ToolError) as cm:
                 s.call("click_element", {"id": els[0]["id"], "screenshot": False})
@@ -337,7 +364,7 @@ class WireExactTest(unittest.TestCase):
         logging.getLogger("claude_arms.guest").setLevel(logging.CRITICAL)
         self.token = secrets.token_urlsafe(32)
         self.fb = FakeBackend()
-        self.fb.ui = {101: window(NOTEPAD, children=typed_tree(50018))}
+        self.fb.ui = {101: window(NOTEPAD, children=typed_tree(50018, 50020))}
         srv = G.make_server(self.fb, self.token, "127.0.0.1", 0)
         G.serve_in_thread(srv)
         self.addCleanup(srv.server_close)
@@ -375,8 +402,10 @@ class WireExactTest(unittest.TestCase):
 
     def test_a_wrong_echo_is_refused(self):
         for echo in ({"match": True, "exact": False, "runtime_id": list(self.rid)},
-                     {"match": True, "exact": True, "runtime_id": [1, 2]},
-                     {"match": True, "exact": 1, "runtime_id": list(self.rid)},
+                     {"match": True, "exact": True, "runtime_id": list(self.rid)},  # no "passive": an old guest
+                     {"match": True, "exact": True, "runtime_id": [1, 2], "passive": True},
+                     {"match": True, "exact": 1, "runtime_id": list(self.rid), "passive": True},
+                     {"match": True, "exact": True, "passive": 1, "runtime_id": list(self.rid)},
                      {"match": True, "exact": True}):
             with mock.patch.object(RemoteBackend, "call", return_value=echo):
                 with self.assertRaises(BackendError, msg=str(echo)):
@@ -498,3 +527,54 @@ class BoundedBusyTest(unittest.TestCase):
         with self.assertRaises(BackendError) as cm:
             b.run(lambda: 1, 1.0)
         self.assertIn("still stuck", str(cm.exception))
+
+
+# --- strict-review round 8 ---------------------------------------------------------------------------------------
+
+class ComPathTest(unittest.TestCase):
+    """win32: every element between the hit and the target must be passive (Text / Image)."""
+
+    def setUp(self):
+        self.t = ComFailureTest("test_the_depth_is_bounded")
+        self.t.setUp()
+
+    def test_an_interactive_element_on_the_path_refuses(self):
+        chain = [[1, 1], [1, 2], [1, 3]]  # hit -> parent -> target
+        self.assertTrue(self.t.run_check(chain, [1, 3], types=[50020, 50006, 50000]))
+        self.assertFalse(self.t.run_check(chain, [1, 3], types=[50000, 50020, 50000]))  # the hit is a Button
+        self.assertFalse(self.t.run_check(chain, [1, 3], types=[50020, 50026, 50000]))  # a Group in the middle
+        self.assertFalse(self.t.run_check(chain, [1, 3], types=[50005, 50020, 50000]))  # a Hyperlink hit
+
+    def test_the_target_type_is_not_read_and_exact_reads_nothing(self):
+        self.t.run_check([[1, 1], [1, 2]], [1, 2], types=[50020, 50000])
+        self.assertEqual(self.t.type_reads, [1])  # only the hit; the target's own type does not matter
+        self.t.run_check([[1, 1], [1, 2]], [1, 1], exact=True)
+        self.assertEqual(self.t.type_reads, [])
+
+    def test_an_unreadable_type_is_not_passive(self):
+        self.assertFalse(self.t.run_check([[1, 1], [1, 2]], [1, 2], types=[0, 50000]))
+
+
+class FailClosedRound8Test(Base, Clicks):
+    def host_session(self):
+        self.host.ui = {101: window(NOTEPAD, children=overlap_tree())}
+        s = self.session(ARMS_ALLOW_HOST="1", ARMS_TARGET="host", ARMS_ALLOW_HOST_SHELL="1")
+        s.call("screenshot", {})
+        ids = {e["name"]: e["id"] for e in listing(s.call("list_elements", {"control_type": "Button"}))}
+        return s, ids
+
+    def test_an_unknown_window_at_the_point_refuses_on_the_host(self):
+        s, ids = self.host_session()
+        with mock.patch.object(FakeBackend, "window_info_at", side_effect=BackendError("boom")):
+            with self.assertRaises(ToolError) as cm:
+                s.call("click_element", {"id": ids["Over"], "screenshot": False})
+        self.assertIn("could not be determined", str(cm.exception))
+        self.assertFalse(self.clicks(self.host))
+
+    def test_a_broken_input_probe_refuses_the_action(self):
+        s, ids = self.host_session()
+        with mock.patch.object(type(self.host), "last_input_tick", side_effect=OSError("probe")):
+            with self.assertRaises(ToolError) as cm:
+                s.call("click_element", {"id": ids["Over"], "screenshot": False})
+        self.assertIn("input probe failed", str(cm.exception))
+        self.assertFalse(self.clicks(self.host))

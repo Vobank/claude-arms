@@ -1830,7 +1830,14 @@ class HostGuard:
             raise SafetyError(self.keys_look_required)
         if not self.yield_to_human:
             return
-        now = self.probe.last_input_tick()
+        try:
+            now = self.probe.last_input_tick()
+        except Exception:
+            # Fail closed, like human_since_check: with the probe broken a human cannot be ruled out.
+            self.human_pending = None
+            self.baseline = None  # the next action takes a fresh baseline
+            raise SafetyError("the input probe failed, so human activity cannot be ruled out; nothing was done. "
+                              "Try again.")
         if self.human_pending is not None:
             self.human_pending = None
             self.baseline = now

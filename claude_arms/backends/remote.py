@@ -205,10 +205,11 @@ class RemoteBackend(Backend):
                       {"runtime_id": list(runtime_id), "x": int(x), "y": int(y), "exact": bool(exact)}, timeout=20.0)
         if not isinstance(r, dict) or not isinstance(r.get("match"), bool):
             raise BackendError("the world agent sent a malformed point check")
-        if r.get("exact") is not bool(exact) or r.get("runtime_id") != list(runtime_id):
-            # an old guest does not know "exact" (it would run the weaker, descendant-allowing check) and echoes nothing
-            raise BackendError("the world agent is out of date (it did not confirm the strict point check); the "
-                               "guest is out of date: update the world and try again")
+        if r.get("exact") is not bool(exact) or r.get("runtime_id") != list(runtime_id) or r.get("passive") is not True:
+            # an old guest knows neither "exact" nor the passive-path rule (it would allow any descendant) and echoes
+            # nothing
+            raise BackendError("the world agent did not confirm the strict point check; the guest is out of date: "
+                               "update the world and try again")
         return r["match"]
 
     def shutdown(self, os_shutdown: bool) -> Dict:

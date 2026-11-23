@@ -21,6 +21,9 @@ from ..safety import SafetyError
 _RUNTIME_IDS = itertools.count(1000)  # every fake element gets a runtime id when it is first read, and keeps it
 
 
+PASSIVE_TYPES = (50020, 50006)  # Text, Image: the only elements a point may hit on the way down into the target
+
+
 class FakeBackend(Backend):
     name = "fake"
 
@@ -255,7 +258,7 @@ class FakeBackend(Backend):
         def hit(nodes, under: bool):
             top = None  # (is_under_target) of the topmost hit among these siblings
             for n in nodes:
-                mine = rid(n) == want or (under and not exact)
+                mine = rid(n) == want or (under and not exact and n.get("control_type") in PASSIVE_TYPES)
                 if rid(n) == want:
                     found.append(True)
                 r = n.get("rect")

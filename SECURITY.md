@@ -596,13 +596,13 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
   host and in the world) the backend asks UI Automation for the element at the click point (`IUIAutomation::ElementFromPoint`, the
   POINT passed by value) and walks up its control-view parents (`IUIAutomationTreeWalker::GetParentElement`, at most
   25 levels), comparing RuntimeIds with the target's (taken from the id): the element at the point must BE the target or
-  a descendant of it - but only for an ALLOWLIST of leaf-like control types whose children are just their own parts
-  or label (Button, Hyperlink, CheckBox, RadioButton, MenuItem, TabItem, Text, Image, Edit, ComboBox). For every other
-  type (Tab, MenuBar, Menu, ToolBar, StatusBar, Header, Calendar, SplitButton, templated ListItem / TreeItem / DataItem
-  rows, Document, Pane, Group, List, Tree, Table, Custom, Window, anything unknown) it must be the element itself: a
-  Tab's center is an inner Button, a Document's a cookie banner, so such a click is refused ("click a specific child
-  element instead"; a denylist missed types, so the default is now strict). The world's guest echoes the `exact` flag
-  and the RuntimeId it checked, and the backend refuses an answer without that echo ("guest is out of date; update the
+  a descendant of it - but only when the hit element and EVERY element on the path from it up to (excluding) the
+  target are passive: control type Text or Image (a label, an icon). Anything else on that path - a Button, Hyperlink,
+  TabItem, Group, ... - means another control would be clicked (a tab's own close button at the tab's center, an inline
+  link inside a TextBlock, a clear / reveal button in an Edit, a popup item), so the click is refused ("click the inner
+  element directly (list_elements)"); this holds for any target type, there is no allowlist of types to go stale. An
+  unreadable control type counts as not passive. The world's guest computes the verdict itself and echoes the `exact` flag,
+  the RuntimeId it checked and `passive: true`, and the backend refuses an answer without that echo ("guest is out of date; update the
   world"): an old guest would silently run the weaker check. If the click is refused after the (slow) point check and
   the human-yield tick moved meanwhile, the human activity stays pending, so the next action is refused once instead
   of the refusal's re-baseline swallowing it; a failing input probe counts as human activity (fail closed: on the

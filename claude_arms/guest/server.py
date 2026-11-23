@@ -215,7 +215,7 @@ def r_elements(g: "Guest", body: Dict) -> Dict:
 
 
 def r_element_at_point(g: "Guest", body: Dict) -> Dict:
-    """Whether the element at a screen point of this desktop is the given element (by RuntimeId) or below it. Read-only."""
+    """Whether the element at a screen point of this desktop is the given element (by RuntimeId) or below it through passive (Text / Image) elements only. Read-only."""
     rid = body.get("runtime_id")
     ok_int = lambda v: isinstance(v, int) and not isinstance(v, bool)  # noqa: E731
     if not (isinstance(rid, list) and 0 < len(rid) <= 16 and all(ok_int(v) for v in rid)):
@@ -226,9 +226,10 @@ def r_element_at_point(g: "Guest", body: Dict) -> Dict:
     exact = body.get("exact", False)
     if not isinstance(exact, bool):
         raise BadRequest("exact must be a boolean")
-    # "exact" and the checked runtime id are echoed: an old guest ignores "exact" (a weaker check) and echoes nothing
+    # "exact", the checked runtime id and "passive" (descendants count only through Text / Image elements) are echoed:
+    # an old guest runs a weaker check and echoes less
     return {"match": bool(g.backend.element_at_point_matches(rid, x, y, exact=exact)), "exact": exact,
-            "runtime_id": list(rid)}
+            "runtime_id": list(rid), "passive": True}
 
 
 def r_shutdown(g: "Guest", body: Dict) -> Dict:

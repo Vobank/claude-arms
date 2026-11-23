@@ -40,19 +40,10 @@ log = logging.getLogger("claude_arms")
 # Top-level popups that have no owner window: a combo box drop-down list and a menu.
 UNOWNED_POPUP_CLASSES = frozenset(("combolbox", "#32768"))
 
-# click_element accepts an element that is only an ANCESTOR of what is at the click point for these control types and
-# no others (an allowlist: every other type - a Tab, a MenuBar, a Menu, a ToolBar, a templated ListItem / DataItem row,
-# a Document, a Pane, an unknown or custom type - needs the element at the point to be the element itself). Each of
-# these is a control whose children are only its own parts or its content, never a separate thing to click or an
-# overlay (a banner, a dialog) that could be told apart from it:
-#   Button, Hyperlink, CheckBox, RadioButton  - an inner Text / Image / glyph is the label of the same control;
-#   MenuItem, TabItem                         - one entry and its label (a submenu opens in a window of its own);
-#   Text, Image                               - no interactive children;
-#   Edit, ComboBox                            - the inner text view / drop-down button are the control's own parts.
-# Left out on purpose: SplitButton (its arrow is a second action), List / Tree / DataGrid rows (ListItem, TreeItem,
-# DataItem: templated rows hold inner buttons and links), Tab, Menu, MenuBar, ToolBar, StatusBar, Header, Calendar.
-LEAF_CONTROL_TYPES = frozenset(("Button", "Hyperlink", "CheckBox", "RadioButton", "MenuItem", "TabItem", "Text",
-                                "Image", "Edit", "ComboBox"))
+# click_element: the element at the click point must be the element itself, or lie inside it with ONLY passive
+# elements (control type Text or Image - a label, an icon) on the path up to it; one Button, Hyperlink, TabItem, Group,
+# ... on that path means something else would be clicked (a tab's close button, a link inside a paragraph). The check
+# is made by the backend (point_matches_on_thread / FakeBackend / the world's agent); there is no allowlist of types.
 
 
 class ToolError(Exception):
@@ -1251,33 +1242,28 @@ class Session:
         want_handle = win.get("handle")
 
         rid = uia.runtime_id_from_id(rec.get("id"))
-        # Only a leaf-like control (LEAF_CONTROL_TYPES) may be hit through a descendant; for anything else the element
-        # at the point must be the element itself (a Tab's center is an inner Button, a Document's an overlay).
-        container = rec.get("type") not in LEAF_CONTROL_TYPES
 
         def point_is_element() -> None:
             """The window at the point is the right one, but a sibling control, a web modal or a cookie banner of
             that same window can still be drawn over the element. Just before the click, UI Automation is asked for
-            the element at the click point: it must be this element or - for a leaf-like type only - one inside it.
+            the element at the click point: it must be this element or one inside it reached through passive Text / Image
+            elements only.
             Anything else - or no answer - refuses (fail closed)."""
             if not rid:
                 raise SafetyError("the element %s has no identity that can be checked at its click point; nothing was "
                                   "clicked. Click by coordinates after a screenshot instead." % label)
             try:
-                ok = self.backend().element_at_point_matches(rid, px, py, exact=container)
+                ok = self.backend().element_at_point_matches(rid, px, py, exact=False)
             except SafetyError:
                 raise
             except (BackendError, Refused) as e:
                 raise SafetyError("the element %s could not be checked at its click point (%s); nothing was clicked. "
                                   "Take a screenshot and try again, or click by coordinates." % (label, clean(str(e), 160)))
-            if ok is not True and container:
-                raise SafetyError("the element %s is a container (%s): what is at its center is not the container "
-                                  "itself, and a banner or dialog inside it cannot be told from its content; nothing "
-                                  "was clicked. Click a specific child element instead (list_elements)."
-                                  % (label, rec.get("type") or "unknown type"))
             if ok is not True:
                 raise SafetyError("something else is drawn over the element %s at its center (a sibling control, a "
-                                  "dialog, a banner); nothing was clicked. Take a screenshot to see what covers it."
+                                  "dialog, a banner) or the point hits a button, link or other control inside it; "
+                                  "nothing was clicked. Take a screenshot to see what covers it, or click the inner "
+                                  "element directly (list_elements)."
                                   % label)
 
         def not_covered(at: Optional[Dict]) -> None:
@@ -1289,7 +1275,10 @@ class Session:
             window - Notepad's "Save changes?" box - covers it, however much it belongs to the same program. (The
             world's agent has no "window at a point" call, so there only the element point check applies.)"""
             if at is None:
-                return
+                if self.target == "host":  # fail closed: the window at the point is unknown on the real desktop
+                    raise SafetyError("the window at the element %s's center could not be determined; nothing was "
+                                      "clicked. Take a screenshot and try again." % label)
+                return  # the world's agent has no "window at a point" call; its element point check applies
             got = at.get("handle")
             eh = uia.valid_hwnd(rec.get("hwnd"))
             if all(isinstance(h, int) and not isinstance(h, bool) for h in (want_handle, got)):

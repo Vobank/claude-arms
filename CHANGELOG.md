@@ -6,6 +6,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Fixed (UI elements, round 8; 501 tests)
+- `click_element` point check: replaces the control-type allowlist (`LEAF_CONTROL_TYPES` is gone). A hit inside the target is
+  allowed only if the hit element and every element up to the target are Text or Image; any other type on the path
+  (Button, Hyperlink, Group...) refuses: a TabItem whose center is its close Button, a TextBlock with an inline Hyperlink.
+  Win32 reads the ControlType of each element it walks; Fake and the guest apply the same rule; the guest echoes
+  `passive: true` and an old guest is refused.
+- `click_element` on the host refuses when the window at the point cannot be determined (fail closed; the world is
+  unchanged). `before_action` fails closed when the input probe throws. Duplicate "out of date" removed from a message.
+
 ### Fixed (UI elements, round 7; 496 tests)
 - `click_element`: the container denylist is now an allowlist (`LEAF_CONTROL_TYPES`: Button, Hyperlink, CheckBox,
   RadioButton, MenuItem, TabItem, Text, Image, Edit, ComboBox). Only those may be hit through a descendant; every other

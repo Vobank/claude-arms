@@ -417,10 +417,22 @@ def _masked(ids: Optional[List[int]]) -> Optional[tuple]:
     return tuple(v & 0xFFFFFFFF for v in ids) if ids else None
 
 
+PASSIVE_TYPES = (50020, 50006)  # Text, Image
+
+
+def _control_type_of(el: int) -> int:
+    """The current ControlType of an element (0 when it cannot be read: not passive, so the check refuses)."""
+    ct = ctypes.c_int()
+    if vcall(el, vindex(_E, "get_CurrentControlType"), (ctypes.POINTER(ctypes.c_int),), ctypes.byref(ct)) < 0:
+        return 0
+    return int(ct.value)
+
+
 def point_matches_on_thread(x: int, y: int, runtime_id: List[int], timeout: float, exact: bool = False) -> bool:
     """Whether the element UI Automation finds at the screen point (x, y) (IUIAutomation::ElementFromPoint) IS the
     element with ``runtime_id`` or a descendant of it (its parents, by the control-view walker, are followed at most
-    :data:`MAX_POINT_DEPTH` times); with ``exact`` only the element itself counts. Runs on the calling thread (COM
+    :data:`MAX_POINT_DEPTH` times) - but only when the hit element and every one between it and the target is passive
+    (Text / Image); with ``exact`` only the element itself counts. Runs on the calling thread (COM
     initialised here); every COM pointer is released.
     Any failure raises :class:`BackendError` - the caller refuses."""
     want = _masked(runtime_id)
@@ -442,8 +454,8 @@ def point_matches_on_thread(x: int, y: int, runtime_id: List[int], timeout: floa
                 raise BackendError("UI Automation: could not read the identity of the element at the point")
             if got == want:
                 return True
-            if exact:
-                return False
+            if exact or _control_type_of(cur) not in PASSIVE_TYPES:
+                return False  # an interactive element (button, link, tab...) lies on the way down to the target
             child, cur = cur, 0  # released below, whatever GetParentElement does
             try:
                 cur = _out_ptr(walker, IUIAUTOMATIONTREEWALKER, "GetParentElement", child,

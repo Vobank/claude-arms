@@ -253,7 +253,7 @@ class Win32LayoutTest(unittest.TestCase):
                                 "get_CachedIsEnabled", "get_CachedHasKeyboardFocus", "get_CachedIsOffscreen",
                                 "get_CachedIsPassword", "get_CachedNativeWindowHandle", "AddProperty", "get_Length", "GetElement",
                                 "put_ConnectionTimeout", "put_TransactionTimeout", "GetCachedPropertyValue",
-                                "ElementFromPoint", "get_ControlViewWalker", "GetRuntimeId", "GetParentElement"})
+                                "ElementFromPoint", "get_CurrentControlType", "get_ControlViewWalker", "GetRuntimeId", "GetParentElement"})
 
     def test_guid_layout(self):
         g = self.WU.guid(self.WU.CLSID_CUIAUTOMATION)
