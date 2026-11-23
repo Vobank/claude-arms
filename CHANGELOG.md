@@ -29,12 +29,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - UI element records carry `path` (control type + automation id of each ancestor), set by `uia.walk` in every
   backend and passed through the guest.
 
-### Fixed (first live run in Windows Sandbox; 529 tests)
+### Fixed (first live run in Windows Sandbox; 533 tests)
 - `list_elements` / `click_element` found nothing in the parallel world: inside Windows Sandbox UI Automation reports
   ProcessId 0 for every element, so every subtree counted as "another program" (seen live with File Explorer and cmd).
-  An element with its own window now takes the process of that window from Win32; one without a window takes its
-  parent's (it is served by that window's provider). Known process ids are never changed, so the host behaves as
-  before; an owned window of another or an unknown process is still skipped.
+  Only when UI Automation reports no process for the listed window itself (no-pid mode): an element with its own
+  window takes the process of that window from Win32, one without a window takes its parent's (it is served by that
+  window's provider). Wherever UI Automation reports processes (the host) nothing changes: an unknown process stays
+  foreign. Limit of the world mode documented in SECURITY.md. A VM memory process alone counts as a running sandbox.
 - `world_start` refused for ~10 minutes after `world_stop` ("a Windows Sandbox is already running"), and `world_stop`
   answered "stopping": on Windows 11 26100 the sandbox's windowless viewer process (WindowsSandboxRemoteSession.exe)
   outlives the VM. A viewer alone - no server/client process, no VM memory process - no longer counts as a running

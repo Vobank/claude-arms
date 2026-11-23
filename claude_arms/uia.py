@@ -141,8 +141,9 @@ def _pos_int(v: Any) -> bool:
 
 
 def inherit_pid(raw: Dict, parent_pid: Any) -> Dict:
-    """``raw`` with the process of its parent when UI Automation reports no process for it (ProcessId 0 - Windows
-    Sandbox does that for every element) and it has no window of its own. Such an element is served by the provider
+    """``raw`` with the process of its parent when UI Automation reports no process for it and it has no window of
+    its own. Only used by :func:`walk` in no-pid mode (``inherit_from``): Windows Sandbox's UI Automation reports
+    ProcessId 0 for every element, the window being listed included; elsewhere an unknown process stays foreign. Such an element is served by the provider
     of the window it is drawn in, i.e. by its nearest ancestor's process; an element WITH its own window (an owned
     top-level window of another program, a hosted CoreWindow) keeps what the backend found for that window (the
     Win32 owner of the handle), so it is still judged on its own. Never changes a known process; a copy is returned."""
@@ -421,7 +422,7 @@ def matches(rec: Dict, query: Dict) -> bool:
 def walk(root: Any, children: Callable[[Any], Sequence[Any]], read: Callable[[Any], Dict], query: Dict,
          deadline: float, clock: Callable[[], float] = time.monotonic,
          release: Callable[[Any], None] = lambda node: None,
-         foreign: Optional[Callable[[Dict], bool]] = None, root_hwnd: int = 0, root_pid: Any = 0) -> Dict:
+         foreign: Optional[Callable[[Dict], bool]] = None, root_hwnd: int = 0, inherit_from: Any = 0) -> Dict:
     """Depth-first walk below ``root`` (not included), in tree order. Every record's ``hwnd`` is the top-level window
     of the element when the backend knows it (``raw["hwnd"]``), else that of its nearest ancestor that does, else
     ``root_hwnd`` (the listed window).
@@ -432,8 +433,9 @@ def walk(root: Any, children: Callable[[Any], Sequence[Any]], read: Callable[[An
     elements and at ``deadline`` (``clock`` time) - the result then says so in ``truncated``; elements deeper than
     ``query["max_depth"]`` are not read (``truncated`` has "depth" if some element at that depth was not expanded).
     ``foreign(raw)`` true: the element and everything below it is skipped - neither returned nor descended into -
-    and counted in ``skipped_foreign``. Before that check an element without a process of its own gets its parent's
-    (:func:`inherit_pid`; the root's process is ``root_pid``). A node that cannot be read, or whose children cannot be
+    and counted in ``skipped_foreign``. No-pid mode (``inherit_from`` = the listed window's process, given only when
+    UI Automation reported no process for the root itself): before that check an element without a process and
+    without a window of its own gets its parent's (:func:`inherit_pid`); otherwise nothing is inherited. A node that cannot be read, or whose children cannot be
     listed (it vanished mid-walk, a call timed out), is skipped the same way: counted in ``errors`` and ``truncated`` gets "errors" -
     the rest of the tree is still returned. With ``query["hide_secrets"]`` (the host) secret-looking texts are
     replaced before the filters see them (:func:`redact_secrets`).
@@ -444,7 +446,8 @@ def walk(root: Any, children: Callable[[Any], Sequence[Any]], read: Callable[[An
     out: List[Dict] = []
     truncated: List[str] = []
     visited = skipped = errors = 0
-    stack: List[Any] = [(root, 0, valid_hwnd(root_hwnd), root_pid, ())]
+    inherit = _pos_int(inherit_from)
+    stack: List[Any] = [(root, 0, valid_hwnd(root_hwnd), inherit_from, ())]
     try:
         while stack:
             node, depth, owner, ppid, path = stack.pop()
@@ -452,7 +455,9 @@ def walk(root: Any, children: Callable[[Any], Sequence[Any]], read: Callable[[An
                 if depth > 0:
                     visited += 1
                     try:
-                        raw = inherit_pid(read(node), ppid)
+                        raw = read(node)
+                        if inherit:
+                            raw = inherit_pid(raw, ppid)
                         ppid = raw.get("pid")
                         if foreign is not None and foreign(raw):
                             skipped += 1
