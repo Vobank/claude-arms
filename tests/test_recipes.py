@@ -181,7 +181,7 @@ class RecordTest(RecipeBase):
         s.call("stop_recipe", {})
         step = self.stored("t")["steps"][0]
         self.assertEqual(step["window"]["title"], "*Notepad*")
-        self.assertEqual(step["element"]["name"], "*")  # addressed by automation id only: any name
+        self.assertEqual(step["element"]["name"], "Open")  # addressed by automation id only: the shown name
 
     def test_looking_is_not_recorded_and_failed_calls_are_not_steps(self):
         s = self.wsession()
@@ -525,7 +525,10 @@ class RunWorldTest(RecipeBase):
 
 
 class RunHostTest(RecipeBase):
-    def make_recipe(self, steps, name="r", params=()):
+    def make_recipe(self, steps, name="r", params=(), ctx=None):
+        ctx = ctx or {"process": "notepad.exe", "title": "Untitled - Notepad"}
+        steps = [dict(x, context=dict(ctx)) if x["do"] in ("type_text", "press_keys") and "context" not in x else x
+                 for x in steps]
         store = R.Store(os.path.join(self.tmp, "recipes"))
         store.save({"format": R.FORMAT, "name": name, "recorded_on": "world", "params": list(params),
                     "steps": steps}, overwrite=True)
@@ -549,7 +552,8 @@ class RunHostTest(RecipeBase):
         self.assertFalse([e for e in self.host.log if e["op"] != "capture"])
 
     def test_option_does_not_bypass_the_shell_rule(self):
-        self.make_recipe([{"do": "type_text", "text": "dir"}])
+        self.make_recipe([{"do": "type_text", "text": "dir"}],
+                         ctx={"process": "cmd.exe", "title": "Command Prompt"})
         s = self.host_session()
         self.host.fg_info = dict(CMD)
         self.host.fg_class = "ConsoleWindowClass"
@@ -603,6 +607,217 @@ class RunHostTest(RecipeBase):
         with self.assertRaises(ToolError) as cm:
             s.call("stop_recipe", {})
         self.assertIn("stopped part-way", str(cm.exception))
+
+
+class ReviewFixesTest(RecipeBase):
+    def test_click_by_control_type_records_the_shown_name(self):
+        s = self.wsession()
+        s.call("record_recipe", {"name": "m"})
+        s.call("click_element", {"control_type": "MenuBar", "screenshot": False})
+        s.call("stop_recipe", {})
+        self.assertEqual(self.stored("m")["steps"][0]["element"]["name"], "Menu")
+
+    def test_click_by_index_records_the_shown_name(self):
+        s = self.wsession()
+        s.call("record_recipe", {"name": "m"})
+        s.call("click_element", {"automation_id": "saveBtn", "index": 1, "expected_name": "Save",
+                                 "screenshot": False})
+        s.call("stop_recipe", {})
+        self.assertEqual(self.stored("m")["steps"][0]["element"]["name"], "Save")
+
+    def test_replay_does_not_click_another_button(self):
+        s = self.wsession()
+        t = tree()
+        del t[1]["children"][0]["automation_id"]
+        del t[1]["children"][1]
+        t[4]["children"] = []
+        self.world.be.ui = {101: window(children=t)}  # the only Button at that path: "Save", no id
+        s.call("record_recipe", {"name": "b"})
+        s.call("click_element", {"control_type": "Button", "screenshot": False})
+        s.call("stop_recipe", {})
+        t2 = tree()
+        t2[1]["children"] = [{"name": "Delete", "control_type": 50000, "rect": [300, 200, 80, 30]}]
+        self.world.be.ui = {101: window(children=t2)}
+        self.world.be.log.clear()
+        with self.assertRaises(ToolError):
+            s.call("run_recipe", {"name": "b"})
+        self.assertFalse(self.ops(self.world.be, "click"))
+
+    def test_unnamed_unidentified_element_is_not_recorded(self):
+        s = self.wsession()
+        t = tree()
+        t.append({"name": "", "control_type": 50000, "rect": [900, 900, 40, 40]})
+        self.world.be.ui = {101: window(children=t)}
+        s.call("record_recipe", {"name": "u"})
+        els = [e for e in listing(s.call("list_elements", {"control_type": "Button"})) if not e["name"]]
+        self.assertEqual(len(els), 1, els)
+        out = s.call("click_element", {"id": els[0]["id"], "screenshot": False})
+        self.assertIn("cannot be recorded", text(out))
+        with self.assertRaises(ToolError) as cm:
+            s.call("stop_recipe", {})
+        self.assertIn("NOT saved", str(cm.exception))
+        self.assertIn("no name and no automation id", str(cm.exception))
+
+    def record_click_enter(self, s):
+        s.call("record_recipe", {"name": "ce"})
+        s.call("click_element", {"automation_id": "openBtn", "screenshot": False})
+        s.call("press_keys", {"keys": "enter", "screenshot": False})
+        s.call("stop_recipe", {})
+
+    def test_typing_steps_record_the_foreground_window(self):
+        s = self.wsession()
+        self.record_save_note(s)
+        r = self.stored("save-note")
+        self.assertEqual(r["steps"][2]["context"], {"process": "notepad.exe", "title": "Untitled - Notepad"})
+        self.assertEqual(r["steps"][4]["context"], {"process": "notepad.exe", "title": "Untitled - Notepad"})
+
+    def test_unexpected_dialog_stops_before_enter(self):
+        s = self.wsession()
+        self.record_click_enter(s)
+        be = self.world.be
+        real = be.click
+
+        def click_then_dialog(*a, **k):
+            real(*a, **k)
+            be.fg_info = {"process": "notepad.exe", "class": "#32770", "title": "Confirm Delete"}
+        be.click = click_then_dialog
+        be.log.clear()
+        with self.assertRaises(ToolError) as cm:
+            s.call("run_recipe", {"name": "ce"})
+        self.assertIn("STOPPED at step 2 of 2", str(cm.exception))
+        self.assertIn("foreground", str(cm.exception))
+        self.assertFalse(self.ops(be, "keys"))
+
+    def test_other_program_in_front_stops_typing(self):
+        s = self.wsession()
+        s.call("record_recipe", {"name": "tt"})
+        s.call("type_text", {"text": "hello there", "screenshot": False})
+        s.call("stop_recipe", {})
+        be = self.world.be
+        be.fg_info = {"process": "calc.exe", "class": "X", "title": "Untitled - Notepad"}
+        be.log.clear()
+        typed = len(be.typed)
+        with self.assertRaises(ToolError) as cm:
+            s.call("run_recipe", {"name": "tt"})
+        self.assertIn("STOPPED at step 1", str(cm.exception))
+        self.assertEqual(len(be.typed), typed)
+
+    def test_unknown_foreground_stops(self):
+        s = self.wsession()
+        self.record_click_enter(s)
+        self.world.be.fg_info = None
+        self.world.be.log.clear()
+        with self.assertRaises(ToolError):
+            s.call("run_recipe", {"name": "ce"})
+        self.assertFalse(self.ops(self.world.be, "keys"))
+
+    def test_title_with_a_parameter_is_templated(self):
+        s = self.wsession()
+        self.world.be.fg_info = {"process": "notepad.exe", "class": "Notepad", "title": "report.txt - Notepad"}
+        s.call("record_recipe", {"name": "tp", "params": {"file": "report.txt"}})
+        s.call("press_keys", {"keys": "ctrl+s", "screenshot": False})
+        s.call("stop_recipe", {})
+        r = self.stored("tp")
+        self.assertEqual(r["params"], ["file"])
+        self.assertEqual(r["steps"][0]["context"]["title"], "{file} - Notepad")
+        self.world.be.fg_info = {"process": "notepad.exe", "class": "Notepad", "title": "other.txt - Notepad"}
+        self.world.be.log.clear()
+        s.call("run_recipe", {"name": "tp", "params": {"file": "other.txt"}, "screenshot": False})
+        self.assertEqual(len(self.ops(self.world.be, "keys")), 1)
+        with self.assertRaises(ToolError):
+            s.call("run_recipe", {"name": "tp", "params": {"file": "third.txt"}, "screenshot": False})
+
+    def test_typing_step_without_context_is_invalid(self):
+        with self.assertRaises(R.RecipeError):
+            R.validate({"format": R.FORMAT, "name": "x", "recorded_on": "world", "params": [],
+                        "steps": [{"do": "press_keys", "keys": "enter"}]})
+
+    def test_store_refuses_links(self):
+        s = self.wsession()
+        self.record_save_note(s)
+        folder = os.path.join(self.tmp, "recipes")
+        store = R.Store(folder)
+        good = self.stored("save-note")
+        with mock.patch.object(R, "is_link", lambda p: os.path.basename(p) == "save-note.json"):
+            with self.assertRaises(R.RecipeError):
+                store.load("save-note")
+            with self.assertRaises(R.RecipeError):
+                store.save(good, True)
+        with mock.patch.object(R, "is_link", lambda p: p == folder):
+            with self.assertRaises(R.RecipeError):
+                store.load("save-note")
+            with self.assertRaises(R.RecipeError):
+                store.names()
+            with self.assertRaises(R.RecipeError):
+                store.save(good, True)
+        self.assertEqual(store.load("save-note")["name"], "save-note")
+
+    def test_tmp_names_are_unique(self):
+        s = self.wsession()
+        self.record_save_note(s)
+        store = R.Store(os.path.join(self.tmp, "recipes"))
+        good = self.stored("save-note")
+        seen = []
+        real = os.replace
+        with mock.patch.object(os, "replace", side_effect=lambda a, b: (seen.append(a), real(a, b))[1]):
+            store.save(good, True)
+            store.save(good, True)
+        self.assertEqual(len(set(seen)), 2)
+        self.assertEqual([f for f in os.listdir(store.folder) if f.endswith(".tmp")], [])
+
+    def test_short_example_is_refused_and_whole_tokens_only(self):
+        s = self.wsession()
+        with self.assertRaises(ToolError):
+            s.call("record_recipe", {"name": "sh", "params": {"x": "ab"}})
+        tpl, used = R.templatize("a table and ab", {"w": "abc"})
+        self.assertEqual(tpl, "a table and ab")
+        tpl, used = R.templatize("a tableau and table", {"w": "table"})
+        self.assertEqual(tpl, "a tableau and {w}")
+        self.assertEqual(used, ["w"])
+        tpl, _ = R.templatize("x report.txt, y", {"f": "report.txt"})
+        self.assertEqual(tpl, "x {f}, y")
+
+    def test_click_query_asks_for_onscreen_elements_only(self):
+        s = self.wsession()
+        self.record_save_note(s)
+        queries = []
+        real = self.world.be.ui_elements
+
+        def spy(query, window_check=None):
+            queries.append(dict(query))
+            return real(query, window_check)
+        self.world.be.ui_elements = spy
+        s.call("run_recipe", {"name": "save-note", "params": {"body": "x1"}, "screenshot": False})
+        self.assertTrue(queries)
+        self.assertTrue(all(q.get("offscreen") is False for q in queries), queries)
+
+    def test_truncated_walk_stops_the_click(self):
+        s = self.wsession()
+        self.record_save_note(s)
+        for why in ("errors", "time", "nodes", "limit"):
+            real = self.world.be.ui_elements
+
+            def trunc(query, window_check=None, _why=why, _real=real):
+                res = _real(query, window_check)
+                res["truncated"] = list(res["truncated"]) + [_why]
+                return res
+            self.world.be.ui_elements = trunc
+            self.world.be.log.clear()
+            with self.assertRaises(ToolError, msg=why) as cm:
+                s.call("run_recipe", {"name": "save-note", "params": {"body": "x1"}, "screenshot": False})
+            self.assertIn("could not be read completely", str(cm.exception), why)
+            self.assertFalse(self.ops(self.world.be, "click"), why)
+
+    def test_unexpected_exception_is_audited(self):
+        s = self.wsession()
+        self.record_click_enter(s)
+        with mock.patch.object(type(s), "t_press_keys", side_effect=RuntimeError("boom")):
+            with self.assertRaises(ToolError) as cm:
+                s.call("run_recipe", {"name": "ce", "screenshot": False})
+        self.assertIn("STOPPED at step 2", str(cm.exception))
+        stopped = [e for e in self.audit() if e.get("result") == "stopped"]
+        self.assertEqual(len(stopped), 1)
+        self.assertIsNone(s.running_recipe)
 
 
 if __name__ == "__main__":

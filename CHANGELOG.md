@@ -6,6 +6,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Fixed (recipes, strict review)
+- A recorded click always stores the element's shown name (never "any name"); a click on an element with neither a
+  name nor an automation id is not recorded (the recording becomes unsavable and the model is told why).
+- `type_text` / `press_keys` steps carry the foreground window's program and title (a template with the example
+  parameters) and a replay stops, before sending anything, when another window or an unexpected dialog is in front.
+  Recipe files without that context are not usable.
+- Recipe store: refuses a link as the folder or a file (`is_link` / `open_plain_file`), unique temporary file per write.
+- Example parameter values must be 3+ characters and replace whole tokens only ("ab" no longer rewrites "table").
+- Replay reads elements with `offscreen=False` like `click_element`; an unexpected exception inside a step still writes
+  the "stopped" audit line. Tests for a truncated walk (errors / time / nodes / limit) stopping the click.
+- Docs: `on_host` is advisory (host consent is the real gate), `recorded_on` is not enforced on replay.
+
 ### Added (recipes)
 - `record_recipe` / `stop_recipe` / `run_recipe` / `list_recipes`: record the model's own `focus_window`,
   `click_element`, `type_text`, `press_keys` and `wait` calls as a named recipe addressed by structure (window:

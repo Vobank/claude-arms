@@ -1661,7 +1661,13 @@ class Session:
         try:
             for i, step in enumerate(recipe["steps"], 1):
                 try:
-                    self._run_step(step, params)
+                    try:
+                        self._run_step(step, params)
+                    except ToolError:
+                        raise
+                    except Exception as e:  # the "stopped" line is always written, whatever went wrong
+                        log.error("recipe step failed: %s", type(e).__name__)
+                        raise ToolError("unexpected %s inside the step" % type(e).__name__)
                 except ToolError as e:
                     self.audit.write({"tool": "run_recipe", "target": self.target, "recipe": name,
                                       "result": "stopped", "step": i, "reason": str(e)[:300]})
@@ -1715,6 +1721,8 @@ class Session:
     def _run_step(self, step: Dict, params: Dict[str, str]) -> None:
         """One recipe step: re-resolved by structure, then done by the ordinary tool method (all its checks)."""
         do = step["do"]
+        if do in R.TYPING:
+            self._check_context(step, params)
         if do == "type_text":
             self.t_type_text({"text": R.render(step["text"], params), "screenshot": False})
         elif do == "press_keys":
@@ -1736,6 +1744,25 @@ class Session:
         else:  # validate() admits nothing else
             raise ToolError("unknown step %r" % do)
 
+    def _check_context(self, step: Dict, params: Dict[str, str]) -> None:
+        """A typing step goes to whatever is in front: only to the window it was recorded in (same program, same
+        title after the parameters are put in); anything else - a dialog that appeared, another program - stops the
+        recipe before a key is pressed."""
+        ctx = step["context"]
+        fg = self._foreground(self.backend())
+        if not isinstance(fg, dict) or not fg.get("process"):
+            raise ToolError("the foreground window cannot be identified, so %s is not sent" % step["do"])
+        try:
+            want = R.render(ctx["title"], params)
+        except R.RecipeError as e:
+            raise ToolError(str(e))
+        got = str(fg.get("title") or "")
+        if _norm_proc(fg.get("process")) != _norm_proc(ctx["process"]) or want.casefold() != got.casefold():
+            raise ToolError("the foreground window is %s %r, not %s %r as when the step was recorded (a dialog or "
+                            "another program?); nothing was sent" % (
+                                clean(str(fg.get("process")), 60), clean(got, 80), clean(ctx["process"], 60),
+                                clean(want, 80)))
+
     def _run_click(self, step: Dict) -> None:
         sel, el = step["window"], step["element"]
         w, _ = self._resolve_window(sel)
@@ -1744,7 +1771,7 @@ class Session:
                                                                    "title": str(w.get("title") or "")}
         depth = len(el["path"]) + 1
         query = self._query(dict(where, control_type=el["type"], automation_id=el["automation_id"] or None,
-                                 max_depth=depth, limit=uia.MAX_LIMIT))
+                                 max_depth=depth, limit=uia.MAX_LIMIT, offscreen=False))
         _, win, records, trunc, _ = self._ui_query("run_recipe", {"recipe": self.running_recipe}, query)
         if (_norm_proc(win.get("process")) != _norm_proc(sel["process"])
                 or not R.match_pattern(sel["title"], str(win.get("title") or ""))):
@@ -1837,10 +1864,18 @@ class Session:
             rec.problem(pre)
             return
         step: Dict[str, Any]
-        if name == "type_text":
-            step = {"do": "type_text", "text": args["text"]}
-        elif name == "press_keys":
-            step = {"do": "press_keys", "keys": str(args["keys"]).strip()}
+        if name in R.TYPING:
+            fg = self._rec_ctx.get("fg")
+            if not isinstance(fg, dict) or not fg.get("process"):
+                rec.problem("%s: the foreground window could not be identified (a replay must check it)" % name)
+                return
+            title = str(fg.get("title") or "")
+            if len(title) > R.MAX_PATTERN or uia.HIDDEN_NAME in title:
+                rec.problem("%s: the foreground window's title is too long or looks like a secret" % name)
+                return
+            ctx = {"process": str(fg["process"]), "title": title}
+            step = ({"do": "type_text", "text": args["text"], "context": ctx} if name == "type_text" else
+                    {"do": "press_keys", "keys": str(args["keys"]).strip(), "context": ctx})
         elif name == "wait":
             step = {"do": "wait", "ms": args.get("ms", 1000)}
         elif name == "focus_window":
@@ -1866,18 +1901,26 @@ class Session:
                             "server: update the world)")
                 return
             process = str(win.get("process") or "")
-            by_name = bool(args.get("id") or args.get("name"))
+            if not shown and not el.get("automation_id"):
+                rec.problem("click_element: the element has no name and no automation id, so a replay could not tell "
+                            "it from another %s at that place; not recorded" % el["type"])
+                return
             step = {"do": "click_element",
                     "window": {"process": process,
                                "title": self._rec_title(_opt_str(args, "title"), str(win.get("title") or ""), process)},
                     "element": {"type": el["type"], "automation_id": el.get("automation_id") or "",
-                                "name": R.escape_pattern(shown) if by_name else "*", "path": list(el["path"])},
+                                "name": R.escape_pattern(shown), "path": list(el["path"])},
                     "button": args.get("button", "left"), "double": bool(args.get("double")),
                     "modifiers": _opt_str(args, "modifiers") or ""}
             rec.password_focus = bool(el.get("password"))
+        check = dict(step)
+        if name == "type_text":
+            check["text"] = R.templatize(step["text"], {})[0]
+        if name in R.TYPING:
+            check["context"] = dict(step["context"], title=R.templatize(step["context"]["title"], {})[0])
         try:
             R.validate({"format": R.FORMAT, "name": rec.name, "recorded_on": rec.target, "params": [],
-                        "steps": [dict(step, text=R.templatize(step["text"], {})[0]) if name == "type_text" else step]})
+                        "steps": [check]})
         except R.RecipeError as e:
             rec.problem("%s cannot be stored (%s)" % (name, e))
             return
@@ -1890,6 +1933,11 @@ class Session:
         args = args or {}
         self._rec_ctx = {}
         recording = self.recording is not None and name not in RECIPE_TOOLS
+        if recording and name in R.TYPING:
+            try:  # what is in front BEFORE the keys go out (they may change it)
+                self._rec_ctx["fg"] = self._foreground(self.backend())
+            except Exception:
+                self._rec_ctx["fg"] = None
         pre = self._rec_precheck(name, args) if recording and name in ("type_text", "press_keys") else None
         try:
             content = fn(args)
@@ -1900,7 +1948,12 @@ class Session:
                 raise ToolError("%s\n%s" % (e, AUDIT_BROKEN % self.audit.broken))
             raise
         if recording:
+            before = len(self.recording.problems) if self.recording is not None else 0
             self._record(name, args, pre)
+            if self.recording is not None and len(self.recording.problems) > before:
+                content = list(content) + [text_block(
+                    "Recording note: this step cannot be recorded (%s), so the recipe cannot be saved as it is." %
+                    clean(self.recording.problems[-1], 200))]
         if self.audit.broken:
             content = list(content) + [text_block(AUDIT_BROKEN % self.audit.broken)]
         return content

@@ -27,12 +27,14 @@ import datetime
 import json
 import os
 import re
+import uuid
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from . import keys as K
 from . import uia
 from .backends.base import BUTTONS
 from .safety import looks_secret
+from .world.sandbox import is_link, open_plain_file
 
 FORMAT = "claude-arms-recipe/1"
 MAX_STEPS = 100            # steps per recipe
@@ -40,10 +42,11 @@ MAX_FILE = 128 * 1024      # bytes per recipe file
 MAX_RECIPES = 200          # recipes per user
 MAX_PARAMS = 10
 MAX_PARAM_VALUE = 500
-MIN_EXAMPLE = 2            # an example value shorter than this would turn every "a" into a placeholder
+MIN_EXAMPLE = 3            # a shorter example value would turn too many words into placeholders
 MAX_PATTERN = 400
 MAX_KEYS = 500
 MAX_TOTAL_WAIT_MS = 300000
+TYPING = ("type_text", "press_keys")   # steps that act on whatever is in front: they carry a context
 STEP_TOOLS = ("focus_window", "click_element", "type_text", "press_keys", "wait")
 
 _NAME_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
@@ -143,16 +146,24 @@ def render(template: str, params: Dict[str, str]) -> str:
 
 
 def templatize(text: str, examples: Dict[str, str]) -> Tuple[str, List[str]]:
-    """``text`` as a template: braces doubled, and every occurrence of an example value replaced by its ``{param}``
-    (longest values first). Returns (template, names used)."""
+    """``text`` as a template: braces doubled, and every occurrence of an example value as a whole token (not inside
+    a longer word: "ab" does not touch "table") replaced by its ``{param}``, longest values first, in one pass so a
+    placeholder is never rewritten again. Returns (template, names used)."""
     out = text.replace("{", "{{").replace("}", "}}")
+    items = [(n, v.replace("{", "{{").replace("}", "}}")) for n, v in
+             sorted(examples.items(), key=lambda kv: -len(kv[1])) if v]
+    if not items:
+        return out, []
+    by_value = {v: n for n, v in items}
+    rx = re.compile(r"(?<!\w)(?:%s)(?!\w)" % "|".join(re.escape(v) for _, v in items))
     used: List[str] = []
-    for name, value in sorted(examples.items(), key=lambda kv: -len(kv[1])):
-        esc = value.replace("{", "{{").replace("}", "}}")
-        if esc and esc in out:
-            out = out.replace(esc, "{%s}" % name)
+
+    def sub(m) -> str:
+        name = by_value[m.group(0)]
+        if name not in used:
             used.append(name)
-    return out, used
+        return "{%s}" % name
+    return rx.sub(sub, out), used
 
 
 def check_params(params: Any, what: str = "params") -> Dict[str, str]:
@@ -196,6 +207,17 @@ def _window(w: Any, where: str) -> Dict[str, str]:
     return {"process": _str(w, "process", 260), "title": _str(w, "title", MAX_PATTERN)}
 
 
+def _context(c: Any, where: str) -> Dict[str, str]:
+    """The foreground window a typing step was recorded in: its program and its title (a template: ``{param}``
+    placeholders, ``{{`` / ``}}`` literal braces; compared whole, case-insensitively, after rendering)."""
+    if not isinstance(c, dict):
+        raise RecipeError("%s: a typing step needs the window it was recorded in (context)" % where)
+    _keys_only(c, ("process", "title"), where + " context")
+    title = _str(c, "title", MAX_PATTERN, empty=True)
+    placeholders(title)
+    return {"process": _str(c, "process", 260), "title": title}
+
+
 def _step(s: Any, i: int) -> Dict:
     where = "step %d" % i
     if not isinstance(s, dict):
@@ -232,18 +254,18 @@ def _step(s: Any, i: int) -> Dict:
                             "name": _str(e, "name", MAX_PATTERN, empty=True), "path": list(path)},
                 "button": button, "double": double, "modifiers": mods}
     if do == "type_text":
-        _keys_only(s, ("do", "text"), where)
+        _keys_only(s, ("do", "text", "context"), where)
         text = _str(s, "text", K.MAX_TEXT)
         placeholders(text)
-        return {"do": do, "text": text}
+        return {"do": do, "text": text, "context": _context(s.get("context"), where)}
     if do == "press_keys":
-        _keys_only(s, ("do", "keys"), where)
+        _keys_only(s, ("do", "keys", "context"), where)
         keys = _str(s, "keys", MAX_KEYS)
         try:
             K.parse_keys(keys)
         except K.KeySpecError as e:
             raise RecipeError("%s: %s" % (where, e))
-        return {"do": do, "keys": keys}
+        return {"do": do, "keys": keys, "context": _context(s.get("context"), where)}
     _keys_only(s, ("do", "ms"), where)
     ms = s.get("ms")
     if isinstance(ms, bool) or not isinstance(ms, int) or not 0 <= ms <= 60000:
@@ -295,8 +317,8 @@ def validate(recipe: Any) -> Dict:
     out = [_step(s, i) for i, s in enumerate(steps, 1)]
     used: List[str] = []
     for s in out:
-        if s["do"] == "type_text":
-            used += [p for p in placeholders(s["text"]) if p not in used]
+        for t in ([s["text"]] if s["do"] == "type_text" else []) + ([s["context"]["title"]] if "context" in s else []):
+            used += [p for p in placeholders(t) if p not in used]
     if sorted(used) != sorted(params):
         raise RecipeError("params must list exactly the placeholders the texts use (%s)" % ", ".join(used))
     if sum(s.get("ms", 0) for s in out) > MAX_TOTAL_WAIT_MS:
@@ -326,10 +348,16 @@ class Store:
     def path(self, name: str) -> str:
         return os.path.join(self.folder, check_name(name) + ".json")
 
+    def _check_folder(self) -> None:
+        if is_link(self.folder):
+            raise RecipeError("the recipe folder is a link (symlink or junction); it is not used")
+
     def exists(self, name: str) -> bool:
-        return os.path.isfile(self.path(name))
+        p = self.path(name)
+        return os.path.isfile(p) and not is_link(p)
 
     def names(self) -> List[str]:
+        self._check_folder()
         try:
             files = os.listdir(self.folder)
         except FileNotFoundError:
@@ -344,14 +372,17 @@ class Store:
         return sorted(out)
 
     def load(self, name: str) -> Dict:
+        self._check_folder()
         p = self.path(name)
+        if is_link(p):
+            raise RecipeError("the recipe file %r is a link; it is not used" % check_name(name))
         try:
-            with open(p, "rb") as f:
+            with open_plain_file(p) as f:
                 data = f.read(MAX_FILE + 1)
         except FileNotFoundError:
             raise RecipeError("no recipe named %r (list_recipes shows the saved ones)" % check_name(name))
         except OSError as e:
-            raise RecipeError("the recipe %r cannot be read (%s)" % (check_name(name), e.strerror))
+            raise RecipeError("the recipe %r cannot be read (%s)" % (check_name(name), e.strerror or e))
         if len(data) > MAX_FILE:
             raise RecipeError("the recipe file %r is too big; it is not used" % check_name(name))
         try:
@@ -365,7 +396,10 @@ class Store:
 
     def save(self, recipe: Dict, overwrite: bool) -> str:
         canon = validate(recipe)
+        self._check_folder()
         p = self.path(canon["name"])
+        if is_link(p):
+            raise RecipeError("the recipe file %r is a link; it is not replaced" % canon["name"])
         if os.path.exists(p) and not overwrite:
             raise RecipeError("a recipe named %r exists already (record with overwrite: true to replace it)"
                               % canon["name"])
@@ -373,10 +407,21 @@ class Store:
             raise RecipeError("there are %d recipes already (the limit); the user can delete some in %s"
                               % (MAX_RECIPES, self.folder))
         os.makedirs(self.folder, exist_ok=True)
-        tmp = p + ".tmp"
-        with open(tmp, "wb") as f:
-            f.write(dump(canon))
-        os.replace(tmp, p)
+        self._check_folder()
+        tmp = "%s.%s.tmp" % (p, uuid.uuid4().hex)
+        try:
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+            with os.fdopen(fd, "wb") as f:
+                f.write(dump(canon))
+            if is_link(p):
+                raise RecipeError("the recipe file %r is a link; it is not replaced" % canon["name"])
+            os.replace(tmp, p)
+        except BaseException:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            raise
         return p
 
 
@@ -405,10 +450,14 @@ class Recording:
         if len(self.steps) >= MAX_STEPS:
             self.problem("more than %d steps" % MAX_STEPS)
             return
-        if step["do"] == "type_text":
+        if step["do"] in TYPING:
             step = dict(step)
-            step["text"], used = templatize(step["text"], self.examples)
-            self.used += [u for u in used if u not in self.used]
+            used: List[str] = []
+            if step["do"] == "type_text":
+                step["text"], used = templatize(step["text"], self.examples)
+            title, more = templatize(step["context"]["title"], self.examples)
+            step["context"] = dict(step["context"], title=title)
+            self.used += [u for u in used + more if u not in self.used]
         self.steps.append(step)
 
     def recipe(self) -> Dict:

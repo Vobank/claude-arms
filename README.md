@@ -198,8 +198,10 @@ control type, automation id, name and ancestor path, typed text as a template wh
 the target, had input stopped part-way, or typed secret-looking text or into a password field. `run_recipe` finds
 every step again (`list_windows` / `list_elements`) and performs it through the very same tool code and checks
 (consent, host shell rule, point check, rate limit, human yield, fail-safe); it stops at the first window or element
-that is missing or ambiguous and says which step. Recipes run only in the parallel world unless `on_host: true` is
-passed (and you have allowed host control). Details: [SECURITY.md](SECURITY.md#defenses) ("Recipes").
+that is missing or ambiguous and says which step. Typing steps are replayed only while the same program and window title are in front (an unexpected dialog stops the
+run before a key is pressed). Recipes run only in the parallel world unless `on_host: true` is passed (and you have
+allowed host control); `on_host` is advisory - your Allow and the host rules are the real gate - and the recorded
+target (`recorded_on`) is not enforced on replay. Details: [SECURITY.md](SECURITY.md#defenses) ("Recipes").
 
 ## Configuration
 
