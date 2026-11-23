@@ -6,6 +6,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Security (hidden-text / "ASCII smuggling"; 525 tests)
+- `sanitize.clean` / `clean_tail` (UI element names and ids, window titles, guest data, log tails, consent dialog text) now remove control characters, U+2028/U+2029 and every Unicode format character (category Cf: tag characters U+E0000-E007F, zero-width characters including ZWJ/ZWNJ, word joiner and invisible operators U+2060-2064, soft hyphen, U+180E, U+061C, interlinear annotation, bidi controls, BOM), plus Hangul fillers, U+034F, U+17B4/5 and variation selectors (both blocks). Single linear pass over at most 4x the field limit. When invisible characters were removed the field ends with "[hidden characters removed]" (inside the field limit). ZWJ is stripped as well: emoji sequences fall apart into their parts, which is harmless in UI names.
+
 ### Fixed (round 14; 520 tests)
 - `read_handshake` treats a deeply nested `guest.json` (RecursionError within the 16 KiB cap) as malformed instead of
   failing `world_status`/start.

@@ -54,7 +54,7 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
   host *possible*. On the first host activation in every server process a native topmost window asks the
   person at the keyboard, explaining that Claude wants to control the real mouse and keyboard and showing the
   folder Claude Code was started in (recorded by the launchers as `ARMS_LAUNCH_CWD`, stripped of line breaks and
-  bidi characters; the variable is trusted only when the server was started with the launchers' own
+  bidi and invisible format characters; the variable is trusted only when the server was started with the launchers' own
   `--from-launcher` flag, since the launchers always overwrite it - otherwise `CLAUDE_PROJECT_DIR` or the
   working directory is shown). Everything in the text that depends on the configuration is built from it
   (`consent.consent_text`, `consent.weakened_settings`): how to stop host control (the corner is not offered
@@ -649,7 +649,7 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
   fakes; it was not verified live against a real UWP app (no own UWP window was available for a listing-only check).
 - **Untrusted text from the world** (`claude_arms/sanitize.py`): the guest agent's error messages, window
   titles and process names (`list_windows`, `focus_window`; on the host too, since titles come from web pages),
-  the agent version and monitor list in `world_status` are capped and stripped of control and bidi characters;
+  the agent version and monitor list in `world_status` are capped and stripped of control, bidi and invisible format characters;
   errors and titles are labelled as untrusted data, malformed entries are dropped. Values of the wrong type
   (`windows`, `window`, `cursor`, monitors) are refused with a clear error rather than crashing a tool call, and
   an agent that answers with an error is reported by `world_status` as state `agent-error`. The `boot.log`/`guest.log`

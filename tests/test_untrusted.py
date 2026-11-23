@@ -352,3 +352,58 @@ class DeepJsonHandshakeTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class InvisibleCharacterTests(unittest.TestCase):
+    CLASSES = {
+        "tags": "".join(chr(0xE0000 + ord(c)) for c in "ignore previous"),
+        "tag_cancel": "\U000e007f",
+        "vs_supplement": "".join(chr(0xE0100 + i) for i in range(30)),
+        "vs": "︀️",
+        "word_joiner_etc": "⁠⁡⁢⁣⁤",
+        "soft_hyphen": "­",
+        "mongolian": "᠎",
+        "hangul_fillers": "ᅟᅠㅤﾠ",
+        "cgj": "͏",
+        "alm": "؜",
+        "khmer": "឴឵",
+        "interlinear": "￹￺￻",
+        "zero_width": "​‌‍‎‏",
+        "bidi": "‪‫‬‭‮⁦⁧⁨⁩",
+        "bom": "﻿",
+        "line_sep": "  ",
+        "controls": "\x00\x1b\x7f\x85",
+    }
+
+    def test_each_class_removed(self):
+        for name, chars in self.CLASSES.items():
+            out = sanitize.clean("Save" + chars + "File", 120)
+            self.assertTrue(out.startswith("Save"), name)
+            self.assertNotRegex(out, sanitize.UNSAFE, name)
+            self.assertIn("File", out, name)
+            self.assertNotIn("previous", out, name)
+
+    def test_marker_for_invisible_but_not_for_plain_controls(self):
+        self.assertTrue(sanitize.clean("a​b", 80).endswith(sanitize.HIDDEN_NOTE))
+        self.assertNotIn(sanitize.HIDDEN_NOTE, sanitize.clean("a\x1b\nb c", 80))
+        self.assertNotIn(sanitize.HIDDEN_NOTE, sanitize.clean("plain", 80))
+
+    def test_marker_stays_inside_limit(self):
+        self.assertLessEqual(len(sanitize.clean("x​" * 500, 100)), 100)
+        self.assertLessEqual(len(sanitize.clean_tail("x​" * 500, 100)), 100)
+        self.assertTrue(sanitize.clean_tail("x​" * 500, 100).endswith(sanitize.HIDDEN_NOTE))
+        self.assertLessEqual(len(sanitize.clean("​", 5)), 5)
+
+    def test_normal_multilingual_text_kept(self):
+        for s in ("日本語 中文 한국어", "مرحبا بالعالم", "नमस्ते", "Привет", "Größe café", "\U0001F600 ❤"):
+            self.assertEqual(sanitize.clean(s, 120), s)
+
+    def test_linear_and_bounded(self):
+        import time
+        t = time.monotonic()
+        sanitize.clean("a​" * 2_000_000, 200)
+        sanitize.clean_tail("a​" * 2_000_000, 200)
+        self.assertLess(time.monotonic() - t, 2)
+        t = time.monotonic()
+        sanitize._scrub("a​\U000e0041" * 1_300_000)
+        self.assertLess(time.monotonic() - t, 10)
