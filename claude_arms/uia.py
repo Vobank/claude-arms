@@ -53,6 +53,7 @@ MAX_HANDLE = 1 << 48
 SHOWN_NAME = 150          # the name as the model sees it (tool layer); name filters match only this much
 MAX_ID = 160              # "r" + 16 runtime-id parts of 8 hex digits and dots (144) + "-" + the identity hash (10)
 ID_HASH_LEN = 10
+PATH_LABEL = 160          # one ancestor in an element's ``path``: "Type" or "Type#automation_id", cut to this
 _ID_RE = re.compile(r"[0-9A-Za-z._:-]{1,%d}" % MAX_ID)
 FRAME_HOST = "applicationframehost.exe"   # UWP apps: the top-level window belongs to this process
 CORE_WINDOW = "windows.ui.core.corewindow"  # ... and the app's content hangs below it in the app's own process
@@ -159,10 +160,28 @@ def shown_name(rec: Dict, host: bool = False) -> str:
     return name
 
 
+def path_label(rec: Dict) -> str:
+    """How an element appears in the ``path`` of the elements below it: its control type, and its automation id when it
+    has one ("Pane#leftPanel"). Names are left out on purpose: they change (titles, counters, documents)."""
+    aid = rec.get("automation_id") or ""
+    label = str(rec.get("type") or "Unknown") + ("#" + aid if aid else "")
+    return label[:PATH_LABEL]
+
+
+def valid_path(v: Any) -> List[str]:
+    """``v`` as an element path (a list of at most :data:`MAX_DEPTH` labels of 1..:data:`PATH_LABEL` characters), else
+    [] (unknown: a backend that does not report paths, such as an older world agent)."""
+    if (isinstance(v, (list, tuple)) and len(v) <= MAX_DEPTH
+            and all(isinstance(x, str) and 0 < len(x) <= PATH_LABEL for x in v)):
+        return list(v)
+    return []
+
+
 def element_record(raw: Dict, depth: int, hide: bool = False) -> Dict:
     """One element as the backends report it: ``name``, ``type`` (control type name), ``id``, ``automation_id``,
     ``class``, ``rect`` ([x, y, w, h] physical or None), ``enabled``, ``focused``, ``offscreen``, ``password``,
-    ``hwnd`` (the top-level window the element lives in, 0 = unknown), ``depth``.
+    ``hwnd`` (the top-level window the element lives in, 0 = unknown), ``depth``, ``path`` (the :func:`path_label` of
+    each ancestor below the window, outermost first; set by :func:`walk`, else taken from ``raw["path"]``).
 
     ``raw`` holds what was read: ``name``, ``control_type`` (id or name), ``automation_id``, ``class``, ``rect``
     ([x, y, w, h]) or ``ltrb``, the flags, and ``runtime_id`` (a list of ints) or ``id`` (text, from a guest; the id is the runtime id plus an identity hash, see
@@ -201,7 +220,8 @@ def element_record(raw: Dict, depth: int, hide: bool = False) -> Dict:
                          PASSWORD_NAME if password else full[0], full[2])
     return {"name": name, "type": ctype, "id": rid, "hwnd": valid_hwnd(raw.get("hwnd")), "automation_id": aid, "class": cls,
             "rect": rect, "enabled": raw.get("enabled") is not False, "focused": raw.get("focused") is True,
-            "offscreen": raw.get("offscreen") is True, "password": password, "depth": int(depth)}
+            "offscreen": raw.get("offscreen") is True, "password": password, "depth": int(depth),
+            "path": valid_path(raw.get("path"))}
 
 
 def redact_secrets(rec: Dict) -> Dict:
@@ -401,16 +421,17 @@ def walk(root: Any, children: Callable[[Any], Sequence[Any]], read: Callable[[An
     mid-walk, a call timed out), is skipped the same way: counted in ``errors`` and ``truncated`` gets "errors" -
     the rest of the tree is still returned. With ``query["hide_secrets"]`` (the host) secret-looking texts are
     replaced before the filters see them (:func:`redact_secrets`).
-    Returns ``{"elements": [...], "truncated": [...], "visited": n, "skipped_foreign": n, "errors": n}``."""
+    Every record gets its ``path``: the :func:`path_label` of its ancestors below ``root`` (recipes address elements by
+    it). Returns ``{"elements": [...], "truncated": [...], "visited": n, "skipped_foreign": n, "errors": n}``."""
     limit, max_depth = query.get("limit", DEFAULT_LIMIT), query.get("max_depth", DEFAULT_DEPTH)
     hide = bool(query.get("hide_secrets"))
     out: List[Dict] = []
     truncated: List[str] = []
     visited = skipped = errors = 0
-    stack: List[Any] = [(root, 0, valid_hwnd(root_hwnd))]
+    stack: List[Any] = [(root, 0, valid_hwnd(root_hwnd), ())]
     try:
         while stack:
-            node, depth, owner = stack.pop()
+            node, depth, owner, path = stack.pop()
             try:
                 if depth > 0:
                     visited += 1
@@ -426,6 +447,8 @@ def walk(root: Any, children: Callable[[Any], Sequence[Any]], read: Callable[[An
                         continue
                     if hide:
                         redact_secrets(rec)
+                    rec["path"] = list(path)
+                    path = path + (path_label(rec),)  # what its children see above them
                     if matches(rec, query):
                         out.append(rec)
                         if len(out) >= limit:
@@ -446,11 +469,11 @@ def walk(root: Any, children: Callable[[Any], Sequence[Any]], read: Callable[[An
                 except Exception:
                     errors += 1
                     continue
-                stack.extend((k, depth + 1, owner) for k in reversed(kids))
+                stack.extend((k, depth + 1, owner, path) for k in reversed(kids))
             finally:
                 release(node)
     finally:
-        for node, _, _ in stack:
+        for node, _, _, _ in stack:
             release(node)
     if errors:
         truncated.append("errors")
