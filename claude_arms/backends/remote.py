@@ -175,6 +175,21 @@ class RemoteBackend(Backend):
             raise BackendError("the world agent sent a malformed window list")
         return [w for w in wins if isinstance(w, dict)]  # entries are re-validated by the caller
 
+    def foreground_info(self) -> Optional[Dict]:
+        """The world's foreground window (``process``, ``title``; ``class`` unknown) from the guest's window list - the
+        one entry marked ``foreground``. None if there is none, more than one, or the entry is malformed (callers
+        then refuse what needs it, e.g. recording a typing step of a recipe or replaying one). Untrusted text."""
+        try:
+            fg = [w for w in self.list_windows() if w.get("foreground") is True]
+        except BackendError:
+            return None
+        if len(fg) != 1:
+            return None
+        proc, title = fg[0].get("process"), fg[0].get("title")
+        if not isinstance(proc, str) or not proc or not isinstance(title, str):
+            return None
+        return {"process": proc, "title": title, "class": ""}
+
     def focus_window(self, title: Optional[str] = None, process: Optional[str] = None) -> Dict:
         body = {k: v for k, v in (("title", title), ("process", process)) if v}
         w = self.call("POST", "/v1/focus", body).get("window")

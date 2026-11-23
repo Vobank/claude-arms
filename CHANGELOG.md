@@ -6,6 +6,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Fixed (recipes, live run in Windows Sandbox)
+- No typing or key step of a recipe could be recorded or replayed in the world: the world backend did not report the
+  foreground window, so it was always "unknown" (fail closed). It now comes from the guest's window list (the one
+  window marked foreground; none, several or a malformed entry stays unknown). Verified live: a recipe recorded in
+  the sandbox (focus Explorer, click Downloads by id, focus cmd, type a parameterised line) replayed with another
+  parameter value.
+
 ### Fixed (recipes, round 5)
 - A step whose input was sent but whose follow-up screenshot then raised (`BackendUnavailable`: the world dropped or
   the host backend went away; other backend errors only become a text note and the step is recorded) is no longer lost

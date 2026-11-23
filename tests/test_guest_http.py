@@ -364,5 +364,30 @@ class GuestConfigTest(unittest.TestCase):
             self.assertFalse(os.path.exists(p + ".tmp"))
 
 
+class RemoteForegroundTest(unittest.TestCase):
+    """The world's foreground window comes from the guest's window list (seen live: without it no typing step of a
+    recipe could be recorded in the world - the foreground was always unknown)."""
+    def fg(self, wins=None, exc=None):
+        from unittest import mock
+        from claude_arms.backends.base import BackendError
+        from claude_arms.backends.remote import RemoteBackend
+        be = RemoteBackend("http://127.0.0.1:9", "t" * 32)
+        side = BackendError("down") if exc else None
+        with mock.patch.object(RemoteBackend, "list_windows", return_value=wins, side_effect=side):
+            return be.foreground_info()
+
+    def test_the_one_foreground_window(self):
+        wins = [{"title": "Home - File Explorer", "process": "explorer.exe", "foreground": False},
+                {"title": "Administrator: cmd", "process": "cmd.exe", "foreground": True}]
+        self.assertEqual(self.fg(wins), {"process": "cmd.exe", "title": "Administrator: cmd", "class": ""})
+
+    def test_unknown_is_none(self):
+        one = {"title": "x", "process": "cmd.exe", "foreground": True}
+        for wins in ([], [dict(one, foreground=False)], [one, dict(one)], [dict(one, foreground=1)],
+                     [dict(one, process="")], [dict(one, process=None)], [dict(one, title=5)]):
+            self.assertIsNone(self.fg(wins), wins)
+        self.assertIsNone(self.fg(exc=True))
+
+
 if __name__ == "__main__":
     unittest.main()
