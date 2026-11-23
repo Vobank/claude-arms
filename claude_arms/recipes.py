@@ -243,7 +243,7 @@ def _step(s: Any, i: int) -> Dict:
         if len(path) >= uia.MAX_DEPTH:
             raise RecipeError("%s: element path too deep" % where)
         if not _str(e, "automation_id", uia.NAME_LIMIT, False, True) and _tokens(_str(e, "name", MAX_PATTERN,
-                                                                                         empty=True)) == [None]:
+                                                                                         empty=True)) in ([], [None]):
             raise RecipeError("%s: an element with no automation id must be named (name \"*\" could be any element)"
                               % where)
         button = s.get("button", "left")
@@ -356,6 +356,12 @@ class Store:
     def _check_folder(self) -> None:
         if is_link(self.folder):
             raise RecipeError("the recipe folder is a link (symlink or junction); it is not used")
+
+    def check_not_link(self, name: str) -> None:
+        """RecipeError if the folder or the file of ``name`` is a link (record_recipe asks before recording)."""
+        self._check_folder()
+        if is_link(self.path(name)):
+            raise RecipeError("the recipe file %r is a link; it is not replaced" % check_name(name))
 
     def exists(self, name: str) -> bool:
         p = self.path(name)

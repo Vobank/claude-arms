@@ -1545,6 +1545,10 @@ class Session:
         overwrite = args.get("overwrite", False)
         if not isinstance(overwrite, bool):
             raise ToolError("overwrite must be true or false")
+        try:
+            self.recipes.check_not_link(name)
+        except R.RecipeError as e:
+            raise ToolError(str(e))
         if self.recipes.exists(name) and not overwrite:
             raise ToolError("a recipe named %r exists already; pass overwrite: true to replace it" % name)
         self.recording = R.Recording(name, examples, self.target, overwrite)
@@ -1838,7 +1842,7 @@ class Session:
             _, _, records, trunc, _ = self._ui_query("record_recipe", {}, query)
         except ToolError as e:
             return "%s: could not check that the focused field is not a password field (%s)" % (name, clean(str(e), 120))
-        if any(t in ("errors", "time", "nodes") for t in trunc):
+        if any(t in ("errors", "time", "nodes", "limit", "depth") for t in trunc):
             return "%s: the window could not be read completely to check for a password field" % name
         if any(r["focused"] and r["password"] for r in records):
             return "%s into a password field" % name

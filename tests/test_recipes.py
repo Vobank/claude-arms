@@ -884,6 +884,43 @@ class ReviewFixesTest(RecipeBase):
         ok = dict(step, element=dict(step["element"], automation_id="saveBtn"))
         R.validate({"format": R.FORMAT, "name": "x", "recorded_on": "world", "params": [], "steps": [ok]})
 
+    def test_truncated_password_check_fails_closed_when_recording(self):
+        be = self.world.be
+        for why in ("errors", "time", "nodes", "limit", "depth"):
+            s = self.wsession()
+            real = be.ui_elements
+
+            def trunc(query, window_check=None, _why=why, _real=real):
+                res = _real(query, window_check)
+                res["truncated"] = list(res["truncated"]) + [_why]
+                return res
+            be.ui_elements = trunc
+            try:
+                s.call("record_recipe", {"name": "tr", "overwrite": True})
+                s.call("press_keys", {"keys": "a", "screenshot": False})
+                self.assertTrue(any("could not be read completely" in p for p in s.recording.problems), why)
+                with self.assertRaises(ToolError, msg=why) as cm:
+                    s.call("stop_recipe", {})
+                self.assertIn("NOT saved", str(cm.exception))
+            finally:
+                be.ui_elements = real
+
+    def test_record_refuses_a_link_at_the_recipe_path(self):
+        s = self.wsession()
+        with mock.patch.object(R, "is_link", lambda p: os.path.basename(p) == "lnk.json"):
+            for ow in (False, True):
+                with self.assertRaises(ToolError, msg=str(ow)) as cm:
+                    s.call("record_recipe", {"name": "lnk", "overwrite": ow})
+                self.assertIn("link", str(cm.exception))
+        self.assertIsNone(s.recording)
+
+    def test_click_without_name_and_automation_id_is_invalid(self):
+        step = {"do": "click_element", "window": {"process": "notepad.exe", "title": "*"},
+                "element": {"type": "Button", "automation_id": "", "name": "", "path": []},
+                "button": "left", "double": False, "modifiers": ""}
+        with self.assertRaises(R.RecipeError):
+            R.validate({"format": R.FORMAT, "name": "x", "recorded_on": "world", "params": [], "steps": [step]})
+
     def test_unexpected_exception_is_audited(self):
         s = self.wsession()
         self.record_click_enter(s)
