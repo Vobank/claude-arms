@@ -183,6 +183,22 @@ def prepare(lay: SandboxLayout, port: int, bind: str, memory_mb: int, vgpu: bool
         f.write(build_wsb(lay, memory_mb, vgpu))
 
 
+# The sandbox's viewer process; it can outlive the sandbox itself (seen live on Windows 11 26100: after a shutdown from
+# inside, WindowsSandboxRemoteSession.exe stayed, windowless, for many minutes after the VM and server had exited).
+VIEWER_ONLY = ("windowssandboxremotesession",)
+VM_PROCESS_PREFIX = "vmmemwindowssandbox"
+
+
+def live_sandbox_processes(names: List[str]) -> List[str]:
+    """The Windows Sandbox processes among ``names`` (all running process names) if they show a running sandbox, else
+    []. A viewer process alone - no server/client process and no VM memory process - is a leftover of a sandbox that
+    has already shut down; it does not stop a new one."""
+    hits = [n for n in names if isinstance(n, str) and n.lower().startswith(SANDBOX_PROCESS_PREFIX)]
+    core = [n for n in hits if os.path.splitext(n.lower())[0] not in VIEWER_ONLY]
+    vm = any(isinstance(n, str) and n.lower().startswith(VM_PROCESS_PREFIX) for n in names)
+    return hits if core or vm else []
+
+
 def running_sandbox_processes() -> List[str]:
     if sys.platform != "win32":
         return []
@@ -190,7 +206,7 @@ def running_sandbox_processes() -> List[str]:
         from ..backends.win32.windows import running_process_names
     except ImportError:
         return []
-    return [n for n in running_process_names() if n.lower().startswith(SANDBOX_PROCESS_PREFIX)]
+    return live_sandbox_processes(running_process_names())
 
 
 def is_link(path: str) -> bool:
