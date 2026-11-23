@@ -6,6 +6,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Added
+- **UI elements by structure** - `list_elements` lists the controls of the foreground window (or one by title /
+  process / handle) through Windows UI Automation: name, control type, automation id, rectangle and center in
+  screenshot pixels, enabled / focused; filters by name substring, control type and automation id; capped output and
+  depth; a hard timeout per query (UI Automation can hang on unresponsive apps). `click_element` clicks an element
+  found by such a query at the center of its rectangle through the existing click path, so consent, the host shell
+  rule, the taskbar rules, fail-safe, human yield and the rate limit apply unchanged; no UI Automation Invoke /
+  SetValue. Password fields are listed without their name and values are never read; the consent window, Windows'
+  security prompts and (on the host) shells and launchers are never listed. Raw ctypes COM calls to
+  `IUIAutomation` (no comtypes, no PowerShell); also in the world via a new authenticated guest route
+  `POST /v1/elements`; the fake backend supports it (374 tests).
+
 ### Documentation
 - The repository is also a one-plugin marketplace (`vobank-arms`), so `arms` can be installed straight from it as well as from the `vobank` marketplace; a clean install was checked to connect.
 - Power-button residual (an app's own Restart now / Shut down button is not intercepted) added to README, SECURITY and the skill; the guards are described as covering power keys and typed power commands; the condensed translations now match the English README on the Python launcher and the consent window; regression test that a library's plain display name is not mapped (336 tests).

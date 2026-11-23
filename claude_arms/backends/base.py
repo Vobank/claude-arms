@@ -126,5 +126,14 @@ class Backend(abc.ABC):
         """Like :meth:`foreground_info` for the top-level window under (x, y) (physical); None if unknown."""
         return None
 
+    def ui_elements(self, query: Dict, window_check: Optional[Callable[[Dict], None]] = None) -> Dict:
+        """The UI elements (Windows UI Automation) of one top-level window: ``query`` is a validated
+        :func:`claude_arms.uia.normalize_query` (window ``handle`` / ``title`` / ``process`` - none: the foreground
+        window -, filters, caps, ``timeout``). ``window_check(info)`` is called with the window's info (as
+        :meth:`foreground_info`, plus ``handle`` and ``pid``) before any element is read; it raises to refuse.
+        Returns ``{"window": {handle, title, process, class, pid, rect}, "elements": [element records, physical
+        pixels], "truncated": [...], "visited": n}``. Read-only: nothing is clicked, typed or invoked."""
+        raise BackendError("UI element queries are not supported by this backend; use screenshots")
+
     def close(self) -> None:  # pragma: no cover - optional hook
         """Release resources."""

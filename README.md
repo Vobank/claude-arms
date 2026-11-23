@@ -148,6 +148,8 @@ world by default" and "The human's own Allow". On the host, command shells and l
 | `press_keys` | Key or combo, e.g. `ctrl+s`, or a sequence |
 | `list_windows` | Top-level windows with title, process, state, rect |
 | `focus_window` | Raise a window by title/process, verified |
+| `list_elements` | UI elements of a window (Windows UI Automation): name, type, automation id, rect / center, enabled, focused; filters and caps |
+| `click_element` | Click an element found by name / type / automation id - through the same checks as `click` |
 | `wait` | Wait for the UI, then screenshot |
 | `world_status` | State of the world and the active target |
 | `world_start` | Start the parallel world and target it |
@@ -155,6 +157,21 @@ world by default" and "The human's own Allow". On the host, command shells and l
 | `set_target` | `world` or `host` (host only in a server started with `ARMS_ALLOW_HOST=1` and `ARMS_TARGET=host`, after you click Allow in the dialog) |
 
 Actions return a fresh screenshot by default (`ARMS_AUTO_SCREENSHOT`). Coordinates refer to the last screenshot.
+
+### UI elements instead of pixel guessing
+
+`list_elements` reads the controls of the foreground window (or one given by `title`, `process` or `handle`) through
+Windows UI Automation: name, control type, automation id, rectangle and center in last-screenshot pixels, enabled
+and focused. Filter by `name` (substring), `control_type` (`Button`, `Edit`, `MenuItem` ...) and `automation_id`;
+the output is capped (`limit` <= 200, `max_depth` <= 25, at most 4000 elements walked) and every query has a hard
+time limit (`timeout_ms`, default 4 s), so a hung app cannot stall the server. `click_element` finds one element by
+such a query and clicks the center of its rectangle through the ordinary `click` path - consent, the host shell
+rule, the taskbar rules, fail-safe corners, human yield and the rate limit apply unchanged; nothing is invoked or
+set through UI Automation. Element names are untrusted screen text (cleaned and labelled), password fields are
+listed without their name, field values are never read, and the elements of the consent window, Windows' security
+prompts (UAC, credentials, lock screen) and - on the host - shells and launchers are not listed at all. Standard
+library only (raw ctypes COM calls to `IUIAutomation`), in the world and on the host. Details:
+[SECURITY.md](SECURITY.md#defenses) ("UI elements").
 
 ## Configuration
 
@@ -270,7 +287,7 @@ value is reported in `world_status` and the default is used instead.
 python -m unittest discover -s tests -t .
 ```
 
-336 tests, fake backends only (nothing touches the real mouse, keyboard or power state, and no real dialog is
+374 tests, fake backends only (nothing touches the real mouse, keyboard or power state, and no real dialog is
 shown). CI runs them on Windows and Ubuntu with Python 3.9 and 3.13; the tests that need Windows (Windows Sandbox
 preparation, the `.cmd` launcher) skip themselves on Ubuntu.
 

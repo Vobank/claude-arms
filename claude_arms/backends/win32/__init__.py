@@ -71,6 +71,19 @@ class Win32Backend(Backend):
     def window_info_at(self, x: int, y: int) -> Optional[Dict]:
         return self._windows.window_info_at(x, y)
 
+    # --- UI elements (UI Automation, read-only) ---
+    def ui_elements(self, query: Dict, window_check=None) -> Dict:
+        hwnd = self._windows.ui_window(query.get("handle"), query.get("title"), query.get("process"))
+        info = self._windows.window_info(hwnd) or {}
+        _, pid = self._windows._thread_process(hwnd)
+        info = dict(info, handle=int(hwnd), pid=pid, rect=self._windows._rect(hwnd))
+        if window_check is not None:
+            window_check(dict(info))  # before a single element is read
+        from . import uia
+        res = uia.run_query(int(hwnd), query)
+        res["window"] = {k: info.get(k) for k in ("handle", "title", "process", "class", "pid", "rect")}
+        return res
+
     # --- host-only probes used by the safety guard ---
     def last_input_tick(self) -> int:
         info = self._api.LASTINPUTINFO()

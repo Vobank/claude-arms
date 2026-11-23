@@ -38,9 +38,10 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from .. import __version__, keys as K
+from .. import __version__, keys as K, uia
 from ..backends.base import BUTTONS, Backend, BackendError
 from ..geometry import GeometryError, Rect
+from ..safety import SafetyError, check_ui_window
 
 log = logging.getLogger("claude_arms.guest")
 
@@ -202,6 +203,20 @@ def r_focus(g: "Guest", body: Dict) -> Dict:
     return {"window": g.backend.focus_window(title, process)}
 
 
+def r_elements(g: "Guest", body: Dict) -> Dict:
+    """The UI elements of a window of this desktop (read-only). Windows' security prompts and the agent's own
+    windows are refused here already (the shell rule is a host rule: the world may use its shells)."""
+    try:
+        query = uia.normalize_query(body.get("query"))
+    except ValueError as e:
+        raise BadRequest(str(e))
+    own = os.getpid()
+    try:
+        return g.backend.ui_elements(query, window_check=lambda info: check_ui_window(info, False, own))
+    except SafetyError as e:
+        raise BackendError(str(e))
+
+
 def r_shutdown(g: "Guest", body: Dict) -> Dict:
     want_os = bool(body.get("os"))
     if want_os and not g.allow_os_shutdown:
@@ -228,6 +243,7 @@ ROUTES: Dict[Tuple[str, str], Callable[["Guest", Dict], Dict]] = {
     ("POST", "/v1/type"): r_type,
     ("GET", "/v1/windows"): r_windows,
     ("POST", "/v1/focus"): r_focus,
+    ("POST", "/v1/elements"): r_elements,
     ("POST", "/v1/shutdown"): r_shutdown,
     ("GET", "/v1/_fake/log"): r_fake_log,
 }

@@ -8,11 +8,12 @@ keeps a fake cursor and a fake window list.
 from __future__ import annotations
 
 import threading
+import time
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from .base import AbortCheck, Backend, BackendError, Capture, check_abort
 from ..geometry import Monitor, Rect, order_monitors
-from .. import keys as K, png
+from .. import keys as K, png, uia
 
 
 class FakeBackend(Backend):
@@ -38,6 +39,18 @@ class FakeBackend(Backend):
         self.point_info = None  # callable (x, y) -> info for window_info_at; default: the foreground window
         self.after_chunk = None  # tests: called after each typed chunk / key combo / wheel notch
         self.last_sent = None  # the key combo / text chunk sent last (for after_chunk)
+        # UI elements (ui_elements): handle -> {"handle", "info" (as foreground_info, with pid), "rect", "tree": raw
+        # elements with "children"}; tests replace it. ``ui_block``: an Event the walk waits on (a hung app).
+        self.ui: Dict[int, Dict] = {101: {"handle": 101, "rect": [200, 150, 1200, 800],
+                                          "info": {"process": "notepad.exe", "class": "Notepad",
+                                                   "title": "Untitled - Notepad", "pid": 4242},
+                                          "tree": [{"name": "File", "control_type": 50011, "rect": [210, 190, 40, 24]},
+                                                   {"name": "Text editor", "control_type": 50004,
+                                                    "automation_id": "15", "rect": [210, 230, 1180, 700],
+                                                    "focused": True}]}}
+        self.ui_foreground: Optional[int] = 101
+        self.ui_block: Optional[threading.Event] = None
+        self.ui_runner = uia.Bounded()
         self._lock = threading.Lock()
 
     def _record(self, op: str, **kw) -> None:
@@ -143,6 +156,39 @@ class FakeBackend(Backend):
 
     def list_windows(self) -> List[Dict]:
         return [dict(w) for w in self.windows]
+
+    # --- UI elements: the same walker, caps and hard timeout as the Win32 backend, over ``self.ui`` ---
+    def ui_elements(self, query: Dict, window_check=None) -> Dict:
+        handle = query.get("handle")
+        title = (query.get("title") or "").lower()
+        proc = (query.get("process") or "").lower().replace(".exe", "")
+        if handle is not None:
+            win = self.ui.get(handle)
+        elif title or proc:
+            win = next((w for w in self.ui.values()
+                        if (not title or title in str(w["info"].get("title", "")).lower())
+                        and (not proc or str(w["info"].get("process", "")).lower().replace(".exe", "") == proc)),
+                       None)
+        else:
+            win = self.ui.get(self.ui_foreground) if self.ui_foreground is not None else None
+        if win is None:
+            raise BackendError("no such window" if handle is not None or title or proc else "no foreground window")
+        info = dict(win["info"], handle=win["handle"], rect=list(win.get("rect") or [0, 0, 0, 0]))
+        if window_check is not None:
+            window_check(dict(info))
+        self._record("ui_elements", handle=win["handle"])
+
+        def children(node: Dict):
+            if self.ui_block is not None:
+                self.ui_block.wait()  # tests: an app that does not answer
+            return node.get("children") or []
+
+        def run():
+            deadline = time.monotonic() + query["timeout"] * uia.COOPERATIVE_SHARE
+            return uia.walk({"children": win.get("tree") or []}, children, lambda n: n, query, deadline)
+        res = self.ui_runner.run(run, query["timeout"])
+        res["window"] = {k: info.get(k) for k in ("handle", "title", "process", "class", "pid", "rect")}
+        return res
 
     def focus_window(self, title: Optional[str] = None, process: Optional[str] = None) -> Dict:
         t = (title or "").lower()

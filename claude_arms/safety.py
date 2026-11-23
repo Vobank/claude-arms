@@ -1253,6 +1253,40 @@ def check_host_focus_target(info: Optional[Dict]) -> None:
                           "front." % label + HOST_SHELL_HINT)
 
 
+# Windows whose UI elements are never listed (list_elements / click_element), on any target: Windows' own security
+# prompts - UAC (consent.exe, when it is not on the secure desktop), credential prompts, the lock / logon screen.
+PROTECTED_UI_PROCESSES = frozenset({"consent.exe", "credentialuibroker.exe", "logonui.exe", "lockapp.exe"})
+CONSENT_WINDOW_CLASS_PREFIX = "claude-arms-consent"  # _consent_win32: the host consent window
+
+
+def check_ui_window(info: Optional[Dict], shell_rule: bool, own_pid: Optional[int] = None) -> None:
+    """list_elements / click_element: whether the elements of the top-level window ``info`` (``process``, ``class``,
+    ``title``, ``pid`` ...) may be read at all. Refused: a window whose program cannot be identified; claude-arms' own
+    windows (the consent window - by its class, or any window of this process, ``own_pid``); Windows' security
+    prompts (:data:`PROTECTED_UI_PROCESSES`); and with ``shell_rule`` (the host, ARMS_ALLOW_HOST_SHELL unset) a
+    command shell or launcher (:func:`shell_window`) - nothing may be typed or clicked there, so its elements are not
+    needed and not shown."""
+    if _unknown(info):
+        raise SafetyError("refused: the UI elements of a window whose program cannot be identified (switching "
+                          "windows, a secure desktop, or a protected process) are not listed. Take a screenshot and "
+                          "try again once an ordinary app window is there.")
+    cls = _cls(info)
+    pid = (info or {}).get("pid")
+    if cls.startswith(CONSENT_WINDOW_CLASS_PREFIX) or (own_pid is not None and isinstance(pid, int)
+                                                        and not isinstance(pid, bool) and pid == own_pid):
+        raise SafetyError("refused: the elements of claude-arms' own windows (the host consent dialog) are never "
+                          "listed or clicked - only the user answers that dialog." + _ASK_USER)
+    if _proc(info or {}) in PROTECTED_UI_PROCESSES:
+        raise SafetyError("refused: %s is a Windows security prompt (UAC, credentials, lock screen); its elements are "
+                          "never listed or clicked. Ask the user to answer it themselves." % _proc(info or {}))
+    if shell_rule:
+        label = shell_window(info)
+        if label:
+            raise SafetyError("refused on the user's real desktop: the UI elements of %s (a command shell or "
+                              "launcher, where no keyboard input or clicks are allowed) are not listed." % label
+                              + HOST_SHELL_HINT)
+
+
 # Commands that shut down, restart, sign out, lock or disconnect Windows (and a few Unix ones for WSL).
 # Pattern based - a heuristic against accidents and simple tricks, not a sandbox: a determined
 # obfuscation (variables, encoded commands, scripts written to disk) gets past it.

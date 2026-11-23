@@ -517,6 +517,42 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
   vEthernet/Hyper-V adapters - plus the default-route address of each family), so a compromised guest cannot point the host at its own LAN or vEthernet
   services. The sandbox's NAT subnet is chosen by Windows at runtime and the standard library cannot read
   interface prefixes, so it is not pinned: another RFC 1918 machine on your LAN remains a possible target.
+- **UI elements** (`list_elements`, `click_element`; `claude_arms/uia.py`, `claude_arms/backends/win32/uia.py`,
+  `safety.check_ui_window`). **What listing can reveal:** the name, control type, automation id, class, rectangle
+  and enabled / focused / off-screen state of the controls of one top-level window - roughly what a screenshot of
+  it shows, plus text a screenshot may not: labels of collapsed or scrolled-away items (only with `offscreen: true`;
+  by default elements UI Automation reports as off the screen are left out), tooltips' and icons' accessible names,
+  and automation ids. It does **not** read values: no `ValuePattern`, `TextPattern` or any other pattern is ever
+  requested (the code calls a fixed list of methods - checked by a test), so the content of an edit box, and above
+  all of a password field, is never read. **Redactions and refusals:** a password field (`IsPassword`) is listed
+  as `(password field)` - its name is not even read by the Win32 layer, and the tool layer replaces it again; on
+  the host a name that looks like a secret (`safety.looks_secret`) is shown as `(hidden: looks like a secret)`.
+  Before a single element is read, the window is checked and refused if it is claude-arms' own window (the consent
+  dialog, by its class or because it belongs to the server's process - only the human answers it), a Windows
+  security prompt (`consent.exe` - UAC when it is not on the secure desktop -, `CredentialUIBroker.exe`,
+  `LogonUI.exe`, `LockApp.exe`), a window whose program cannot be identified (the secure desktop has no
+  foreground window at all), and on the host - unless `ARMS_ALLOW_HOST_SHELL=1` - a shell or launcher
+  (`safety.shell_window`). The guest agent applies the same window check (without the host shell rule) and the host
+  checks the window the guest reports again. **On the host** listing is a host call like a screenshot: it needs the
+  user's Allow, is refused while the fail-safe is tripped, and is audited without element names (count and process
+  only). **Clicking:** `click_element` resolves the element to the center of its rectangle (it must lie inside the
+  last screenshot, be enabled and on the screen) and then uses the same code path as `click`
+  (`tools.Session._click_at`): the shell / taskbar / file-name pointer rules before and again after the rate
+  limiter, the double-click re-check, the fail-safe corners, human yield, rate limit and audit; additionally a
+  click whose point lies on another program's window is refused (the element is covered). Nothing is invoked,
+  toggled, focused or set through UI Automation, so no input bypasses those checks. **Time bounds:** UI Automation
+  calls into the target app and can hang on an unresponsive one, so each query runs on a worker thread with a hard
+  timeout (`timeout_ms`, 0.5-10 s, default 4 s; the walk also stops itself at 75 % of it with a partial result), the
+  `IUIAutomation2` connection and transaction timeouts are set to at most 2 s per call, and while a timed-out query
+  is still stuck further queries are refused at once (at most one stuck thread). Output is capped: at most 200
+  elements returned, depth 25, 4000 elements walked, names cut to 150 characters. **Implementation choice:** raw
+  ctypes COM vtable calls to `CUIAutomation` rather than a PowerShell helper with `System.Windows.Automation`: no
+  process start per query, no dependence on execution policy / Constrained Language Mode / AppLocker, no shell
+  started from the server; the vtable indices come from the interfaces' method lists as declared in
+  `UIAutomationClient.h` (tests check them). **Limits:** an app's UI Automation provider decides what it reports - a
+  custom control may expose a misleading name or rectangle, so element names are untrusted data like any screen text;
+  a child window of another process embedded in the listed window (rare) is part of its tree and is not checked
+  separately.
 - **Untrusted text from the world** (`claude_arms/sanitize.py`): the guest agent's error messages, window
   titles and process names (`list_windows`, `focus_window`; on the host too, since titles come from web pages),
   the agent version and monitor list in `world_status` are capped and stripped of control and bidi characters;

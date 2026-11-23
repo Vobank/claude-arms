@@ -525,6 +525,23 @@ def find_window(title: Optional[str], process: Optional[str]) -> Dict:
     return (exact or matches)[0]  # EnumWindows order = z-order, topmost first
 
 
+def ui_window(handle: Optional[int], title: Optional[str], process: Optional[str]) -> int:
+    """The top-level window whose UI elements are listed: ``handle`` (must be a visible top-level window), else the
+    first window matching ``title`` / ``process`` like focus_window picks it, else the foreground window."""
+    if handle is not None:
+        if not api.IsWindow(handle) or not api.IsWindowVisible(handle) or \
+                int(api.GetAncestor(handle, api.GA_ROOT) or 0) != int(handle):
+            raise BackendError("no visible top-level window has the handle %d (it may have closed)" % handle)
+        return int(handle)
+    if title or process:
+        return int(find_window(title, process)["handle"])
+    fg = api.GetForegroundWindow()
+    if not fg:
+        raise BackendError("there is no foreground window right now (switching windows, or a secure desktop); take a "
+                           "screenshot and try again")
+    return int(api.GetAncestor(fg, api.GA_ROOT) or fg)
+
+
 def _is_foreground(hwnd) -> bool:
     fg = api.GetForegroundWindow()
     return bool(fg) and (fg == hwnd or _root_owner(fg) == _root_owner(hwnd))

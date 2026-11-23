@@ -1,0 +1,303 @@
+"""UI elements by structure (Windows UI Automation), the platform-independent part.
+
+The model can ask for the controls of a window - name, control type, automation id, rectangle, enabled / focused -
+instead of guessing pixels, and click one by a query (:meth:`claude_arms.tools.Session.t_click_element`), which
+resolves it to the centre of its rectangle and then goes through the ordinary click path with all its checks.
+
+This module holds what does not need Windows, so it is shared by the Win32 backend
+(:mod:`claude_arms.backends.win32.uia`, raw ctypes COM calls), the fake backend (tests) and the guest agent:
+
+* :func:`normalize_query` - validation of a query (the tool arguments, a guest request);
+* :func:`walk` - a depth-first walk over any tree with caps on depth, visited nodes, matches and time;
+* :func:`element_record` - one element as a plain dict; a password field's name is never passed on;
+* :class:`Bounded` - runs a query on a worker thread with a hard timeout (UI Automation can hang on an unresponsive
+  app); while a timed-out query is still stuck, further queries are refused at once instead of piling up threads.
+
+Nothing here reads a control's value (no ValuePattern / TextPattern), so the content of a password field can never
+be returned; element names are untrusted screen text and are cleaned again where they reach the model.
+"""
+
+from __future__ import annotations
+
+import threading
+import time
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence
+
+from .backends.base import BackendError
+
+# UIA_<X>ControlTypeId (UIAutomationClient.h): id -> name the model sees and filters by.
+CONTROL_TYPES: Dict[int, str] = {
+    50000: "Button", 50001: "Calendar", 50002: "CheckBox", 50003: "ComboBox", 50004: "Edit", 50005: "Hyperlink",
+    50006: "Image", 50007: "ListItem", 50008: "List", 50009: "Menu", 50010: "MenuBar", 50011: "MenuItem",
+    50012: "ProgressBar", 50013: "RadioButton", 50014: "ScrollBar", 50015: "Slider", 50016: "Spinner",
+    50017: "StatusBar", 50018: "Tab", 50019: "TabItem", 50020: "Text", 50021: "ToolBar", 50022: "ToolTip",
+    50023: "Tree", 50024: "TreeItem", 50025: "Custom", 50026: "Group", 50027: "Thumb", 50028: "DataGrid",
+    50029: "DataItem", 50030: "Document", 50031: "SplitButton", 50032: "Window", 50033: "Pane", 50034: "Header",
+    50035: "HeaderItem", 50036: "Table", 50037: "TitleBar", 50038: "Separator", 50039: "SemanticZoom",
+    50040: "AppBar",
+}
+CONTROL_TYPE_NAMES = sorted(CONTROL_TYPES.values())
+_BY_NAME = {n.lower(): n for n in CONTROL_TYPE_NAMES}
+
+DEFAULT_DEPTH, MAX_DEPTH = 8, 25
+DEFAULT_LIMIT, MAX_LIMIT = 60, 200
+MAX_VISIT = 4000          # elements read per query at most (big web pages, data grids)
+DEFAULT_TIMEOUT, MIN_TIMEOUT, MAX_TIMEOUT = 4.0, 0.5, 10.0  # s, the hard timeout of one query
+COOPERATIVE_SHARE = 0.75  # the walk stops by itself (partial result) after this share of the timeout
+MAX_TEXT = 500            # query strings
+NAME_LIMIT = 300          # element names as read (the tool layer cuts further)
+PASSWORD_NAME = "(password field)"
+MAX_HANDLE = 1 << 48
+
+
+def control_type_name(cid: Any) -> str:
+    """The name of a UIA control type id ("Button"); "Unknown(<id>)" for an id this table does not know."""
+    if isinstance(cid, bool) or not isinstance(cid, int):
+        return "Unknown"
+    return CONTROL_TYPES.get(cid, "Unknown(%d)" % cid)
+
+
+def canonical_control_type(name: Any) -> Optional[str]:
+    """``name`` as a known control type name (case-insensitive, "button" -> "Button"), else None."""
+    if not isinstance(name, str):
+        return None
+    return _BY_NAME.get(name.strip().lower())
+
+
+def rect_from_ltrb(left: Any, top: Any, right: Any, bottom: Any) -> Optional[List[int]]:
+    """A RECT (left, top, right, bottom; physical pixels) as [x, y, w, h]; None if it is empty or absurd (UIA reports
+    an empty rectangle for elements that are not on the screen)."""
+    vals = [left, top, right, bottom]
+    if any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in vals):
+        return None
+    try:
+        l, t, r, b = (int(v) for v in vals)
+    except (ValueError, OverflowError):
+        return None
+    if r <= l or b <= t or any(abs(v) > 1 << 24 for v in (l, t, r, b)):
+        return None
+    return [l, t, r - l, b - t]
+
+
+def element_record(raw: Dict, depth: int) -> Dict:
+    """One element as the backends report it: ``name``, ``type`` (control type name), ``automation_id``, ``class``,
+    ``rect`` ([x, y, w, h] physical or None), ``enabled``, ``focused``, ``offscreen``, ``password``, ``depth``.
+
+    ``raw`` holds what was read: ``name``, ``control_type`` (id or name), ``automation_id``, ``class``, ``rect``
+    ([x, y, w, h]) or ``ltrb``, and the flags. A password field keeps its type, rectangle and flags, but its name is
+    replaced (its value is never read at all)."""
+    ct = raw.get("control_type", raw.get("type"))
+    ctype = control_type_name(ct) if isinstance(ct, int) else (canonical_control_type(ct) or "Unknown")
+    rect = raw.get("rect")
+    if isinstance(raw.get("ltrb"), (list, tuple)) and len(raw["ltrb"]) == 4:
+        rect = rect_from_ltrb(*raw["ltrb"])
+    elif isinstance(rect, (list, tuple)) and len(rect) == 4:
+        x, y, w, h = rect
+        rect = rect_from_ltrb(x, y, x + w, y + h) if all(
+            isinstance(v, (int, float)) and not isinstance(v, bool) for v in rect) else None
+    else:
+        rect = None
+    password = raw.get("password") is True
+    name = raw.get("name")
+    name = name[:NAME_LIMIT] if isinstance(name, str) else ""
+    if password:
+        name = PASSWORD_NAME
+    aid = raw.get("automation_id")
+    cls = raw.get("class")
+    return {"name": name, "type": ctype,
+            "automation_id": aid[:NAME_LIMIT] if isinstance(aid, str) else "",
+            "class": cls[:NAME_LIMIT] if isinstance(cls, str) else "",
+            "rect": rect, "enabled": raw.get("enabled") is not False, "focused": raw.get("focused") is True,
+            "offscreen": raw.get("offscreen") is True, "password": password, "depth": int(depth)}
+
+
+def _opt_text(q: Dict, key: str) -> Optional[str]:
+    v = q.get(key)
+    if v is None or v == "":
+        return None
+    if not isinstance(v, str):
+        raise ValueError("%s must be a string" % key)
+    if len(v) > MAX_TEXT:
+        raise ValueError("%s is too long (at most %d characters)" % (key, MAX_TEXT))
+    return v
+
+
+def _opt_int(q: Dict, key: str, default: int, lo: int, hi: int) -> int:
+    v = q.get(key, default)
+    if v is None:
+        return default
+    if isinstance(v, bool) or not isinstance(v, int) or not lo <= v <= hi:
+        raise ValueError("%s must be an integer %d..%d" % (key, lo, hi))
+    return v
+
+
+def normalize_query(q: Any) -> Dict:
+    """A validated query: the window (``handle`` / ``title`` substring / ``process``; none = the foreground window),
+    the filters (``name`` substring, ``control_type`` name, ``automation_id``; case-insensitive), the caps
+    (``max_depth``, ``limit``), ``offscreen`` (include elements UIA reports as off the screen) and ``timeout`` (s).
+    Keys it does not know are ignored (tool arguments such as ``button`` share the dict). Raises ValueError."""
+    if not isinstance(q, dict):
+        raise ValueError("the query must be an object")
+    handle = q.get("handle")
+    if handle is not None and (isinstance(handle, bool) or not isinstance(handle, int) or not 0 < handle < MAX_HANDLE):
+        raise ValueError("handle must be a positive integer (a window handle from list_elements)")
+    ctype = q.get("control_type")
+    if ctype is not None and ctype != "":
+        canon = canonical_control_type(ctype)
+        if canon is None:
+            raise ValueError("control_type must be one of: %s" % ", ".join(CONTROL_TYPE_NAMES))
+        ctype = canon
+    else:
+        ctype = None
+    timeout_ms = q.get("timeout_ms")
+    if timeout_ms is None:
+        timeout = q.get("timeout", DEFAULT_TIMEOUT)
+        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not (
+                MIN_TIMEOUT <= float(timeout) <= MAX_TIMEOUT):
+            raise ValueError("timeout must be %g..%g s" % (MIN_TIMEOUT, MAX_TIMEOUT))
+        timeout = float(timeout)
+    else:
+        timeout = _opt_int(q, "timeout_ms", int(DEFAULT_TIMEOUT * 1000), int(MIN_TIMEOUT * 1000),
+                           int(MAX_TIMEOUT * 1000)) / 1000.0
+    offscreen = q.get("offscreen", False)
+    if not isinstance(offscreen, bool):
+        raise ValueError("offscreen must be true or false")
+    return {"handle": handle, "title": _opt_text(q, "title"), "process": _opt_text(q, "process"),
+            "name": _opt_text(q, "name"), "control_type": ctype, "automation_id": _opt_text(q, "automation_id"),
+            "max_depth": _opt_int(q, "max_depth", DEFAULT_DEPTH, 1, MAX_DEPTH),
+            "limit": _opt_int(q, "limit", DEFAULT_LIMIT, 1, MAX_LIMIT), "offscreen": offscreen, "timeout": timeout}
+
+
+def matches(rec: Dict, query: Dict) -> bool:
+    """Whether the element record ``rec`` passes the filters of ``query`` (and is on the screen unless
+    ``offscreen``). Names match as a case-insensitive substring, type and automation id exactly (case-insensitive).
+    A password field matches a name filter only by its placeholder name: its real name is never compared."""
+    if not query.get("offscreen") and rec.get("offscreen"):
+        return False
+    name = query.get("name")
+    if name and name.casefold() not in str(rec.get("name") or "").casefold():
+        return False
+    ctype = query.get("control_type")
+    if ctype and str(rec.get("type") or "").lower() != ctype.lower():
+        return False
+    aid = query.get("automation_id")
+    if aid and str(rec.get("automation_id") or "").casefold() != aid.casefold():
+        return False
+    return True
+
+
+def walk(root: Any, children: Callable[[Any], Sequence[Any]], read: Callable[[Any], Dict], query: Dict,
+         deadline: float, clock: Callable[[], float] = time.monotonic,
+         release: Callable[[Any], None] = lambda node: None) -> Dict:
+    """Depth-first walk below ``root`` (not included), in tree order.
+
+    ``children(node)`` lists a node's children, ``read(node)`` returns its raw properties (:func:`element_record`),
+    ``release(node)`` frees a node once it is done with (COM references; every node, the root included, is released
+    exactly once, also when the walk stops early). Stops at ``query["limit"]`` matches, after :data:`MAX_VISIT`
+    elements and at ``deadline`` (``clock`` time) - the result then says so in ``truncated``; elements deeper than
+    ``query["max_depth"]`` are not read (``truncated`` has "depth" if some element at that depth was not expanded).
+    Returns ``{"elements": [...], "truncated": [...], "visited": n}``."""
+    limit, max_depth = query.get("limit", DEFAULT_LIMIT), query.get("max_depth", DEFAULT_DEPTH)
+    out: List[Dict] = []
+    truncated: List[str] = []
+    visited = 0
+    stack: List[Any] = [(root, 0)]
+    try:
+        while stack:
+            node, depth = stack.pop()
+            try:
+                if depth > 0:
+                    visited += 1
+                    rec = element_record(read(node), depth)
+                    if matches(rec, query):
+                        out.append(rec)
+                        if len(out) >= limit:
+                            truncated.append("limit")
+                            break
+                if depth >= max_depth:
+                    if "depth" not in truncated:
+                        truncated.append("depth")
+                    continue
+                if visited >= MAX_VISIT:
+                    truncated.append("nodes")
+                    break
+                if clock() >= deadline:
+                    truncated.append("time")
+                    break
+                kids = list(children(node) or ())
+                stack.extend((k, depth + 1) for k in reversed(kids))
+            finally:
+                release(node)
+    finally:
+        for node, _ in stack:
+            release(node)
+    return {"elements": out, "truncated": truncated, "visited": visited}
+
+
+class UIATimeout(BackendError):
+    """A UI Automation query did not finish within its hard timeout."""
+
+
+class Bounded:
+    """Runs one query at a time on a worker thread of its own, with a hard timeout.
+
+    A cross-process UI Automation call into a hung app can block for a long time, and a Python thread cannot be
+    killed. So the caller waits at most ``timeout`` seconds and gets :class:`UIATimeout`; the worker is left to
+    finish (a daemon thread; the walk stops by itself at its own deadline once the call returns), and while it is
+    still running every further query is refused at once - at most one stuck thread exists per runner."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._worker: Optional[threading.Thread] = None
+
+    def busy(self) -> bool:
+        w = self._worker
+        return w is not None and w.is_alive()
+
+    def run(self, fn: Callable[[], Any], timeout: float) -> Any:
+        box: Dict[str, Any] = {}
+        done = threading.Event()
+
+        def target() -> None:
+            try:
+                box["result"] = fn()
+            except BaseException as e:  # noqa: B036 - handed to the caller
+                box["error"] = e
+            finally:
+                done.set()
+        with self._lock:
+            if self.busy():
+                raise BackendError("an earlier UI element query is still stuck (an app is not responding); element "
+                                   "queries are refused until it returns. Use screenshots meanwhile, or close / wait "
+                                   "for the hung app.")
+            worker = threading.Thread(target=target, name="arms-uia", daemon=True)
+            self._worker = worker
+            worker.start()
+        if not done.wait(timeout):
+            raise UIATimeout("the UI element query did not finish within %.1f s (the app may be busy or not "
+                             "responding); nothing was clicked. Use a screenshot instead, or try again with fewer "
+                             "elements (a window handle, max_depth, filters)." % timeout)
+        err = box.get("error")
+        if err is not None:
+            if isinstance(err, BackendError):
+                raise err
+            if isinstance(err, Exception):
+                raise BackendError("the UI element query failed (%s: %s)" % (type(err).__name__, err))
+            raise err
+        return box.get("result")
+
+
+def filter_records(records: Iterable[Any], query: Dict) -> List[Dict]:
+    """Records (from a backend, possibly a compromised guest) re-normalised and re-filtered: malformed entries are
+    dropped, password names replaced again, at most ``query["limit"]`` kept."""
+    out: List[Dict] = []
+    for r in records:
+        if not isinstance(r, dict):
+            continue
+        depth = r.get("depth")
+        rec = element_record(r, depth if isinstance(depth, int) and not isinstance(depth, bool) else 0)
+        if matches(rec, query):
+            out.append(rec)
+            if len(out) >= query.get("limit", DEFAULT_LIMIT):
+                break
+    return out

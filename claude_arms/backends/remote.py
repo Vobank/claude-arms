@@ -179,5 +179,19 @@ class RemoteBackend(Backend):
             raise BackendError("the world agent sent a malformed window")
         return dict(w)
 
+    def ui_elements(self, query: Dict, window_check=None) -> Dict:
+        # The guest checks the window itself (protected windows) and walks the tree within the query's timeout; the
+        # answer comes from a world that may be compromised, so its shape is checked here and every string is
+        # cleaned again by the tool layer.
+        r = self.call("POST", "/v1/elements", {"query": query}, timeout=float(query.get("timeout") or 4.0) + 15.0)
+        win, els, trunc = r.get("window"), r.get("elements"), r.get("truncated")
+        if not isinstance(win, dict) or not isinstance(els, list):
+            raise BackendError("the world agent sent a malformed element list")
+        if window_check is not None:
+            window_check(dict(win))
+        return {"window": dict(win), "elements": [e for e in els[:1000] if isinstance(e, dict)],
+                "truncated": [t for t in trunc if isinstance(t, str)][:8] if isinstance(trunc, list) else [],
+                "visited": r.get("visited") if isinstance(r.get("visited"), int) else None}
+
     def shutdown(self, os_shutdown: bool) -> Dict:
         return self.call("POST", "/v1/shutdown", {"os": os_shutdown}, timeout=10.0)
