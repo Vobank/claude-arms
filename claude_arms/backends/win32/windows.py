@@ -158,6 +158,14 @@ def _thread_process(hwnd) -> Tuple[int, int]:
     return int(tid or 0), int(pid.value)
 
 
+def window_pid(hwnd) -> int:
+    """The process that owns window ``hwnd`` (Win32), 0 if it is gone or cannot be asked."""
+    try:
+        return _thread_process(hwnd)[1]
+    except Exception:
+        return 0
+
+
 def _focused(tid: int):
     """The control that has the keyboard focus in thread ``tid``; None if there is none."""
     gti = api.GUITHREADINFO()
