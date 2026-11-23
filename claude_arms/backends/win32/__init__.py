@@ -82,6 +82,7 @@ class Win32Backend(Backend):
         if window_check is not None:
             window_check(dict(info))  # before a single element is read
         from . import uia
+        from ... import uia as core_uia
         res = uia.run_query(int(hwnd), query, pid, str(info.get("process") or ""))
         # After the read: still the same window (a handle can be destroyed and reused), checked once more.
         _, pid_now = self._windows._thread_process(hwnd)
@@ -90,6 +91,14 @@ class Win32Backend(Backend):
                                "nothing was returned. Take a screenshot and try again.")
         if window_check is not None:
             window_check(dict(info, process=self._windows.process_name_now(pid_now) or info.get("process")))
+        for hosted_pid, hosted_hwnd in res.pop("hosted", None) or ():  # a UWP frame's app window: again as well
+            now = core_uia.hosted_window(lambda h: self._windows.hosted_hwnd_info(h, hwnd), self._windows.process_name_now,
+                                    hosted_pid, hosted_hwnd)
+            if now is None:
+                raise BackendError("the window changed while its elements were read (it closed or was replaced); "
+                                   "nothing was returned. Take a screenshot and try again.")
+            if window_check is not None:
+                window_check(now)
         if query.get("on_screen_only"):
             self._windows.ensure_on_screen(hwnd)
         res["window"] = {k: info.get(k) for k in ("handle", "title", "process", "class", "pid", "rect")}

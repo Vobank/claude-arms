@@ -538,7 +538,7 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
   into; the answer says how many subtrees were left out. **Visibility on the host:** a window the user cannot see is
   not read - minimized, cloaked by DWM (other virtual desktops, suspended apps) or not visible windows are refused
   (`windows.ensure_on_screen`), as are windows positioned outside every monitor (`MonitorFromRect`, e.g. at
-  -30000,-30000) and layered windows with a constant alpha of 0 (`GetLayeredWindowAttributes`); an unanswerable
+  -30000,-30000) and layered windows with a constant alpha below 8 of 255 (`GetLayeredWindowAttributes`; 1 draws as little as 0); an unanswerable
   cloaked-state query counts as cloaked on the host (a window *list* keeps such a window). Checked before and
   after the read; there is no option to allow it on the host (a minimized
   window can be restored with `focus_window` first, which is visible to the user). In the world any window of the
@@ -557,22 +557,36 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
   last screenshot, be enabled and on the screen; `index` is the element's number in `list_elements` for the same
   query - the list is numbered once, before anything is dropped, and an element at that number that has no rectangle
   or is disabled is refused, never replaced by the next one). **Which element:** every listed element carries an
-  opaque `id` (its UI Automation RuntimeId); `click_element(id=...)` searches the window for exactly that id and
-  refuses if it is not there exactly once, so an element inserted or removed between the listing and the click can
-  never shift the click onto a different one. `index` must come with `expected_name` (the name shown) - or the id -
+  opaque `id` (its UI Automation RuntimeId plus a 40-bit hash of its identity: control type, automation id, the
+  name as read, class); `click_element(id=...)` searches the window for exactly that id and refuses if it is not
+  there exactly once. The hash matters because the RuntimeId of legacy Win32 controls (tabs, list boxes, menus,
+  toolbars, combo lists, status-bar parts) is *positional* (`..., 0xfffffffc, item index`): after item 0 is deleted,
+  the old id of item 1 is the RuntimeId of the next item (verified live on own windows). With the hash that old id
+  matches nothing and the click is refused ("list again") instead of landing on the neighbour. Limit: items that are
+  identical in type, automation id, name and class still share an identity (a shift among them is not detected;
+  the screenshot decides there). Ids are at most 160 characters (the longest real one, 16 runtime-id parts, is 155)
+  and validated strictly (the whole text, no trailing newline). `index` must come with `expected_name` (the name shown) - or the id -
   and is refused if the element at that number is not that one (two siblings with the same name remain
   indistinguishable by index: prefer `id`). The click-time walk is never trusted when it was cut short: errors (a
   subtree that could not be read, a child that could not be fetched), the time limit or the element budget refuse
   the click, and so does a lone match from a walk that stopped at the depth limit (it cannot show that nothing else
-  matches). Name filters and name comparisons use only the name as shown (cleaned, 150 characters), and a secret-looking
+  matches - that applies to a name / type query; a click by `id` or by `index` + `expected_name` names its element
+  exactly and does not depend on the rest of the tree, so only errors, time and the element budget refuse it).
+  Name filters and name comparisons use only the name as shown (cleaned, 150 characters), and a secret-looking
   name is recognised on the whole text before it is cut. Then the click uses the same code path as `click`
   (`tools.Session._click_at`): the shell / taskbar / file-name pointer rules before and again after the rate
   limiter, the double-click re-check, the fail-safe corners, human yield, rate limit and audit; additionally a
   click is refused unless the top-level window at the click point is exactly the listed window (`WindowFromPoint` ->
   root handle compared with the listed handle: a second window of the same program over the element counts as
   covering it); an owned popup of the same process (a combo box drop-down, a menu - GetWindow(GW_OWNER) chain reaches
-  the listed window and the process id is the same) is the listed window's own and is allowed, after passing the same
-  window check (security prompts, own windows, host shells); an owned window of another process never is. The
+  the listed window and the process id is the same) is allowed only for an element that lives IN that popup: every
+  element carries the top-level window it lives in (UIA NativeWindowHandle of its nearest window ancestor, resolved
+  with GA_ROOT) and that must be the window at the click point, which must also pass the same window check (security
+  prompts, own windows, host shells). A popup over an element of another window - the program's own "Save changes?"
+  box over a previously listed element - is "covered by another window" (named in the refusal, so it can be listed
+  and decided on); an unknown element window gets no popup allowance; an owned window of another process never does.
+  (A second check with `ElementFromPoint` + `CompareRuntimeIds` just before the click was considered and not
+  added: the window binding already closes the case, and it would need a new backend / guest call.) The
   world's agent has no "window at a point" call, so in the world this check is not made (the world is disposable). Nothing is invoked,
   toggled, focused or set through UI Automation, so no input bypasses those checks. **Time bounds:** UI Automation
   calls into the target app and can hang on an unresponsive one, so each query runs on a worker thread with a hard
@@ -590,9 +604,14 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
   process's subtree is left out as foreign (the answer says so; use screenshots there). UWP apps are the one
   exception to the one-process rule: their top-level window belongs to `ApplicationFrameHost.exe` and the content
   below it is a `Windows.UI.Core.CoreWindow` of the app's own process - when the root is `ApplicationFrameHost.exe`,
-  the first such element names the single hosted process, which is then read like the root, but only if it passes
-  `check_ui_window` as a window of its own (not a security prompt, not claude-arms, on the host not a shell); a second
-  CoreWindow of another process stays foreign. This path was implemented conservatively and covered by tests with
+  the first such element whose own window (NativeWindowHandle) is a descendant of the frame being listed and
+  belongs to the element's process - not to `ApplicationFrameHost.exe` itself - names the single hosted process,
+  which is then read like the root, but only if its real window (its actual class and title, not a stand-in) passes
+  `check_ui_window` as a window of its own (not a security prompt, not claude-arms, on the host not a shell); an
+  element that only looks like a CoreWindow (no handle, not a child of the frame) is skipped and does not use up the
+  one adoption, a second CoreWindow of another process stays foreign, and the adopted window is looked at again after
+  the read together with the frame (a different process, moved out of the frame or turned into a prompt discards the
+  answer). This path was implemented conservatively and covered by tests with
   fakes; it was not verified live against a real UWP app (no own UWP window was available for a listing-only check).
 - **Untrusted text from the world** (`claude_arms/sanitize.py`): the guest agent's error messages, window
   titles and process names (`list_windows`, `focus_window`; on the host too, since titles come from web pages),

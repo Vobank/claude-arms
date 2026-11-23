@@ -10,7 +10,8 @@ name in the interface's method list as declared in UIAutomationClient.h (tests c
 
 What is read: per element only the cached properties ProcessId, Name, ControlType, AutomationId, ClassName,
 BoundingRectangle, IsEnabled, HasKeyboardFocus, IsOffscreen, IsPassword and RuntimeId (the element's identity, a
-SAFEARRAY of ints, read from the cache with GetCachedPropertyValue and freed with VariantClear) - one cross-process
+SAFEARRAY of ints, read from the cache with GetCachedPropertyValue and freed with VariantClear) and
+NativeWindowHandle (the window an element lives in, so that a click can check what is at the point) - one cross-process
 call per expanded element (``FindAllBuildCache`` on its children with a cache request). No pattern is ever requested: no Value, no
 Text, no Invoke - this module cannot read a field's content or press anything.
 
@@ -88,9 +89,10 @@ IID_IUIAUTOMATION2 = "{34723aff-0c9d-49d0-9896-7ab52df8cd8a}"
 PROP_RUNTIME_ID = 30000
 PROP_BOUNDING_RECTANGLE, PROP_PROCESS_ID, PROP_CONTROL_TYPE, PROP_NAME = 30001, 30002, 30003, 30005
 PROP_HAS_KEYBOARD_FOCUS, PROP_IS_ENABLED, PROP_AUTOMATION_ID, PROP_CLASS_NAME = 30008, 30010, 30011, 30012
-PROP_IS_PASSWORD, PROP_IS_OFFSCREEN = 30019, 30022
-CACHED_PROPERTIES = (PROP_RUNTIME_ID, PROP_PROCESS_ID, PROP_NAME, PROP_CONTROL_TYPE, PROP_AUTOMATION_ID, PROP_CLASS_NAME, PROP_BOUNDING_RECTANGLE,
-                     PROP_IS_ENABLED, PROP_HAS_KEYBOARD_FOCUS, PROP_IS_OFFSCREEN, PROP_IS_PASSWORD)
+PROP_IS_PASSWORD, PROP_NATIVE_WINDOW_HANDLE, PROP_IS_OFFSCREEN = 30019, 30020, 30022
+CACHED_PROPERTIES = (PROP_RUNTIME_ID, PROP_PROCESS_ID, PROP_NAME, PROP_CONTROL_TYPE, PROP_AUTOMATION_ID,
+                     PROP_CLASS_NAME, PROP_BOUNDING_RECTANGLE, PROP_IS_ENABLED, PROP_HAS_KEYBOARD_FOCUS,
+                     PROP_IS_OFFSCREEN, PROP_IS_PASSWORD, PROP_NATIVE_WINDOW_HANDLE)
 TREESCOPE_CHILDREN = 2
 CLSCTX_INPROC_SERVER = 1
 COINIT_MULTITHREADED = 0
@@ -210,6 +212,13 @@ def _cached_int(el: int, prop: str) -> Optional[int]:
     return int(out.value) if hr >= 0 else None
 
 
+def _cached_hwnd(el: int) -> int:
+    """The element's own window handle (UIA_NativeWindowHandlePropertyId; 0 for elements that are not a window)."""
+    out = ctypes.c_void_p()
+    hr = vcall(el, vindex(_E, "get_CachedNativeWindowHandle"), (ctypes.POINTER(ctypes.c_void_p),), ctypes.byref(out))
+    return int(out.value or 0) if hr >= 0 else 0
+
+
 def _cached_runtime_id(el: int) -> Optional[List[int]]:
     """The element's RuntimeId (UIA_RuntimeIdPropertyId) from its cache: a SAFEARRAY of ints in a VARIANT, copied out
     and then freed (VariantClear destroys the array). None if it is not available or not of that shape."""
@@ -248,7 +257,12 @@ def read_element(el: int) -> Dict:
     r = W.RECT()
     rect_ok = vcall(el, vindex(_E, "get_CachedBoundingRectangle"), (ctypes.POINTER(W.RECT),), ctypes.byref(r)) >= 0
     password = _cached_bool(el, "IsPassword")
-    return {"pid": _cached_int(el, "ProcessId"), "runtime_id": _cached_runtime_id(el), "control_type": int(ct.value) if hr >= 0 else None,
+    native = _cached_hwnd(el)
+    from . import windows
+    return {"pid": _cached_int(el, "ProcessId"), "runtime_id": _cached_runtime_id(el),
+            "control_type": int(ct.value) if hr >= 0 else None,
+            # the element's own window, and the top-level window it lives in (click_element: what is at the point)
+            "native_hwnd": native, "hwnd": windows.root_of(native) if native else 0,
             # a password field's name is not even read (element_record replaces it anyway)
             "name": "" if password else _cached_bstr(el, "Name"),
             "automation_id": _cached_bstr(el, "AutomationId"), "class": _cached_bstr(el, "ClassName"),
@@ -319,10 +333,12 @@ def query_window(hwnd: int, query: Dict, root_pid: int = 0, root_process: str = 
     Subtrees of other processes than ``root_pid`` (owned windows of another process, which UI Automation lists as
     children of their owner) are skipped (:func:`claude_arms.uia.make_foreign`). Returns
     :func:`claude_arms.uia.walk`'s result. For a UWP frame (ApplicationFrameHost.exe) the one hosted app process
-    below it is accepted as well, if it passes the window check (:func:`claude_arms.uia.make_foreign`)."""
+    below it is accepted as well, if its CoreWindow is a child of this frame and passes the window check with its
+    real class and title (:func:`claude_arms.uia.make_foreign`); ``res["hosted"]`` lists what was adopted."""
     from . import windows
     foreign = uia.make_foreign(root_pid, root_process, uia.hosted_app_check(
-        windows.process_name_now, bool(query.get("on_screen_only")), os.getpid()))
+        windows.process_name_now, bool(query.get("on_screen_only")), os.getpid(),
+        lambda h: windows.hosted_hwnd_info(h, hwnd)))
     stats = {"errors": 0}
     start = time.monotonic()
     deadline = start + query["timeout"] * uia.COOPERATIVE_SHARE
@@ -341,7 +357,8 @@ def query_window(hwnd: int, query: Dict, root_pid: int = 0, root_process: str = 
             raise BackendError("UI Automation has no element for that window (it may have closed)")
         node, root = root, 0  # released by the walk
         res = uia.walk(node, lambda el: _children(el, condition, cache, stats), read_element, query, deadline,
-                       release=release, foreign=foreign)
+                       release=release, foreign=foreign, root_hwnd=hwnd)
+        res["hosted"] = [list(a) for a in foreign.adopted]  # [pid, hwnd]: the backend re-checks them after the read
         if stats["errors"]:  # children that could not be fetched were skipped silently: the result is partial
             res["errors"] += stats["errors"]
             if "errors" not in res["truncated"]:

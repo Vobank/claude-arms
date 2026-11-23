@@ -57,6 +57,9 @@ class FakeBackend(Backend):
         self.ui_block: Optional[threading.Event] = None
         self.ui_hook = None  # tests: called (no arguments) whenever the walk lists a node's children
         self.ui_procs: Dict[int, str] = {}  # pid -> program name, for the content process of a UWP frame
+        # window handle -> {"class", "title", "process", "pid", "parent" (the frame's handle)}: the real windows of a
+        # UWP frame's CoreWindow elements (their "native_hwnd"); tests fill it.
+        self.ui_hwnds: Dict[int, Dict] = {}
         self.ui_runner = uia.Bounded()
         self._lock = threading.Lock()
 
@@ -187,15 +190,25 @@ class FakeBackend(Backend):
         if window_check is not None:
             window_check(dict(info))
         self._record("ui_elements", handle=win["handle"])
+        frame = win["handle"]
+
+        def hwnd_info(h: int) -> Optional[Dict]:
+            w = self.ui_hwnds.get(h)
+            return dict(w, child_of_frame=w.get("parent") == frame) if w is not None else None
+        proc_of = lambda pid: self.ui_procs.get(pid, "")  # noqa: E731
         foreign = uia.make_foreign(info.get("pid"), info.get("process"), uia.hosted_app_check(
-            lambda pid: self.ui_procs.get(pid, ""), bool(query.get("on_screen_only")), None))
+            proc_of, bool(query.get("on_screen_only")), None, hwnd_info))
 
         def children(node: Dict):
             if self.ui_block is not None:
                 self.ui_block.wait()  # tests: an app that does not answer
             if self.ui_hook is not None:
                 self.ui_hook()
-            return node.get("children") or []
+            kids = node.get("children") or []
+            for i, k in enumerate(kids):
+                if k.get("positional"):  # a legacy Win32 control: the runtime id is the position (reused after a delete)
+                    k["runtime_id"] = [42, 0xfffffffc, i]
+            return kids
 
         def read(n: Dict) -> Dict:
             rid = n.setdefault("runtime_id", [42, next(_RUNTIME_IDS)])
@@ -204,7 +217,7 @@ class FakeBackend(Backend):
         def run():
             deadline = time.monotonic() + query["timeout"] * uia.COOPERATIVE_SHARE
             return uia.walk({"children": win.get("tree") or []}, children, read, query, deadline,
-                            foreign=foreign)
+                            foreign=foreign, root_hwnd=win["handle"])
         res = self.ui_runner.run(run, query["timeout"])
         # After the read, like the real backend: still the same window, still allowed, still on screen.
         if self.ui.get(win["handle"]) is not win:
@@ -212,6 +225,12 @@ class FakeBackend(Backend):
                                "nothing was returned. Take a screenshot and try again.")
         if window_check is not None:
             window_check(dict(win["info"], handle=win["handle"], rect=list(win.get("rect") or [0, 0, 0, 0])))
+            for pid, h in foreign.adopted:  # the hosted app's window: still a child of the frame, still allowed
+                hosted = uia.hosted_window(hwnd_info, proc_of, pid, h)
+                if hosted is None:
+                    raise BackendError("the window changed while its elements were read (it closed or was replaced); "
+                                       "nothing was returned. Take a screenshot and try again.")
+                window_check(hosted)
         if query.get("on_screen_only") and any(win.get(k) for k in ("minimized", "cloaked", "off_monitor", "transparent")):
             raise SafetyError("refused on the user's real desktop: the window is minimized or hidden - its "
                               "elements are not listed while the user cannot see it.")

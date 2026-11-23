@@ -39,6 +39,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   (150-character) name, and the secret check runs on the whole name before it is cut. The after-read re-check of the
   Win32 backend, the fake backend and the guest's 422 -> refused mapping are covered by tests.
 
+- **UI elements, third review round** (446 tests): an element `id` now also binds the element's identity (a hash of
+  control type, automation id, name and class after the RuntimeId): the RuntimeId of legacy Win32 controls (tabs, list
+  boxes, menus, toolbars, combo lists) is positional, so after deleting item 0 the old id of item 1 pointed at the
+  next item and `click_element(id=...)` clicked the neighbour (reproduced live on own windows); now such a click is
+  refused ("list again"); the fake backend can reuse positional ids (`"positional": True`) for the regression
+  test. `MAX_ID` is 160 so the longest real id (155) can be passed back, and id validation no longer accepts a trailing
+  newline. An owned popup of the listed window is only allowed for an element that lives in it (the element carries
+  its top-level window, UIA NativeWindowHandle resolved with `GA_ROOT`); the program's own "Save changes?" box over a
+  listed element now counts as covering it (the old test asserted the opposite). UWP: only a CoreWindow whose real
+  window is a child of the listed ApplicationFrameHost frame and belongs to its own process is adopted; the window
+  check sees its real class and title; the adopted window is re-checked after the read. Host visibility: a layered
+  window with constant alpha below 8 is treated as invisible. Docs now say exactly which clicks a depth-limited search
+  refuses (name / type queries) and which it does not (`id`, `index` + `expected_name`).
+
 ### Documentation
 - The repository is also a one-plugin marketplace (`vobank-arms`), so `arms` can be installed straight from it as well as from the `vobank` marketplace; a clean install was checked to connect.
 - Power-button residual (an app's own Restart now / Shut down button is not intercepted) added to README, SECURITY and the skill; the guards are described as covering power keys and typed power commands; the condensed translations now match the English README on the Python launcher and the consent window; regression test that a library's plain display name is not mapped (336 tests).

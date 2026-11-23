@@ -19,10 +19,11 @@ be returned; element names are untrusted screen text and are cleaned again where
 
 from __future__ import annotations
 
+import hashlib
 import re
 import threading
 import time
-from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from .backends.base import BackendError
 
@@ -51,8 +52,9 @@ PASSWORD_NAME = "(password field)"
 HIDDEN_NAME = "(hidden: looks like a secret)"
 MAX_HANDLE = 1 << 48
 SHOWN_NAME = 150          # the name as the model sees it (tool layer); name filters match only this much
-MAX_ID = 120
-_ID_RE = re.compile(r"^[0-9A-Za-z._:-]{1,%d}$" % MAX_ID)
+MAX_ID = 160              # "r" + 16 runtime-id parts of 8 hex digits and dots (144) + "-" + the identity hash (10)
+ID_HASH_LEN = 10
+_ID_RE = re.compile(r"[0-9A-Za-z._:-]{1,%d}" % MAX_ID)
 FRAME_HOST = "applicationframehost.exe"   # UWP apps: the top-level window belongs to this process
 CORE_WINDOW = "windows.ui.core.corewindow"  # ... and the app's content hangs below it in the app's own process
 
@@ -96,8 +98,26 @@ def runtime_id_text(rid: Any) -> str:
     return ""
 
 
+def element_id(base: str, ctype: str, automation_id: str, name: str, cls: str) -> str:
+    """The opaque element id: the runtime id text plus a short hash that binds the element's identity (control type,
+    automation id, the name as read, class). Legacy Win32 controls (tabs, list boxes, menus, toolbars, combo lists,
+    status-bar parts) have a *positional* RuntimeId (..., 0xfffffffc, item index): after item 0 is deleted, the old
+    id of item 1 belongs to the next item. With the hash that old id no longer matches anything, so a click through
+    it is refused instead of landing on the neighbour. (Items that are identical in all four properties stay
+    indistinguishable; the screenshot decides there.)"""
+    if not base:
+        return ""
+    ident = chr(31).join((ctype, automation_id, name, cls)).encode("utf-8", "replace")
+    return "%s-%s" % (base, hashlib.sha256(ident).hexdigest()[:ID_HASH_LEN])
+
+
+def valid_hwnd(v: Any) -> int:
+    """``v`` as a window handle (a positive int below :data:`MAX_HANDLE`), else 0 (unknown)."""
+    return v if isinstance(v, int) and not isinstance(v, bool) and 0 < v < MAX_HANDLE else 0
+
+
 def valid_id(text: Any) -> bool:
-    return isinstance(text, str) and bool(_ID_RE.match(text))
+    return isinstance(text, str) and _ID_RE.fullmatch(text) is not None
 
 
 def _looks_secret_whole(text: str) -> bool:
@@ -123,10 +143,11 @@ def shown_name(rec: Dict, host: bool = False) -> str:
 def element_record(raw: Dict, depth: int, hide: bool = False) -> Dict:
     """One element as the backends report it: ``name``, ``type`` (control type name), ``id``, ``automation_id``,
     ``class``, ``rect`` ([x, y, w, h] physical or None), ``enabled``, ``focused``, ``offscreen``, ``password``,
-    ``depth``.
+    ``hwnd`` (the top-level window the element lives in, 0 = unknown), ``depth``.
 
     ``raw`` holds what was read: ``name``, ``control_type`` (id or name), ``automation_id``, ``class``, ``rect``
-    ([x, y, w, h]) or ``ltrb``, the flags, and ``runtime_id`` (a list of ints) or ``id`` (text, from a guest). A
+    ([x, y, w, h]) or ``ltrb``, the flags, and ``runtime_id`` (a list of ints) or ``id`` (text, from a guest; the id is the runtime id plus an identity hash, see
+    :func:`element_id`), and ``hwnd`` (the element's top-level window, if known). A
     password field keeps its type, rectangle and flags, but its name is replaced (its value is never read at all).
     ``hide`` (the host): a name, automation id or class that looks like a credential is replaced by
     :data:`HIDDEN_NAME` while it is still whole - judged before it is cut to its length limit, so a secret that
@@ -154,8 +175,9 @@ def element_record(raw: Dict, depth: int, hide: bool = False) -> Dict:
     if password:
         name = PASSWORD_NAME
     rid = raw.get("id")
-    rid = rid if valid_id(rid) else runtime_id_text(raw.get("runtime_id"))
-    return {"name": name, "type": ctype, "id": rid, "automation_id": aid, "class": cls,
+    if not valid_id(rid):
+        rid = element_id(runtime_id_text(raw.get("runtime_id")), ctype, aid, name, cls)
+    return {"name": name, "type": ctype, "id": rid, "hwnd": valid_hwnd(raw.get("hwnd")), "automation_id": aid, "class": cls,
             "rect": rect, "enabled": raw.get("enabled") is not False, "focused": raw.get("focused") is True,
             "offscreen": raw.get("offscreen") is True, "password": password, "depth": int(depth)}
 
@@ -176,7 +198,7 @@ def redact_secrets(rec: Dict) -> Dict:
 
 
 def make_foreign(root_pid: Any, root_process: Optional[str] = None,
-                 hosted_ok: Optional[Callable[[int], bool]] = None) -> Callable[[Dict], bool]:
+                 hosted_ok: Optional[Callable[[int, int], bool]] = None) -> Callable[[Dict], bool]:
     """A predicate ``foreign(raw)`` for :func:`walk`: whether the element ``raw`` (with its ``pid``) belongs to another
     process than the listed window. UI Automation shows owned top-level windows (a credential prompt owned by a
     browser or mstsc, a file dialog) as children of their owner, also from other processes, and those were never
@@ -186,11 +208,14 @@ def make_foreign(root_pid: Any, root_process: Optional[str] = None,
 
     One exception, for UWP apps: their top-level window belongs to ApplicationFrameHost.exe (``root_process``) and the
     app's content hangs below it in the app's own process, as a ``Windows.UI.Core.CoreWindow``. The first such element
-    below such a root names the one hosted app process; it and the elements of that process below it are accepted -
-    but only if ``hosted_ok(pid)`` says that process may be read like a window of its own (not a security prompt,
-    not claude-arms itself, on the host not a shell). A second CoreWindow of another process stays foreign. The
-    predicate remembers that one pid, so make a new one for every walk."""
+    below such a root whose own window handle (``raw["native_hwnd"]``) ``hosted_ok(pid, hwnd)`` accepts names the one
+    hosted app process; it and the elements of that process below it are accepted. ``hosted_ok`` is
+    :func:`hosted_app_check`: the window must be a child of the frame being listed, not belong to
+    ApplicationFrameHost itself, and pass the window check with its real class and title. A second CoreWindow of
+    another process stays foreign. The predicate remembers that one (pid, hwnd) in its ``adopted`` list (the backend
+    re-checks it after the read), so make a new one for every walk."""
     hosted: List[int] = []
+    adopted: List[Tuple[int, int]] = []
     frame_host = str(root_process or "").strip().lower() == FRAME_HOST
 
     def foreign(raw: Dict) -> bool:
@@ -201,27 +226,54 @@ def make_foreign(root_pid: Any, root_process: Optional[str] = None,
             return False
         if hosted:
             return pid != hosted[0]
-        if frame_host and hosted_ok is not None and str(raw.get("class") or "").lower() == CORE_WINDOW:
+        hwnd = valid_hwnd(raw.get("native_hwnd"))
+        if frame_host and hosted_ok is not None and hwnd and str(raw.get("class") or "").lower() == CORE_WINDOW:
             try:
-                ok = bool(hosted_ok(pid))
+                ok = bool(hosted_ok(pid, hwnd))
             except Exception:
                 ok = False
             if ok:
                 hosted.append(pid)
+                adopted.append((pid, hwnd))
                 return False
         return True
+    foreign.adopted = adopted  # type: ignore[attr-defined]
     return foreign
 
 
-def hosted_app_check(proc_of: Callable[[int], str], shell_rule: bool,
-                     own_pid: Optional[int]) -> Callable[[int], bool]:
-    """``hosted_ok`` for :func:`make_foreign`: the process ``pid`` (its program name from ``proc_of``) passes the same
-    window check as a top-level window of its own (:func:`claude_arms.safety.check_ui_window`)."""
-    def ok(pid: int) -> bool:
+def hosted_window(hwnd_info: Optional[Callable[[int], Optional[Dict]]], proc_of: Callable[[int], str], pid: int,
+                  hwnd: int) -> Optional[Dict]:
+    """The window info of a UWP app's CoreWindow ``hwnd`` as :func:`claude_arms.safety.check_ui_window` needs it (its
+    real class, title and program), or None if it may not be adopted: no way to look at the window, it is gone, it
+    belongs to another process than ``pid``, it is not a child of the frame being listed (``child_of_frame``, set by
+    the backend's ``hwnd_info``) or it belongs to ApplicationFrameHost itself."""
+    if hwnd_info is None:
+        return None
+    try:
+        info = hwnd_info(hwnd)
+    except Exception:
+        return None
+    if not isinstance(info, dict) or info.get("pid") != pid or info.get("child_of_frame") is not True:
+        return None
+    proc = str(info.get("process") or proc_of(pid) or "")
+    if proc.strip().lower() == FRAME_HOST:
+        return None
+    return {"process": proc, "class": str(info.get("class") or ""), "title": str(info.get("title") or ""),
+            "pid": pid, "handle": hwnd}
+
+
+def hosted_app_check(proc_of: Callable[[int], str], shell_rule: bool, own_pid: Optional[int],
+                     hwnd_info: Optional[Callable[[int], Optional[Dict]]] = None) -> Callable[[int, int], bool]:
+    """``hosted_ok`` for :func:`make_foreign`: the CoreWindow ``hwnd`` of process ``pid`` is a child of the listed
+    frame (:func:`hosted_window`) and passes the same window check as a top-level window of its own
+    (:func:`claude_arms.safety.check_ui_window`, on its real class and title)."""
+    def ok(pid: int, hwnd: int) -> bool:
         from .safety import SafetyError, check_ui_window
+        info = hosted_window(hwnd_info, proc_of, pid, hwnd)
+        if info is None:
+            return False
         try:
-            check_ui_window({"process": proc_of(pid) or "", "class": CORE_WINDOW, "title": "", "pid": pid},
-                            shell_rule, own_pid)
+            check_ui_window(info, shell_rule, own_pid)
         except SafetyError:
             return False
         return True
@@ -312,8 +364,10 @@ def matches(rec: Dict, query: Dict) -> bool:
 def walk(root: Any, children: Callable[[Any], Sequence[Any]], read: Callable[[Any], Dict], query: Dict,
          deadline: float, clock: Callable[[], float] = time.monotonic,
          release: Callable[[Any], None] = lambda node: None,
-         foreign: Optional[Callable[[Dict], bool]] = None) -> Dict:
-    """Depth-first walk below ``root`` (not included), in tree order.
+         foreign: Optional[Callable[[Dict], bool]] = None, root_hwnd: int = 0) -> Dict:
+    """Depth-first walk below ``root`` (not included), in tree order. Every record's ``hwnd`` is the top-level window
+    of the element when the backend knows it (``raw["hwnd"]``), else that of its nearest ancestor that does, else
+    ``root_hwnd`` (the listed window).
 
     ``children(node)`` lists a node's children, ``read(node)`` returns its raw properties (:func:`element_record`),
     ``release(node)`` frees a node once it is done with (COM references; every node, the root included, is released
@@ -331,10 +385,10 @@ def walk(root: Any, children: Callable[[Any], Sequence[Any]], read: Callable[[An
     out: List[Dict] = []
     truncated: List[str] = []
     visited = skipped = errors = 0
-    stack: List[Any] = [(root, 0)]
+    stack: List[Any] = [(root, 0, valid_hwnd(root_hwnd))]
     try:
         while stack:
-            node, depth = stack.pop()
+            node, depth, owner = stack.pop()
             try:
                 if depth > 0:
                     visited += 1
@@ -344,6 +398,7 @@ def walk(root: Any, children: Callable[[Any], Sequence[Any]], read: Callable[[An
                             skipped += 1
                             continue
                         rec = element_record(raw, depth, hide)
+                        owner = rec["hwnd"] = rec["hwnd"] or owner
                     except Exception:
                         errors += 1
                         continue
@@ -369,11 +424,11 @@ def walk(root: Any, children: Callable[[Any], Sequence[Any]], read: Callable[[An
                 except Exception:
                     errors += 1
                     continue
-                stack.extend((k, depth + 1) for k in reversed(kids))
+                stack.extend((k, depth + 1, owner) for k in reversed(kids))
             finally:
                 release(node)
     finally:
-        for node, _ in stack:
+        for node, _, _ in stack:
             release(node)
     if errors:
         truncated.append("errors")

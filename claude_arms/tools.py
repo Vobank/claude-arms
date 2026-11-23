@@ -1151,9 +1151,9 @@ class Session:
         if by_id:
             found = [(i, r) for i, r in numbered if r.get("id") == want_id]
             if not found:
-                raise ToolError("no element with that id is in the window now%s - it was removed or replaced "
-                                "(the window changed since list_elements). Nothing was clicked; call list_elements "
-                                "again." % cut)
+                raise ToolError("no element with that id is in the window now%s - it was removed, replaced or changed "
+                                "(the window changed since list_elements; an id also binds the element's type, name "
+                                "and class). Nothing was clicked; call list_elements again." % cut)
             if len(found) > 1:
                 raise ToolError("%d elements report that same id; nothing was clicked. Use list_elements and pass "
                                 "index with expected_name." % len(found))
@@ -1218,17 +1218,24 @@ class Session:
         def not_covered(at: Optional[Dict]) -> None:
             """The click lands on whatever is at that point: it must be the listed window itself - the same
             top-level window (handle), not another window of the same program over it. Where the backend gives no
-            handle, the program must at least be the same. (The world's agent has no "window at a point" call, so
-            there nothing is verified; the world is disposable.)"""
+            handle, the program must at least be the same. An owned popup of the listed window (a drop-down, a
+            menu) only counts when the ELEMENT lives in that popup: the element's own top-level window (its
+            nearest window handle, ``hwnd``) is the window at the point. A popup over an element of the main
+            window - Notepad's "Save changes?" box - covers it, however much it belongs to the same program. (The
+            world's agent has no "window at a point" call, so there nothing is verified; the world is
+            disposable.)"""
             if at is None:
                 return
             got = at.get("handle")
+            eh = uia.valid_hwnd(rec.get("hwnd"))
             if all(isinstance(h, int) and not isinstance(h, bool) for h in (want_handle, got)):
-                same = got == want_handle
+                if eh and eh != want_handle:
+                    # the element lives in an owned popup: that popup (and nothing else) must be at the point
+                    same = got == eh and self._owned_by_listed(at, win)
+                else:
+                    same = got == want_handle
             else:
                 same = not want or str(at.get("process") or "").lower() == want
-            if not same and self._owned_by_listed(at, win):
-                same = True
             if not same:
                 title = clean(at.get("title") or "", 60)
                 raise SafetyError("the element %s is covered by another window (%s)%s at its center; nothing was "

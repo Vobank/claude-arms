@@ -249,7 +249,7 @@ class Win32LayoutTest(unittest.TestCase):
                                 "FindAllBuildCache", "get_CachedProcessId", "get_CachedControlType", "get_CachedBoundingRectangle",
                                 "get_CachedName", "get_CachedAutomationId", "get_CachedClassName",
                                 "get_CachedIsEnabled", "get_CachedHasKeyboardFocus", "get_CachedIsOffscreen",
-                                "get_CachedIsPassword", "AddProperty", "get_Length", "GetElement",
+                                "get_CachedIsPassword", "get_CachedNativeWindowHandle", "AddProperty", "get_Length", "GetElement",
                                 "put_ConnectionTimeout", "put_TransactionTimeout", "GetCachedPropertyValue"})
 
     def test_guid_layout(self):
@@ -295,6 +295,13 @@ class Win32LayoutTest(unittest.TestCase):
         for prop in ("IsEnabled", "HasKeyboardFocus", "IsOffscreen", "IsPassword"):
             getter(prop, ctypes.wintypes.BOOL)
         getter("BoundingRectangle", ctypes.wintypes.RECT)
+        hproto = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))
+
+        def get_hwnd(this, out):
+            calls.append("NativeWindowHandle")
+            out[0] = props.get("NativeWindowHandle") or 0
+            return 0
+        put("get_CachedNativeWindowHandle", hproto, get_hwnd)
 
         # GetCachedPropertyValue(propertyId, VARIANT*): only RuntimeId (30000), as a SAFEARRAY of int in the VARIANT
         oleaut.SafeArrayCreateVector.restype = ctypes.c_void_p
@@ -352,13 +359,64 @@ class Win32LayoutTest(unittest.TestCase):
         el, keep = self.fake_element({"ControlType": 50000, "RuntimeId": [42, 197066, 4]}, [])
         raw = self.WU.read_element(el)
         self.assertEqual(raw["runtime_id"], [42, 197066, 4])
-        self.assertEqual(uia.element_record(raw, 1)["id"], "r2a.301ca.4")
+        self.assertTrue(uia.element_record(raw, 1)["id"].startswith("r2a.301ca.4-"))
         calls = []
         el, keep = self.fake_element({"ControlType": 50000}, calls)  # no RuntimeId: the getter fails
         self.assertIsNone(self.WU.read_element(el)["runtime_id"])
         self.assertEqual(uia.element_record(self.WU.read_element(el), 1)["id"], "")
         self.assertIn("value30000", calls)
         self.assertIn(self.WU.PROP_RUNTIME_ID, self.WU.CACHED_PROPERTIES)  # asked for in the cache request
+
+    def test_the_native_window_handle_is_read_and_resolved_to_its_top_level_window(self):
+        from claude_arms.backends.win32 import windows
+        el, keep = self.fake_element({"ControlType": 50000, "NativeWindowHandle": 0x2468}, [])
+        with mock.patch.object(windows.api, "GetAncestor", return_value=0x1357):
+            raw = self.WU.read_element(el)
+        self.assertEqual((raw["native_hwnd"], raw["hwnd"]), (0x2468, 0x1357))
+        el, keep = self.fake_element({"ControlType": 50000}, [])  # an element that is not a window
+        raw = self.WU.read_element(el)
+        self.assertEqual((raw["native_hwnd"], raw["hwnd"]), (0, 0))
+        self.assertIn(self.WU.PROP_NATIVE_WINDOW_HANDLE, self.WU.CACHED_PROPERTIES)
+
+    def test_cached_runtime_id_with_a_fake_variant_and_safearray(self):
+        """_cached_runtime_id against a stand-in SAFEARRAY API: shape checks, the cap, a failing element, and that the
+        VARIANT is cleared on every path (it owns the array)."""
+        WU = self.WU
+        cleared = []
+
+        def run(vt=WU.VT_ARRAY | WU.VT_I4, ptr=0x1000, dim=1, lo=0, hi=2, values=(7, -2, 0xfffffffc - (1 << 32)),
+                get_hr=0, elem_hr=0):
+            def vcall(el, idx, argtypes, prop, ref):
+                var = ref._obj
+                var.vt, var.data[0] = vt, ptr
+                return get_hr
+
+            def get_element(psa, idx, out):
+                out._obj.value = values[idx._obj.value - lo] if elem_hr >= 0 else 0
+                return elem_hr
+            patches = [mock.patch.object(WU, "vcall", vcall), mock.patch.object(WU, "SafeArrayGetDim", lambda psa: dim),
+                       mock.patch.object(WU, "SafeArrayGetLBound", lambda psa, d, out: (setattr(out._obj, "value", lo), 0)[1]),
+                       mock.patch.object(WU, "SafeArrayGetUBound", lambda psa, d, out: (setattr(out._obj, "value", hi), 0)[1]),
+                       mock.patch.object(WU, "SafeArrayGetElement", get_element),
+                       mock.patch.object(WU, "VariantClear", lambda ref: cleared.append(ref) or 0)]
+            for p_ in patches:
+                p_.start()
+            try:
+                return WU._cached_runtime_id(1)
+            finally:
+                for p_ in patches:
+                    p_.stop()
+        self.assertEqual(run(), [7, -2, -4])
+        self.assertEqual(len(cleared), 1)
+        self.assertEqual(run(lo=1, hi=3), [7, -2, -4])  # a non-zero lower bound
+        for bad in ({"vt": 8}, {"ptr": 0}, {"dim": 2}, {"lo": 0, "hi": -1}, {"hi": WU.MAX_RUNTIME_ID + 1,
+                    "values": tuple(range(40))}, {"elem_hr": -1}):
+            before = len(cleared)
+            self.assertIsNone(run(**bad), bad)
+            self.assertEqual(len(cleared), before + 1, bad)  # cleared on every path after a successful get
+        before = len(cleared)
+        self.assertIsNone(run(get_hr=-1))
+        self.assertEqual(len(cleared), before)  # a failed get left nothing to free
 
     def test_bstr_reading_is_capped(self):
         oleaut = ctypes.WinDLL("oleaut32")

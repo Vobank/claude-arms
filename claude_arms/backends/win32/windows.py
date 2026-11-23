@@ -222,6 +222,28 @@ def _file_name_box(dialog, controls: List[Tuple[int, str, int]]) -> Tuple[Option
     return None, 0
 
 
+def root_of(hwnd) -> int:
+    """The top-level window ``hwnd`` lives in (GA_ROOT; the window itself if it is one); 0 if unknown."""
+    try:
+        return int(api.GetAncestor(hwnd, api.GA_ROOT) or 0)
+    except Exception:
+        return 0
+
+
+def hosted_hwnd_info(hwnd, frame) -> Optional[Dict]:
+    """What :func:`claude_arms.uia.hosted_window` needs about ``hwnd``, the CoreWindow of a UWP app: its process id
+    and program, its real class and title, and ``child_of_frame`` - whether the top-level window it lives in is
+    ``frame`` (the ApplicationFrameWindow being listed) and it is not that frame itself. None if it is gone."""
+    try:
+        if not hwnd or not api.IsWindow(hwnd):
+            return None
+        _, pid = _thread_process(hwnd)
+        return {"pid": pid, "process": process_name_now(pid), "class": _class(hwnd), "title": _text(hwnd)[:200],
+                "child_of_frame": int(hwnd) != int(frame) and root_of(hwnd) == int(frame)}
+    except Exception:
+        return None
+
+
 def _owner(hwnd):
     try:
         return api.GetWindow(hwnd, api.GW_OWNER) or 0
@@ -476,8 +498,12 @@ def _off_every_monitor(hwnd) -> bool:
         return True
 
 
+TRANSPARENT_BELOW = 8  # a constant alpha below this draws (almost) nothing: 1 of 255 is as good as 0
+
+
 def _fully_transparent(hwnd) -> bool:
-    """Whether the window is layered with a constant alpha of 0 (it is "visible" but draws nothing). A layered window
+    """Whether the window is layered with a constant alpha below :data:`TRANSPARENT_BELOW` (it is "visible" but draws
+    nothing a person could see). A layered window
     that cannot be queried (per-pixel alpha, UpdateLayeredWindow) is not counted as transparent."""
     try:
         if not api.GetWindowLongW(hwnd, api.GWL_EXSTYLE) & api.WS_EX_LAYERED:
@@ -485,7 +511,7 @@ def _fully_transparent(hwnd) -> bool:
         key, alpha, flags = W.DWORD(), ctypes.c_ubyte(), W.DWORD()
         if not api.GetLayeredWindowAttributes(hwnd, ctypes.byref(key), ctypes.byref(alpha), ctypes.byref(flags)):
             return False
-        return bool(flags.value & api.LWA_ALPHA) and alpha.value == 0
+        return bool(flags.value & api.LWA_ALPHA) and alpha.value < TRANSPARENT_BELOW
     except Exception:
         return False
 

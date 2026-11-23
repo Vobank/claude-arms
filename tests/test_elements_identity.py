@@ -178,15 +178,85 @@ class IdentityTest(Base, Clicks):
             be.ui_elements({"id": "../x", "timeout": 4.0})  # not normalised: the guest answers 400
 
 
+class PositionalIdTest(Base, Clicks):
+    """Legacy Win32 controls (list boxes, tabs, menus) have positional runtime ids: (..., 0xfffffffc, index)."""
+
+    def setUp(self):
+        super().setUp()
+        self.s = self.session()
+        self.items = [dict(row(n, 300 + 100 * i), control_type=50007, positional=True)
+                      for i, n in enumerate(("Alpha", "Beta", "Gamma"))]
+        self.world.be.ui = {101: window(NOTEPAD, children=self.items)}
+        self.s.call("screenshot", {})
+
+    def ids(self):
+        return {e["name"]: e["id"] for e in listing(self.s.call("list_elements", {}))}
+
+    def test_deleting_item_zero_does_not_send_the_old_id_to_the_neighbour(self):
+        before = self.ids()
+        del self.items[0]  # Beta is now item 0, Gamma item 1 - and Gamma's runtime id is the old id of Beta
+        after = self.ids()
+        self.assertEqual(before["Beta"].split("-")[0], after["Gamma"].split("-")[0])  # the shift is real ...
+        self.assertNotEqual(before["Beta"], after["Gamma"])                          # ... the id still differs
+        with self.assertRaises(ToolError) as cm:
+            self.s.call("click_element", {"id": before["Beta"], "screenshot": False})
+        self.assertIn("no element with that id", str(cm.exception))
+        self.assertFalse(self.clicks(self.world.be))
+        for name in ("Beta", "Gamma"):  # a fresh listing's ids work
+            self.s.call("click_element", {"id": after[name], "screenshot": False})
+        self.assertEqual([c["x"] for c in self.clicks(self.world.be)], [440, 540])
+
+    def test_a_renamed_element_with_the_same_runtime_id_is_refused(self):
+        before = self.ids()
+        self.items[1]["name"] = "Delete everything"
+        with self.assertRaises(ToolError):
+            self.s.call("click_element", {"id": before["Beta"], "screenshot": False})
+        self.items[1]["name"] = "Beta"
+        self.items[1]["class"] = "Other"
+        with self.assertRaises(ToolError):
+            self.s.call("click_element", {"id": before["Beta"], "screenshot": False})
+        self.assertFalse(self.clicks(self.world.be))
+        del self.items[1]["class"]
+        self.s.call("click_element", {"id": before["Beta"], "screenshot": False})  # unchanged: fine
+        self.assertEqual(len(self.clicks(self.world.be)), 1)
+
+    def test_inserting_at_the_front_is_refused_too(self):
+        before = self.ids()
+        self.items.insert(0, dict(row("New", 200), control_type=50007, positional=True))
+        with self.assertRaises(ToolError):  # Gamma's old runtime id now belongs to Beta
+            self.s.call("click_element", {"id": before["Gamma"], "screenshot": False})
+        self.assertFalse(self.clicks(self.world.be))
+
+
 class IdRecordTest(unittest.TestCase):
+    def test_the_longest_runtime_id_still_fits(self):
+        rid = [0xFFFFFFF0 + i for i in range(16)]
+        rec = uia.element_record({"runtime_id": rid, "name": "x", "control_type": BTN}, 1)
+        self.assertEqual(len(rec["id"]), 1 + 16 * 8 + 15 + 1 + uia.ID_HASH_LEN)
+        self.assertLessEqual(len(rec["id"]), uia.MAX_ID)
+        self.assertTrue(uia.valid_id(rec["id"]))
+        self.assertEqual(uia.normalize_query({"id": rec["id"]})["id"], rec["id"])
+        self.assertFalse(uia.valid_id("r" + "f" * uia.MAX_ID))  # still strict: too long
+        for bad in ("r1.2 ", "r1.2/x", "r1.2\n", "", "\u00e9"):
+            self.assertFalse(uia.valid_id(bad), bad)
+
+    def test_the_hash_binds_type_automation_id_name_and_class(self):
+        base = dict(runtime_id=[42, 7], name="n", automation_id="a", control_type=BTN, **{"class": "c"})
+        ref = uia.element_record(base, 1)["id"]
+        self.assertEqual(ref, uia.element_record(dict(base), 5)["id"])  # stable
+        for change in ({"name": "m"}, {"automation_id": "b"}, {"class": "d"}, {"control_type": 50002}):
+            self.assertNotEqual(ref, uia.element_record(dict(base, **change), 1)["id"], change)
+        self.assertEqual(uia.element_record({"runtime_id": []}, 1)["id"], "")  # no runtime id, no id
+        self.assertTrue(ref.startswith("r2a.7-"))
+
     def test_runtime_id_text(self):
         self.assertEqual(uia.runtime_id_text([42, 197066, 4]), "r2a.301ca.4")
         self.assertEqual(uia.runtime_id_text([42, -1]), "r2a.ffffffff")
         for bad in (None, [], "x", [1, "2"], [True], list(range(40))):
             self.assertEqual(uia.runtime_id_text(bad), "")
-        self.assertEqual(uia.element_record({"id": "r1.2"}, 1)["id"], "r1.2")
+        self.assertEqual(uia.element_record({"id": "r1.2-ab"}, 1)["id"], "r1.2-ab")
         self.assertEqual(uia.element_record({"id": "bad id!"}, 1)["id"], "")
-        self.assertEqual(uia.normalize_query({"id": "r1.2"})["id"], "r1.2")
+        self.assertEqual(uia.normalize_query({"id": "r1.2-ab"})["id"], "r1.2-ab")
         with self.assertRaises(ValueError):
             uia.normalize_query({"id": "no spaces"})
 
@@ -268,6 +338,10 @@ class HostVisibilityTest(Base):
                 self.assertTrue(windows._fully_transparent(1))
             with mock.patch.object(windows.api, "GetLayeredWindowAttributes", side_effect=attrs(0, 1)):
                 self.assertFalse(windows._fully_transparent(1))  # alpha not in use
+            with mock.patch.object(windows.api, "GetLayeredWindowAttributes", side_effect=attrs(7, 2)):
+                self.assertTrue(windows._fully_transparent(1))  # drawn at 7/255: not visible to a person
+            with mock.patch.object(windows.api, "GetLayeredWindowAttributes", side_effect=attrs(8, 2)):
+                self.assertFalse(windows._fully_transparent(1))
             with mock.patch.object(windows.api, "GetLayeredWindowAttributes", side_effect=attrs(200, 2)):
                 self.assertFalse(windows._fully_transparent(1))
             with mock.patch.object(windows.api, "GetLayeredWindowAttributes", side_effect=attrs(0, 2, 0)):
@@ -334,16 +408,18 @@ class Win32AfterReadTest(unittest.TestCase):
             ui_window=lambda h, t, p: 101, ensure_on_screen=ensure,
             window_info=lambda h: {"process": "notepad.exe", "class": "Notepad", "title": "t"},
             _thread_process=thread_process, _rect=lambda h: [0, 0, 10, 10],
-            process_name_now=lambda pid: state["process"])
+            process_name_now=lambda pid: state["process"],
+            hosted_hwnd_info=lambda h, frame: state.get("hosted_info"))
         return be
 
-    def run_query(self, be, on_screen=True, during=None, check=None):
+    def run_query(self, be, on_screen=True, during=None, check=None, hosted=None):
         from claude_arms.backends.win32 import uia as WU
 
         def fake_query(hwnd, query, pid=0, process=""):
             if during:
                 during()
-            return {"elements": [], "truncated": [], "visited": 0, "skipped_foreign": 0, "errors": 0}
+            return {"elements": [], "truncated": [], "visited": 0, "skipped_foreign": 0, "errors": 0,
+                    "hosted": hosted or []}
         with mock.patch.object(WU, "run_query", fake_query):
             return be.ui_elements({"on_screen_only": on_screen}, window_check=check)
 
@@ -378,6 +454,25 @@ class Win32AfterReadTest(unittest.TestCase):
             self.run_query(be, during=lambda: self.state.update(process="consent.exe"), check=check)
         self.assertEqual(seen, ["notepad.exe", "consent.exe"])
 
+    def test_an_adopted_uwp_window_is_rechecked_after_the_read(self):
+        good = {"pid": 200, "process": "CalculatorApp.exe", "class": "Windows.UI.Core.CoreWindow", "title": "Calc",
+                "child_of_frame": True}
+        seen = []
+
+        def check(info):
+            seen.append((info["process"], info["class"], info["title"]))
+            if info["process"] == "consent.exe":
+                raise SafetyError("security prompt")
+        res = self.run_query(self.make(hosted_info=good), check=check, hosted=[[200, 900]])
+        self.assertNotIn("hosted", res)
+        self.assertEqual(seen[-1], ("CalculatorApp.exe", "Windows.UI.Core.CoreWindow", "Calc"))  # real class / title
+        for bad in (None, dict(good, child_of_frame=False), dict(good, pid=1),
+                    dict(good, process="ApplicationFrameHost.exe")):
+            with self.assertRaises(BackendError, msg=bad):  # gone, moved, replaced, or the frame host itself
+                self.run_query(self.make(hosted_info=bad), hosted=[[200, 900]])
+        with self.assertRaises(SafetyError):
+            self.run_query(self.make(hosted_info=dict(good, process="consent.exe")), check=check, hosted=[[200, 900]])
+
     def test_the_host_rechecks_that_the_window_is_still_on_screen(self):
         be = self.make(hide_after=True)
         with self.assertRaises(SafetyError):
@@ -408,9 +503,13 @@ class RemoteRefusalTest(unittest.TestCase):
 
 
 class OwnedPopupTest(Base, Clicks):
+    """An owned window of the listed one is only "the listed window's own" for elements that live IN it."""
+
     def setUp(self):
         super().setUp()
-        self.host.ui = {101: window(NOTEPAD, handle=101)}
+        self.main = [row("Save", 300), row("Other", 500)]
+        self.inside = [row("Save", 300, hwnd=555), row("Other", 500)]
+        self.host.ui = {101: window(NOTEPAD, handle=101, children=self.main)}
         self.s = self.host_session()
 
     def at(self, **over):
@@ -418,15 +517,39 @@ class OwnedPopupTest(Base, Clicks):
         info.update(over)
         self.host.point_info = lambda x, y: info
 
+    def popup_listed(self):
+        self.host.ui = {101: window(NOTEPAD, handle=101, children=self.inside)}
+
     def click(self):
         return self.s.call("click_element", {"name": "Save", "screenshot": False})
 
-    def test_an_owned_window_of_the_same_process_is_allowed(self):
+    def test_an_element_inside_the_owned_popup_is_allowed(self):
+        self.popup_listed()
         self.at()
         self.click()
         self.assertEqual(len(self.clicks(self.host)), 1)
 
+    def test_a_popup_over_an_element_of_the_main_window_is_refused(self):
+        # Notepad's own "Save changes?" box over a listed element: same process, owned by the listed window ...
+        self.at(title="Notepad - Save changes?")
+        with self.assertRaises(ToolError) as cm:
+            self.click()
+        self.assertIn("covered by another window", str(cm.exception))
+        self.assertIn("Save changes?", str(cm.exception))  # ... named, so the model can list it
+        self.assertFalse(self.clicks(self.host))
+
+    def test_the_popup_at_the_point_must_be_the_elements_own_window(self):
+        self.popup_listed()
+        self.at(handle=556)  # a different owned window over the popup's element
+        with self.assertRaises(ToolError):
+            self.click()
+        self.at(handle=101)  # the main window at the point while the element lives in a popup
+        with self.assertRaises(ToolError):
+            self.click()
+        self.assertFalse(self.clicks(self.host))
+
     def test_other_cases_stay_refused(self):
+        self.popup_listed()
         for over in ({"pid": 5000}, {"owners": []}, {"owners": [202]}, {"owners": [999, 202]}, {"pid": None},
                      {"owners": "101"}):
             self.at(**over)
@@ -436,6 +559,7 @@ class OwnedPopupTest(Base, Clicks):
         self.assertFalse(self.clicks(self.host))
 
     def test_the_other_guards_still_apply_to_the_owned_window(self):
+        self.popup_listed()
         self.at(process="cmd.exe", **{"class": "ConsoleWindowClass"})  # a shell, even owned by the listed window
         with self.assertRaises(ToolError):
             self.click()
@@ -443,6 +567,23 @@ class OwnedPopupTest(Base, Clicks):
         with self.assertRaises(ToolError):
             self.click()
         self.assertFalse(self.clicks(self.host))
+
+    def test_an_unknown_element_window_never_gets_the_popup_allowance(self):
+        # no handle known for the element: the walk fills in the listed window's, so a popup at the point covers it
+        self.host.ui = {101: window(NOTEPAD, handle=101, children=[dict(row("Save", 300), hwnd=0)])}
+        self.at()
+        with self.assertRaises(ToolError):
+            self.click()
+
+    def test_the_walk_carries_the_nearest_known_window_down(self):
+        tree = [{"name": "Popup list", "control_type": 50008, "rect": [200, 380, 400, 200], "hwnd": 555,
+                 "children": [row("Save", 300)]}, row("Other", 500)]
+        self.host.ui = {101: window(NOTEPAD, handle=101, children=tree)}
+        out = listing(self.s.call("list_elements", {}))
+        self.assertEqual([e["name"] for e in out], ["Popup list", "Save", "Other"])
+        self.at()
+        self.click()  # "Save" inherits 555 from the list that holds it
+        self.assertEqual(len(self.clicks(self.host)), 1)
 
     @unittest.skipUnless(sys.platform == "win32", "Windows only")
     def test_win32_reports_pid_and_owners(self):
@@ -460,12 +601,22 @@ class OwnedPopupTest(Base, Clicks):
 
 
 class UwpFrameTest(Base):
-    def tree(self, pid=200, extra=None):
-        content = {"name": "Calculator", "class": "Windows.UI.Core.CoreWindow", "control_type": 50032, "pid": pid,
+    CW = "Windows.UI.Core.CoreWindow"
+
+    def tree(self, pid=200, extra=None, hwnd=900):
+        content = {"name": "Calculator", "class": self.CW, "control_type": 50032, "pid": pid, "native_hwnd": hwnd,
                    "rect": [200, 200, 400, 400], "children": [
                        dict(row("Seven", 300), pid=pid), dict(row("Equals", 400), pid=pid)]}
         out = [row("Title bar button", 250, pid=100), content]
         return out + (extra or [])
+
+    def hosted(self, be, **over):
+        """The real windows of the hosted app (frame handle 101)."""
+        be.ui_procs = {200: "CalculatorApp.exe", 300: "other.exe"}
+        be.ui_hwnds = {900: dict({"class": self.CW, "title": "Calculator", "process": "CalculatorApp.exe", "pid": 200,
+                                  "parent": 101}, **over),
+                       901: {"class": self.CW, "title": "Other", "process": "other.exe", "pid": 300, "parent": 101}}
+        return be
 
     def frame(self, tree):
         return window({"process": "ApplicationFrameHost.exe", "class": "ApplicationFrameWindow", "title": "Calculator",
@@ -476,17 +627,15 @@ class UwpFrameTest(Base):
         return [e["name"] for e in res["elements"]], res
 
     def test_the_hosted_app_is_read(self):
-        be = FakeBackend()
-        be.ui_procs = {200: "CalculatorApp.exe"}
+        be = self.hosted(FakeBackend())
         be.ui = {101: self.frame(self.tree())}
         names, res = self.names(be)
         self.assertEqual(names, ["Title bar button", "Seven", "Equals"])
         self.assertEqual(res["skipped_foreign"], 0)
 
     def test_only_one_hosted_process_and_only_for_the_frame_host(self):
-        be = FakeBackend()
-        be.ui_procs = {200: "CalculatorApp.exe", 300: "other.exe"}
-        second = {"name": "Second", "class": "Windows.UI.Core.CoreWindow", "control_type": 50032, "pid": 300,
+        be = self.hosted(FakeBackend())
+        second = {"name": "Second", "class": self.CW, "control_type": 50032, "pid": 300, "native_hwnd": 901,
                   "children": [dict(row("Sneaky", 500), pid=300)]}
         be.ui = {101: self.frame(self.tree(extra=[second]))}
         names, res = self.names(be)
@@ -503,30 +652,92 @@ class UwpFrameTest(Base):
         names, _ = self.names(be)
         self.assertNotIn("Seven", names)
 
+    def test_adoption_needs_the_real_window_to_be_a_child_of_this_frame(self):
+        for over in ({"parent": 999}, {"parent": 0}, {"pid": 300}, {"process": "ApplicationFrameHost.exe"}):
+            be = self.hosted(FakeBackend(), **over)
+            be.ui = {101: self.frame(self.tree())}
+            self.assertNotIn("Seven", self.names(be)[0], over)
+        be = self.hosted(FakeBackend())
+        be.ui = {101: self.frame(self.tree(hwnd=777))}  # a window nobody can look at
+        self.assertNotIn("Seven", self.names(be)[0])
+        be.ui = {101: self.frame(self.tree(hwnd=None))}  # no window handle at all
+        self.assertNotIn("Seven", self.names(be)[0])
+
+    def test_a_lookalike_cannot_be_adopted_in_walk_order(self):
+        # a CoreWindow of another process comes first in tree order but is not a child of this frame: it is skipped
+        # and does not take the one adoption away from the real app
+        be = self.hosted(FakeBackend())
+        be.ui_hwnds[901]["parent"] = 5555
+        fake = {"name": "Lookalike", "class": self.CW, "control_type": 50032, "pid": 300, "native_hwnd": 901,
+                "children": [dict(row("Sneaky", 500), pid=300)]}
+        be.ui = {101: self.frame([fake] + self.tree())}
+        names, res = self.names(be)
+        self.assertEqual(names, ["Title bar button", "Seven", "Equals"])
+        self.assertEqual(res["skipped_foreign"], 1)
+
     def test_the_hosted_process_still_passes_the_window_checks(self):
-        be = FakeBackend()
-        be.ui_procs = {200: "consent.exe"}
+        be = self.hosted(FakeBackend())
+        be.ui_hwnds[900]["process"] = "consent.exe"
         be.ui = {101: self.frame(self.tree())}
         names, _ = self.names(be)
         self.assertNotIn("Seven", names)
-        be.ui_procs = {200: "powershell.exe"}  # a shell is refused on the host
+        be = self.hosted(FakeBackend(), process="powershell.exe")  # a shell is refused on the host
         be.ui = {101: self.frame(self.tree())}
         res = be.ui_elements(dict(uia.normalize_query({"limit": 50}), on_screen_only=True, hide_secrets=True))
         self.assertNotIn("Seven", json.dumps(res))
-        be.ui_procs = {200: ""}  # unknown program: not read
+        be = self.hosted(FakeBackend(), process="")  # unknown program: not read
+        be.ui_procs = {}
         be.ui = {101: self.frame(self.tree())}
         self.assertNotIn("Seven", self.names(be)[0])
 
+    def test_the_real_class_and_title_are_what_the_window_check_sees(self):
+        # a shell hiding behind a CoreWindow-looking element: its REAL class is a console's
+        be = self.hosted(FakeBackend(), process="cmd.exe", **{"class": "ConsoleWindowClass"})
+        be.ui = {101: self.frame(self.tree())}
+        res = be.ui_elements(dict(uia.normalize_query({"limit": 50}), on_screen_only=True, hide_secrets=True))
+        self.assertNotIn("Seven", json.dumps(res))
+
+    def test_the_adopted_process_is_rechecked_after_the_read(self):
+        from claude_arms.safety import check_ui_window
+        calls = []
+
+        def make():
+            be = self.hosted(FakeBackend())
+            be.ui = {101: self.frame(self.tree())}
+            calls.clear()
+            be.ui_hook = lambda: calls.append(1) or (len(calls) >= 3 and change(be))
+            return be
+
+        def run(be):
+            return be.ui_elements(uia.normalize_query({"limit": 50}),
+                                  window_check=lambda info: check_ui_window(info, False, None))
+        # the app turns into a security prompt while its elements are read (after it was adopted)
+        change = lambda be: be.ui_hwnds[900].update(process="consent.exe")  # noqa: E731
+        with self.assertRaises(SafetyError):
+            run(make())
+        # or its window is moved out of the frame / replaced
+        change = lambda be: be.ui_hwnds[900].update(parent=4)  # noqa: E731
+        with self.assertRaises(BackendError):
+            run(make())
+        change = lambda be: None  # noqa: E731
+        self.assertIn("Seven", json.dumps(run(make())))
+
     def test_the_predicate_alone(self):
-        f = uia.make_foreign(100, "ApplicationFrameHost.exe", lambda pid: pid == 200)
-        cw = {"pid": 200, "class": "Windows.UI.Core.CoreWindow"}
+        ok = lambda pid, hwnd: (pid, hwnd) == (200, 900)  # noqa: E731
+        f = uia.make_foreign(100, "ApplicationFrameHost.exe", ok)
+        cw = {"pid": 200, "class": self.CW, "native_hwnd": 900}
         self.assertFalse(f({"pid": 100}))
         self.assertTrue(f({"pid": 200}))  # content before any CoreWindow is not adopted
+        self.assertTrue(f(dict(cw, native_hwnd=901)))  # its window is not accepted
+        self.assertTrue(f({"pid": 200, "class": self.CW}))  # no window handle
+        self.assertEqual(f.adopted, [])
         self.assertFalse(f(cw))
+        self.assertEqual(f.adopted, [(200, 900)])
         self.assertFalse(f({"pid": 200}))
-        self.assertTrue(f({"pid": 300, "class": "Windows.UI.Core.CoreWindow"}))
-        self.assertTrue(uia.make_foreign(100, "notepad.exe", lambda pid: True)(cw))
+        self.assertTrue(f({"pid": 300, "class": self.CW, "native_hwnd": 900}))
+        self.assertTrue(uia.make_foreign(100, "notepad.exe", ok)(cw))
         self.assertTrue(uia.make_foreign(100, "ApplicationFrameHost.exe")(cw))  # no checker: nothing adopted
+        self.assertTrue(uia.make_foreign(100, "ApplicationFrameHost.exe", lambda *a: 1 / 0)(cw))  # a failing checker
 
 
 @unittest.skipUnless(sys.platform == "win32", "Windows only")
