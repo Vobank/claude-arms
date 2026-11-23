@@ -226,10 +226,14 @@ def r_element_at_point(g: "Guest", body: Dict) -> Dict:
     exact = body.get("exact", False)
     if not isinstance(exact, bool):
         raise BadRequest("exact must be a boolean")
-    # "exact", the checked runtime id and "passive" (descendants count only through Text / Image elements) are echoed:
-    # an old guest runs a weaker check and echoes less
-    return {"match": bool(g.backend.element_at_point_matches(rid, x, y, exact=exact)), "exact": exact,
-            "runtime_id": list(rid), "passive": True}
+    eid = body.get("element_id")
+    if not (uia.valid_id(eid) and uia.runtime_id_from_id(eid) == rid):
+        raise BadRequest("element_id must be an element id whose runtime id is runtime_id")
+    # "exact", the checked runtime id, "passive" (descendants count only through Text / Image elements) and the id
+    # whose identity hash was compared (this guest's own key: ids are per process) are echoed: an old guest runs a
+    # weaker check and echoes less
+    return {"match": bool(g.backend.element_at_point_matches(rid, x, y, exact=exact, element_id=eid)), "exact": exact,
+            "runtime_id": list(rid), "passive": True, "element_id": eid}
 
 
 def r_shutdown(g: "Guest", body: Dict) -> Dict:

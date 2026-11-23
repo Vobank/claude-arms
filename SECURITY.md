@@ -595,21 +595,26 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
   the element, which the window checks cannot see. So just before the click (and again after the rate limiter, on the
   host and in the world) the backend asks UI Automation for the element at the click point (`IUIAutomation::ElementFromPoint`, the
   POINT passed by value) and walks up its control-view parents (`IUIAutomationTreeWalker::GetParentElement`, at most
-  25 levels), comparing RuntimeIds with the target's (taken from the id): the element at the point must BE the target or
+  25 levels), comparing RuntimeIds with the target's (taken from the id) - and the element whose RuntimeId matches must
+  still have the identity in the id: its CURRENT control type, automation id, name and class (properties read live, BSTRs
+  freed) are hashed with the process key and compared with the id's hash, because a legacy positional RuntimeId
+  (`...fffffffc.N`) can move to the neighbour after the walk (a list box item deleted); a mismatch refuses ("the element
+  changed; list again"). The element at the point must BE the target or
   a descendant of it - but only when the hit element and EVERY element on the path from it up to (excluding) the
   target are passive: control type Text or Image (a label, an icon). Anything else on that path - a Button, Hyperlink,
   TabItem, Group, ... - means another control would be clicked (a tab's own close button at the tab's center, an inline
   link inside a TextBlock, a clear / reveal button in an Edit, a popup item), so the click is refused ("click the inner
   element directly (list_elements)"); this holds for any target type, there is no allowlist of types to go stale. An
-  unreadable control type counts as not passive. The world's guest computes the verdict itself and echoes the `exact` flag,
-  the RuntimeId it checked and `passive: true`, and the backend refuses an answer without that echo ("guest is out of date; update the
+  unreadable control type counts as not passive. The world's guest computes the verdict itself and compares the identity hash with its own key (ids are per process) and echoes the `exact` flag,
+  the RuntimeId and element id it checked and `passive: true`, and the backend refuses an answer without that echo ("guest is out of date; update the
   world"): an old guest would silently run the weaker check. If the click is refused after the (slow) point check and
   the human-yield tick moved meanwhile, the human activity stays pending, so the next action is refused once instead
   of the refusal's re-baseline swallowing it; a failing input probe counts as human activity (fail closed: on the
   user's real desktop an unreadable probe cannot prove nobody is there, and the cost is one refused step). This check runs FIRST; only then is
   the window under the point (and the foreground window) read, so the covered-window comparison and the shell /
   taskbar pointer rules judge a fresh snapshot, and right before SendInput the fail-safe and the human-yield
-  (input-tick comparison) are checked once more, so the gap between the last check and the click stays microseconds.
+  (input-tick comparison) are checked once more, so the gap between the last check and the click is only the few calls that follow it (no waiting, no UI Automation
+  call), not the up to 2 s of the rate limiter.
   The world's guest has no "window at a point" call, so the covered-top-level-window check is not made there; only
   this element point check is. It runs on the same bounded worker thread as the walk (hard timeout, 3 s), releases every COM
   pointer, and fails closed: a COM failure, a timeout, an unreadable identity, a backend without the call or a

@@ -1701,6 +1701,10 @@ def check_target_point(x: int, y: int, screens: Optional[Sequence[Rect]] = None)
                           "targeted on the host; aim a few pixels further in" % (CORNER, CORNER))
 
 
+PROBE_FAILED = "the input probe failed, so human activity cannot be ruled out"
+PROBE_FAILED_MESSAGE = PROBE_FAILED + "; nothing was done. Try again."
+
+
 class HostGuard:
     """Refuses host actions after the fail-safe trips, and yields when a human is active.
 
@@ -1835,12 +1839,12 @@ class HostGuard:
         except Exception:
             # Fail closed, like human_since_check: with the probe broken a human cannot be ruled out. Pending human
             # activity and the baseline stay untouched, so the human refusal still fires once on the next good probe.
-            raise SafetyError("the input probe failed, so human activity cannot be ruled out; nothing was done. "
-                              "Try again.")
+            raise SafetyError(PROBE_FAILED_MESSAGE)
         if self.human_pending is not None:
+            probe_failed = self.human_pending == PROBE_FAILED
             self.human_pending = None
             self.baseline = now
-            raise SafetyError(self._human_message())
+            raise SafetyError(PROBE_FAILED_MESSAGE if probe_failed else self._human_message())
         if self.baseline is None:
             self.baseline = now
         elif now != self.baseline:
@@ -1859,7 +1863,7 @@ class HostGuard:
         except Exception:
             # Fail closed: with the probe broken a human cannot be ruled out, and this is the user's real desktop -
             # the click is refused (once; the next action takes a fresh baseline).
-            return "the input probe failed, so human activity cannot be ruled out"
+            return PROBE_FAILED
         return None
 
     def keep_human_input(self, reason: Optional[str]) -> None:

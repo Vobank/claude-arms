@@ -428,12 +428,38 @@ def _control_type_of(el: int) -> int:
     return int(ct.value)
 
 
-def point_matches_on_thread(x: int, y: int, runtime_id: List[int], timeout: float, exact: bool = False) -> bool:
+def _current_bstr(el: int, prop: str) -> str:
+    """A CURRENT string property (``Name``, ``AutomationId``, ``ClassName``) of a live element; the BSTR is freed."""
+    out = ctypes.c_void_p()
+    hr = vcall(el, vindex(_E, "get_Current" + prop), (ctypes.POINTER(ctypes.c_void_p),), ctypes.byref(out))
+    return read_bstr(out.value) if hr >= 0 else ""
+
+
+def _current_is_password(el: int) -> bool:
+    out = W.BOOL()
+    return vcall(el, vindex(_E, "get_CurrentIsPassword"), (ctypes.POINTER(W.BOOL),), ctypes.byref(out)) >= 0         and bool(out.value)
+
+
+def _identity_id(el: int, base: str) -> str:
+    """The element id the walk would give ``el`` now (:func:`claude_arms.uia.element_id` over the CURRENT control
+    type, automation id, name and class, read like :func:`read_element` reads them); ``base`` is the runtime id text."""
+    password = _current_is_password(el)
+    ct = _control_type_of(el)
+    return uia.element_id(base, uia.control_type_name(ct) if ct else "Unknown", _current_bstr(el, "AutomationId"),
+                          uia.PASSWORD_NAME if password else _current_bstr(el, "Name"), _current_bstr(el, "ClassName"))
+
+
+def point_matches_on_thread(x: int, y: int, runtime_id: List[int], timeout: float, exact: bool = False,
+                            element_id: Optional[str] = None) -> bool:
     """Whether the element UI Automation finds at the screen point (x, y) (IUIAutomation::ElementFromPoint) IS the
     element with ``runtime_id`` or a descendant of it (its parents, by the control-view walker, are followed at most
     :data:`MAX_POINT_DEPTH` times) - but only when the hit element and every one between it and the target is passive
     (Text / Image); with ``exact`` only the element itself counts. Runs on the calling thread (COM
     initialised here); every COM pointer is released.
+    ``element_id`` (the id the walk gave): when the RuntimeId of the element at the point (or of an ancestor) matches,
+    that element's CURRENT type, automation id, name and class must still hash to the same id - a positional legacy
+    RuntimeId (a list box item, a tab) can move to the neighbour after the walk, and the RuntimeId alone would
+    accept it. A different identity is "no match" (the caller refuses).
     Any failure raises :class:`BackendError` - the caller refuses."""
     want = _masked(runtime_id)
     if not want:
@@ -453,7 +479,10 @@ def point_matches_on_thread(x: int, y: int, runtime_id: List[int], timeout: floa
             if got is None:
                 raise BackendError("UI Automation: could not read the identity of the element at the point")
             if got == want:
-                return True
+                if element_id is None:
+                    return True
+                base = element_id.split("-", 1)[0]
+                return _identity_id(cur, base) == element_id
             if exact or _control_type_of(cur) not in PASSIVE_TYPES:
                 return False  # an interactive element (button, link, tab...) lies on the way down to the target
             child, cur = cur, 0  # released below, whatever GetParentElement does
@@ -471,6 +500,6 @@ def point_matches_on_thread(x: int, y: int, runtime_id: List[int], timeout: floa
 
 
 def run_point_check(x: int, y: int, runtime_id: List[int], timeout: float = POINT_TIMEOUT,
-                    exact: bool = False) -> bool:
+                    exact: bool = False, element_id: Optional[str] = None) -> bool:
     """:func:`point_matches_on_thread` on a worker thread with a hard timeout (the same runner as the walk)."""
-    return bool(_RUNNER.run(lambda: point_matches_on_thread(x, y, runtime_id, timeout, exact), timeout))
+    return bool(_RUNNER.run(lambda: point_matches_on_thread(x, y, runtime_id, timeout, exact, element_id), timeout))

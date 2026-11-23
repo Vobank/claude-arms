@@ -199,15 +199,22 @@ class RemoteBackend(Backend):
                 "visited": r.get("visited") if isinstance(r.get("visited"), int) else None,
                 "skipped_foreign": _count(r.get("skipped_foreign")), "errors": _count(r.get("errors"))}
 
-    def element_at_point_matches(self, runtime_id, x: int, y: int, exact: bool = False) -> bool:
-        # Answered by the guest (the one that walked the tree and made the ids); anything but a plain true refuses.
+    def element_at_point_matches(self, runtime_id, x: int, y: int, exact: bool = False,
+                                 element_id: Optional[str] = None) -> bool:
+        # Answered by the guest (the one that walked the tree and made the ids, and compares the identity hash with
+        # its own key); anything but a plain true refuses.
+        # ``exact`` is kept only for the wire echo (the guest echoes it and an old guest does not); click_element
+        # always asks for the default (descendants through passive elements).
+        if not element_id:
+            raise BackendError("the point check needs the element id (its identity is compared in the world)")
         r = self.call("POST", "/v1/element_at_point",
-                      {"runtime_id": list(runtime_id), "x": int(x), "y": int(y), "exact": bool(exact)}, timeout=20.0)
+                      {"runtime_id": list(runtime_id), "x": int(x), "y": int(y), "exact": bool(exact),
+                       "element_id": element_id}, timeout=20.0)
         if not isinstance(r, dict) or not isinstance(r.get("match"), bool):
             raise BackendError("the world agent sent a malformed point check")
-        if r.get("exact") is not bool(exact) or r.get("runtime_id") != list(runtime_id) or r.get("passive") is not True:
-            # an old guest knows neither "exact" nor the passive-path rule (it would allow any descendant) and echoes
-            # nothing
+        if r.get("exact") is not bool(exact) or r.get("runtime_id") != list(runtime_id) or r.get("passive") is not True                 or r.get("element_id") != element_id:
+            # an old guest knows neither "exact" nor the passive-path rule (it would allow any descendant) nor the
+            # identity hash (a shifted positional RuntimeId would pass) and echoes nothing
             raise BackendError("the world agent did not confirm the strict point check; the guest is out of date: "
                                "update the world and try again")
         return r["match"]

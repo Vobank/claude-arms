@@ -241,7 +241,8 @@ class FakeBackend(Backend):
         res["window"] = {k: info.get(k) for k in ("handle", "title", "process", "class", "pid", "rect")}
         return res
 
-    def element_at_point_matches(self, runtime_id, x: int, y: int, exact: bool = False) -> bool:
+    def element_at_point_matches(self, runtime_id, x: int, y: int, exact: bool = False,
+                                 element_id: Optional[str] = None) -> bool:
         """The element at (x, y) is the topmost one whose rectangle holds the point (later siblings are drawn over
         earlier ones, children over their parent) in the windows whose tree holds ``runtime_id``; true if it is that
         element or below it. ``ui_point_error``: tests make the check fail (COM failure)."""
@@ -250,6 +251,13 @@ class FakeBackend(Backend):
             raise BackendError(self.ui_point_error)
         want = tuple(v & 0xFFFFFFFF for v in runtime_id)
         found: List[bool] = []
+        changed: List[bool] = []
+
+        def reindex(nodes):  # positional (legacy Win32) runtime ids follow the CURRENT position, like the real thing
+            for i, k in enumerate(nodes):
+                if k.get("positional"):
+                    k["runtime_id"] = [42, 0xfffffffc, i]
+                reindex(k.get("children") or [])
 
         def rid(n: Dict):
             r = n.get("runtime_id")
@@ -261,6 +269,8 @@ class FakeBackend(Backend):
                 mine = rid(n) == want or (under and not exact and n.get("control_type") in PASSIVE_TYPES)
                 if rid(n) == want:
                     found.append(True)
+                    if element_id is not None and uia.element_record(dict(n, runtime_id=n["runtime_id"]), 0)["id"] != element_id:
+                        changed.append(True)  # same RuntimeId, other type / automation id / name / class
                 r = n.get("rect")
                 inside = (isinstance(r, (list, tuple)) and len(r) == 4
                           and r[0] <= x < r[0] + r[2] and r[1] <= y < r[1] + r[3])
@@ -272,9 +282,11 @@ class FakeBackend(Backend):
             return top
         for w in self.ui.values():
             found.clear()
+            changed.clear()
+            reindex(w.get("tree") or [])
             res = hit(w.get("tree") or [], False)
             if found:
-                return bool(res)
+                return bool(res) and not changed
         return False
 
     def focus_window(self, title: Optional[str] = None, process: Optional[str] = None) -> Dict:

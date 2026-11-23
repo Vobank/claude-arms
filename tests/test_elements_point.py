@@ -175,15 +175,70 @@ class GuestPointCheckTest(unittest.TestCase):
 
         def rid(n):
             return uia.runtime_id_from_id(els[n]["id"])
-        self.assertFalse(be.element_at_point_matches(rid("Under"), 340, 415))
-        self.assertTrue(be.element_at_point_matches(rid("Over"), 340, 415))
+        def eid(n):
+            return els[n]["id"]
+        self.assertFalse(be.element_at_point_matches(rid("Under"), 340, 415, element_id=eid("Under")))
+        self.assertTrue(be.element_at_point_matches(rid("Over"), 340, 415, element_id=eid("Over")))
+        with self.assertRaises(BackendError):  # no id: nothing to compare the identity with
+            be.element_at_point_matches(rid("Over"), 340, 415)
         fb.ui_point_error = "boom"
         with self.assertRaises(BackendError):
-            be.element_at_point_matches(rid("Over"), 340, 415)
+            be.element_at_point_matches(rid("Over"), 340, 415, element_id=eid("Over"))
         with self.assertRaises(BackendError):  # malformed input: 400
             be.call("POST", "/v1/element_at_point", {"runtime_id": "x", "x": 1, "y": 2})
         with self.assertRaises(BackendError):  # authenticated like /v1/elements
             RemoteBackend(url, "wrong-token").element_at_point_matches([42, 1000], 1, 2)
+
+
+class ShiftedPositionalIdTest(Base, Clicks):
+    """Between the walk and the click a legacy positional RuntimeId can move to the neighbour (round 10)."""
+
+    def setUp(self):
+        super().setUp()
+        self.s = self.session()
+        self.items = [dict(row(n, 300 + 100 * i), control_type=50007, positional=True)
+                      for i, n in enumerate(("Alpha", "Beta", "Gamma"))]
+        self.world.be.ui = {101: window(NOTEPAD, children=self.items)}
+        self.s.call("screenshot", {})
+        self.ids = {e["name"]: e["id"] for e in listing(self.s.call("list_elements", {}))}
+
+    def shift_on_first_check(self):
+        orig = FakeBackend.element_at_point_matches
+        calls = []
+
+        def shifting(be, *a, **k):
+            calls.append(1)
+            if len(calls) == 1:  # after the walk: item 0 is deleted, Gamma slides into Beta's place and runtime id
+                del self.items[0]
+                self.items[1]["rect"] = [400, 400, 80, 30]
+                self.items[0]["rect"] = [300, 400, 80, 30]
+            return orig(be, *a, **k)
+        return mock.patch.object(FakeBackend, "element_at_point_matches", shifting), calls
+
+    def test_the_shift_is_refused_at_the_point_check(self):
+        patch, calls = self.shift_on_first_check()
+        with patch:
+            with self.assertRaises(ToolError) as cm:
+                self.s.call("click_element", {"id": self.ids["Beta"], "screenshot": False})
+        self.assertIn("changed", str(cm.exception))
+        self.assertEqual(len(calls), 1)  # refused by the first check, before the rate limiter
+        self.assertFalse(self.clicks(self.world.be))
+
+    def test_the_fake_point_check_compares_the_identity(self):
+        be = self.world.be
+        rid = uia.runtime_id_from_id(self.ids["Beta"])
+        self.assertTrue(be.element_at_point_matches(rid, 440, 415, element_id=self.ids["Beta"]))
+        self.assertFalse(be.element_at_point_matches(rid, 440, 415, element_id=self.ids["Alpha"]))  # other identity
+        self.items[1]["name"] = "Renamed"
+        self.assertFalse(be.element_at_point_matches(rid, 440, 415, element_id=self.ids["Beta"]))
+
+    def test_mutation_guard_without_the_identity_the_shift_would_pass(self):
+        # the old behaviour (RuntimeId only) accepts the shifted neighbour: this is what the identity check closes
+        patch, _ = self.shift_on_first_check()
+        rid = uia.runtime_id_from_id(self.ids["Beta"])
+        with patch:
+            self.assertTrue(self.world.be.element_at_point_matches(rid, 440, 415))  # no element_id: runtime id only
+        self.assertFalse(self.world.be.element_at_point_matches(rid, 440, 415, element_id=self.ids["Beta"]))
 
 
 class ComFailureTest(unittest.TestCase):
@@ -195,11 +250,16 @@ class ComFailureTest(unittest.TestCase):
         self.WU = WU
         self.released = []
 
-    def run_check(self, chain, rid, fail_parent=False, exact=False, types=None):
+    def run_check(self, chain, rid, fail_parent=False, exact=False, types=None, element_id=None, now_id=None):
         """``chain``: the runtime ids of the element at the point and then its parents (None: unreadable)."""
         elems = {i + 1: c for i, c in enumerate(chain)}  # fake pointer -> runtime id
         ctypes_ = {i + 1: (types[i] if types else 50020) for i in range(len(chain))}  # default: all Text
         self.type_reads = []
+        self.identity_reads = []
+
+        def identity(p, base):
+            self.identity_reads.append((p, base))
+            return now_id
 
         def ctype(p):
             self.type_reads.append(p)
@@ -221,9 +281,9 @@ class ComFailureTest(unittest.TestCase):
                 mock.patch.object(WU, "_create_automation", return_value=800), \
                 mock.patch.object(WU, "_out_ptr", side_effect=out_ptr), \
                 mock.patch.object(WU, "_runtime_id_of", side_effect=lambda p: elems.get(p)), \
-                mock.patch.object(WU, "_control_type_of", side_effect=ctype), \
+                mock.patch.object(WU, "_control_type_of", side_effect=ctype),                 mock.patch.object(WU, "_identity_id", side_effect=identity), \
                 mock.patch.object(WU, "release", side_effect=self.released.append):
-            return WU.point_matches_on_thread(5, 6, rid, 2.0, exact)
+            return WU.point_matches_on_thread(5, 6, rid, 2.0, exact, element_id)
 
     def test_the_element_or_an_ancestor_at_the_point(self):
         self.assertTrue(self.run_check([[1, 1], [1, 2], [1, 3]], [1, 3]))  # hit -> parent -> grandparent = target
@@ -251,6 +311,45 @@ class ComFailureTest(unittest.TestCase):
     def test_no_identity_raises(self):
         with self.assertRaises(BackendError):
             self.run_check([[1, 1]], [])
+
+
+class ComIdentityTest(unittest.TestCase):
+    """win32: a RuntimeId match is not enough - the element's current identity must hash to the id's hash."""
+
+    def setUp(self):
+        self.t = ComFailureTest("test_the_depth_is_bounded")
+        self.t.setUp()
+
+    def test_same_runtime_id_and_same_identity_matches(self):
+        self.assertTrue(self.t.run_check([[1, 1]], [1, 1], element_id="r1.1-abc", now_id="r1.1-abc"))
+        self.assertEqual(self.t.identity_reads, [(1, "r1.1")])  # the base is the id's runtime id text
+
+    def test_same_runtime_id_but_another_identity_does_not(self):
+        self.assertFalse(self.t.run_check([[1, 1]], [1, 1], element_id="r1.1-abc", now_id="r1.1-def"))
+        # an ancestor reached through a passive element is held to it too
+        self.assertFalse(self.t.run_check([[1, 1], [1, 2]], [1, 2], element_id="r1.2-abc", now_id="r1.2-def"))
+
+    def test_the_identity_is_read_only_for_the_element_that_matches(self):
+        self.t.run_check([[1, 1], [1, 2]], [1, 9], element_id="r1.9-abc", now_id="x")
+        self.assertEqual(self.t.identity_reads, [])
+
+    def test_without_an_id_nothing_is_read(self):
+        self.assertTrue(self.t.run_check([[1, 1]], [1, 1]))
+        self.assertEqual(self.t.identity_reads, [])
+
+    def test_the_identity_hash_reads_current_properties_like_the_walk(self):
+        from claude_arms.backends.win32 import uia as WU
+        props = {"AutomationId": "a", "Name": "n", "ClassName": "c"}
+        with mock.patch.object(WU, "_current_is_password", return_value=False),                 mock.patch.object(WU, "_control_type_of", return_value=50000),                 mock.patch.object(WU, "_current_bstr", side_effect=lambda el, p: props[p]):
+            got = WU._identity_id(7, "r1.2")
+        want = uia.element_record({"runtime_id": [1, 2], "control_type": 50000, "name": "n", "automation_id": "a",
+                                   "class": "c"}, 0)["id"]
+        self.assertEqual(got, want)
+        with mock.patch.object(WU, "_current_is_password", return_value=True),                 mock.patch.object(WU, "_control_type_of", return_value=50004),                 mock.patch.object(WU, "_current_bstr", side_effect=lambda el, p: props[p]):
+            got = WU._identity_id(7, "r1.2")
+        want = uia.element_record({"runtime_id": [1, 2], "control_type": 50004, "name": "secret", "automation_id": "a",
+                                   "class": "c", "password": True}, 0)["id"]
+        self.assertEqual(got, want)  # a password field's name is never read: the placeholder is hashed
 
 
 class DomainSeparationTest(unittest.TestCase):
@@ -372,31 +471,37 @@ class WireExactTest(unittest.TestCase):
         self.url = "http://127.0.0.1:%d" % srv.server_address[1]
         self.be = RemoteBackend(self.url, self.token)
         els = self.be.ui_elements(uia.normalize_query({"name": "Outer"}))["elements"]
-        self.rid = uia.runtime_id_from_id(els[0]["id"])
+        self.eid = els[0]["id"]
+        self.rid = uia.runtime_id_from_id(self.eid)
 
     def test_exact_reaches_the_guest_and_is_honoured(self):
-        self.assertTrue(self.be.element_at_point_matches(self.rid, 340, 530))               # a descendant is hit
-        self.assertFalse(self.be.element_at_point_matches(self.rid, 340, 530, exact=True))  # but not the element
-        self.assertTrue(self.be.element_at_point_matches(self.rid, 340, 530, exact=False))
+        e = self.eid
+        self.assertTrue(self.be.element_at_point_matches(self.rid, 340, 530, element_id=e))  # a descendant is hit
+        self.assertFalse(self.be.element_at_point_matches(self.rid, 340, 530, exact=True, element_id=e))  # not the element
+        self.assertTrue(self.be.element_at_point_matches(self.rid, 340, 530, exact=False, element_id=e))
 
     def test_the_guest_answers_with_the_request_it_checked(self):
-        r = self.be.call("POST", "/v1/element_at_point", {"runtime_id": self.rid, "x": 340, "y": 530, "exact": True})
+        r = self.be.call("POST", "/v1/element_at_point", {"runtime_id": self.rid, "x": 340, "y": 530, "exact": True,
+                                                           "element_id": self.eid})
         self.assertIs(r["exact"], True)
+        self.assertEqual(r["element_id"], self.eid)
         self.assertEqual(r["runtime_id"], list(self.rid))
-        r = self.be.call("POST", "/v1/element_at_point", {"runtime_id": self.rid, "x": 340, "y": 530})
+        r = self.be.call("POST", "/v1/element_at_point", {"runtime_id": self.rid, "x": 340, "y": 530,
+                                                           "element_id": self.eid})
         self.assertIs(r["exact"], False)
 
     def test_the_guest_rejects_a_non_boolean_exact(self):
         for bad in ("yes", 1, 0, None, [], {}):
             with self.assertRaises(BackendError, msg=repr(bad)):
                 self.be.call("POST", "/v1/element_at_point",
-                             {"runtime_id": self.rid, "x": 340, "y": 530, "exact": bad})
+                             {"runtime_id": self.rid, "x": 340, "y": 530, "exact": bad,
+                              "element_id": self.eid})
 
     def test_an_old_guest_that_does_not_echo_exact_is_refused(self):
         old = {"match": True}  # what a guest without "exact" answers
         with mock.patch.object(RemoteBackend, "call", return_value=old):
             with self.assertRaises(BackendError) as cm:
-                self.be.element_at_point_matches(self.rid, 340, 530, exact=True)
+                self.be.element_at_point_matches(self.rid, 340, 530, exact=True, element_id=self.eid)
         self.assertIn("out of date", str(cm.exception))
         self.assertIn("update the world", str(cm.exception))
 
@@ -406,10 +511,30 @@ class WireExactTest(unittest.TestCase):
                      {"match": True, "exact": True, "runtime_id": [1, 2], "passive": True},
                      {"match": True, "exact": 1, "runtime_id": list(self.rid), "passive": True},
                      {"match": True, "exact": True, "passive": 1, "runtime_id": list(self.rid)},
+                     {"match": True, "exact": True, "runtime_id": list(self.rid), "passive": True},  # no element_id: old
+                     {"match": True, "exact": True, "runtime_id": list(self.rid), "passive": True,
+                      "element_id": "r1-ffffffffffff"},
                      {"match": True, "exact": True}):
             with mock.patch.object(RemoteBackend, "call", return_value=echo):
                 with self.assertRaises(BackendError, msg=str(echo)):
-                    self.be.element_at_point_matches(self.rid, 340, 530, exact=True)
+                    self.be.element_at_point_matches(self.rid, 340, 530, exact=True, element_id=self.eid)
+
+    def test_the_guest_rejects_a_missing_or_foreign_element_id(self):
+        for bad in (None, "r1-abc", 5, "r2a.1-" + "0" * uia.ID_HASH_LEN):
+            body = {"runtime_id": self.rid, "x": 340, "y": 530, "element_id": bad}
+            with self.assertRaises(BackendError, msg=repr(bad)):
+                self.be.call("POST", "/v1/element_at_point", body)
+
+    def test_a_shifted_positional_id_is_refused_by_the_guest(self):
+        items = [dict(row(n, 300 + 100 * i), control_type=50007, positional=True) for i, n in enumerate("ABC")]
+        self.fb.ui = {101: window(NOTEPAD, children=items)}
+        els = {e["name"]: e for e in self.be.ui_elements(uia.normalize_query({}))["elements"]}
+        b = els["B"]
+        rid = uia.runtime_id_from_id(b["id"])
+        self.assertTrue(self.be.element_at_point_matches(rid, 440, 415, element_id=b["id"]))
+        del items[0]
+        items[1]["rect"], items[0]["rect"] = list(items[0]["rect"]), [200, 400, 80, 30]  # C moves up into B's place
+        self.assertFalse(self.be.element_at_point_matches(rid, 440, 415, element_id=b["id"]))
 
 
 class ComExactTest(unittest.TestCase):
@@ -473,6 +598,15 @@ class HostRound7Test(Base, Clicks):
         with self.assertRaises(ToolError) as cm:  # the next action is refused once: a human is using the PC
             s.call("click_element", {"id": ids["Over"], "screenshot": False})
         self.assertIn("human", str(cm.exception))
+        self.assertFalse(self.clicks(self.host))
+
+    def test_a_failed_probe_inside_the_click_check_is_named_a_probe_failure(self):
+        s, ids = self.host_session()
+        s.guard.keep_human_input(S.PROBE_FAILED)  # what human_since_check returns when the probe throws
+        with self.assertRaises(ToolError) as cm:
+            s.call("click_element", {"id": ids["Over"], "screenshot": False})
+        self.assertIn("input probe failed", str(cm.exception))
+        self.assertNotIn("a human is using", str(cm.exception))
         self.assertFalse(self.clicks(self.host))
 
     def test_a_refused_click_without_human_input_leaves_nothing_pending(self):

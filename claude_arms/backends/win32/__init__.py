@@ -104,9 +104,10 @@ class Win32Backend(Backend):
         res["window"] = {k: info.get(k) for k in ("handle", "title", "process", "class", "pid", "rect")}
         return res
 
-    def element_at_point_matches(self, runtime_id, x: int, y: int, exact: bool = False) -> bool:
+    def element_at_point_matches(self, runtime_id, x: int, y: int, exact: bool = False,
+                                 element_id: Optional[str] = None) -> bool:
         from . import uia
-        return uia.run_point_check(int(x), int(y), list(runtime_id), exact=bool(exact))
+        return uia.run_point_check(int(x), int(y), list(runtime_id), exact=bool(exact), element_id=element_id)
 
     # --- host-only probes used by the safety guard ---
     def last_input_tick(self) -> int:

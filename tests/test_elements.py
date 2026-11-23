@@ -247,13 +247,15 @@ class Win32LayoutTest(unittest.TestCase):
         src = inspect.getsource(WU)
         used = set(re.findall(r'(?:vindex\(\s*\w+\s*,\s*|_out_ptr\(\s*\w+\s*,\s*\w+\s*,\s*)"(\w+)"(?!\s*\+)', src))
         used |= {"get_Cached" + p for p in re.findall(r'_cached_(?:bstr|bool|int)\(el,\s*"(\w+)"\)', src)}
+        used |= {"get_Current" + p for p in re.findall(r'_current_bstr\(el,\s*"(\w+)"\)', src)}
         self.assertEqual(used, {"ElementFromHandleBuildCache", "get_ControlViewCondition", "CreateCacheRequest",
                                 "FindAllBuildCache", "get_CachedProcessId", "get_CachedControlType", "get_CachedBoundingRectangle",
                                 "get_CachedName", "get_CachedAutomationId", "get_CachedClassName",
                                 "get_CachedIsEnabled", "get_CachedHasKeyboardFocus", "get_CachedIsOffscreen",
                                 "get_CachedIsPassword", "get_CachedNativeWindowHandle", "AddProperty", "get_Length", "GetElement",
                                 "put_ConnectionTimeout", "put_TransactionTimeout", "GetCachedPropertyValue",
-                                "ElementFromPoint", "get_CurrentControlType", "get_ControlViewWalker", "GetRuntimeId", "GetParentElement"})
+                                "ElementFromPoint", "get_CurrentControlType", "get_CurrentIsPassword", "get_CurrentName",
+                                "get_CurrentAutomationId", "get_CurrentClassName", "get_ControlViewWalker", "GetRuntimeId", "GetParentElement"})
 
     def test_guid_layout(self):
         g = self.WU.guid(self.WU.CLSID_CUIAUTOMATION)

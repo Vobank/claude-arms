@@ -1253,7 +1253,7 @@ class Session:
                 raise SafetyError("the element %s has no identity that can be checked at its click point; nothing was "
                                   "clicked. Click by coordinates after a screenshot instead." % label)
             try:
-                ok = self.backend().element_at_point_matches(rid, px, py)
+                ok = self.backend().element_at_point_matches(rid, px, py, element_id=rec.get("id"))
             except SafetyError:
                 raise
             except (BackendError, Refused) as e:
@@ -1261,7 +1261,8 @@ class Session:
                                   "Take a screenshot and try again, or click by coordinates." % (label, clean(str(e), 160)))
             if ok is not True:
                 raise SafetyError("something else is drawn over the element %s at its center (a sibling control, a "
-                                  "dialog, a banner) or the point hits a button, link or other control inside it; "
+                                  "dialog, a banner), the point hits a button, link or other control inside it, or the "
+                                  "element changed (its type, name or class is not what was listed); "
                                   "nothing was clicked. Take a screenshot to see what covers it, or click the inner "
                                   "element directly (list_elements)."
                                   % label)

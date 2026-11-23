@@ -6,6 +6,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Fixed (UI elements, round 10; 513 tests)
+- `click_element` point check: a matching RuntimeId is no longer enough. The element's current control type,
+  automation id, name and class are hashed (same keyed hash as the id) and compared with the id's hash, so a legacy
+  positional RuntimeId that moved to the neighbour after the walk (list box item deleted) is refused. The id goes through
+  the backend call and `POST /v1/element_at_point` (the guest compares with its own key and echoes `element_id`; an
+  old guest is refused). Fake backend re-indexes positional ids and does the same.
+- A failing input probe inside the click's final human check is reported as a probe failure, not as "a human is using
+  this PC". `exact` stays only for the wire echo (commented). SECURITY.md: the gap before the click is no longer
+  called microseconds.
+
 ### Fixed (UI elements, nits; 502 tests)
 - `before_action`: a failing input probe no longer drops pending human activity or the baseline, so the human refusal
   still fires once on the next good probe.
