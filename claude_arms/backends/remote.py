@@ -199,5 +199,13 @@ class RemoteBackend(Backend):
                 "visited": r.get("visited") if isinstance(r.get("visited"), int) else None,
                 "skipped_foreign": _count(r.get("skipped_foreign")), "errors": _count(r.get("errors"))}
 
+    def element_at_point_matches(self, runtime_id, x: int, y: int) -> bool:
+        # Answered by the guest (the one that walked the tree and made the ids); anything but a plain true refuses.
+        r = self.call("POST", "/v1/element_at_point", {"runtime_id": list(runtime_id), "x": int(x), "y": int(y)},
+                      timeout=20.0)
+        if not isinstance(r, dict) or not isinstance(r.get("match"), bool):
+            raise BackendError("the world agent sent a malformed point check")
+        return r["match"]
+
     def shutdown(self, os_shutdown: bool) -> Dict:
         return self.call("POST", "/v1/shutdown", {"os": os_shutdown}, timeout=10.0)

@@ -6,6 +6,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Fixed (UI elements, round 5; 469 tests)
+- `click_element` now checks the click point with UI Automation: just before the click `ElementFromPoint` must return
+  the target element or one of its descendants (RuntimeId comparison, walking up at most 25 control-view parents), so a
+  sibling control of the same window or a web modal / cookie banner over a still-listed element is refused instead of
+  pressed. Bounded worker thread with a hard timeout, every COM pointer released, fails closed (COM error, timeout,
+  no answer, backend without the call). New backend method `element_at_point_matches` (Win32, fake, remote) and an
+  authenticated guest route `POST /v1/element_at_point`, so the world gets the same check.
+- The audit fingerprint (`hmac_12` of typed text) and the keyed digests (element-id hash) now use separate subkeys;
+  before, the fingerprint of `"element-id\0" + ident` equalled the id hash, so the audit log was an oracle for hidden names.
+- The stale-id refusal mentions that ids are per process (a restart invalidates them); the skill says so too.
+
 ### Fixed (UI elements, round 4; 451 tests)
 - An element `id`'s identity hash is now an HMAC-SHA256 under a random per-process key over the unredacted, uncut
   type, automation id, name and class. Before, on the host secret-looking names were replaced by the hidden

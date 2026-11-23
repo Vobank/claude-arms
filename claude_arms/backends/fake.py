@@ -61,6 +61,7 @@ class FakeBackend(Backend):
         # UWP frame's CoreWindow elements (their "native_hwnd"); tests fill it.
         self.ui_hwnds: Dict[int, Dict] = {}
         self.ui_runner = uia.Bounded()
+        self.ui_point_error: Optional[str] = None  # element_at_point_matches fails with this message
         self._lock = threading.Lock()
 
     def _record(self, op: str, **kw) -> None:
@@ -236,6 +237,41 @@ class FakeBackend(Backend):
                               "elements are not listed while the user cannot see it.")
         res["window"] = {k: info.get(k) for k in ("handle", "title", "process", "class", "pid", "rect")}
         return res
+
+    def element_at_point_matches(self, runtime_id, x: int, y: int) -> bool:
+        """The element at (x, y) is the topmost one whose rectangle holds the point (later siblings are drawn over
+        earlier ones, children over their parent) in the windows whose tree holds ``runtime_id``; true if it is that
+        element or below it. ``ui_point_error``: tests make the check fail (COM failure)."""
+        self._record("element_at_point", x=x, y=y)
+        if self.ui_point_error is not None:
+            raise BackendError(self.ui_point_error)
+        want = tuple(v & 0xFFFFFFFF for v in runtime_id)
+        found: List[bool] = []
+
+        def rid(n: Dict):
+            r = n.get("runtime_id")
+            return tuple(v & 0xFFFFFFFF for v in r) if r else None
+
+        def hit(nodes, under: bool):
+            top = None  # (is_under_target) of the topmost hit among these siblings
+            for n in nodes:
+                mine = under or rid(n) == want
+                if rid(n) == want:
+                    found.append(True)
+                r = n.get("rect")
+                inside = isinstance(r, (list, tuple)) and len(r) == 4 and r[0] <= x < r[0] + r[2] and                     r[1] <= y < r[1] + r[3]
+                below = hit(n.get("children") or [], mine)
+                if below is not None:
+                    top = below
+                elif inside:
+                    top = mine
+            return top
+        for w in self.ui.values():
+            found.clear()
+            res = hit(w.get("tree") or [], False)
+            if found:
+                return bool(res)
+        return False
 
     def focus_window(self, title: Optional[str] = None, process: Optional[str] = None) -> Dict:
         t = (title or "").lower()

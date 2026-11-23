@@ -217,7 +217,9 @@ class Win32LayoutTest(unittest.TestCase):
 
     def test_vtable_indices_match_the_header(self):
         WU = self.WU
-        expect = [(WU.IUIAUTOMATION, "ElementFromHandleBuildCache", 10), (WU.IUIAUTOMATION, "get_ControlViewCondition", 18),
+        expect = [(WU.IUIAUTOMATION, "ElementFromHandleBuildCache", 10), (WU.IUIAUTOMATION, "ElementFromPoint", 7),
+                  (WU.IUIAUTOMATION, "get_ControlViewWalker", 14), (WU.IUIAUTOMATIONELEMENT, "GetRuntimeId", 4),
+                  (WU.IUIAUTOMATIONTREEWALKER, "GetParentElement", 3), (WU.IUIAUTOMATION, "get_ControlViewCondition", 18),
                   (WU.IUIAUTOMATION, "CreateCacheRequest", 20), (WU.IUIAUTOMATION, "GetPropertyProgrammaticName", 49),
                   (WU.IUIAUTOMATION, "ElementFromIAccessibleBuildCache", 57),
                   (WU.IUIAUTOMATION2, "put_ConnectionTimeout", 61), (WU.IUIAUTOMATION2, "put_TransactionTimeout", 63),
@@ -250,7 +252,8 @@ class Win32LayoutTest(unittest.TestCase):
                                 "get_CachedName", "get_CachedAutomationId", "get_CachedClassName",
                                 "get_CachedIsEnabled", "get_CachedHasKeyboardFocus", "get_CachedIsOffscreen",
                                 "get_CachedIsPassword", "get_CachedNativeWindowHandle", "AddProperty", "get_Length", "GetElement",
-                                "put_ConnectionTimeout", "put_TransactionTimeout", "GetCachedPropertyValue"})
+                                "put_ConnectionTimeout", "put_TransactionTimeout", "GetCachedPropertyValue",
+                                "ElementFromPoint", "get_ControlViewWalker", "GetRuntimeId", "GetParentElement"})
 
     def test_guid_layout(self):
         g = self.WU.guid(self.WU.CLSID_CUIAUTOMATION)

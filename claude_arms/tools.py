@@ -1155,8 +1155,9 @@ class Session:
             found = [(i, r) for i, r in numbered if r.get("id") == want_id]
             if not found:
                 raise ToolError("no element with that id is in the window now%s - it was removed, replaced or changed "
-                                "(the window changed since list_elements; an id also binds the element's type, name "
-                                "and class). Nothing was clicked; call list_elements again." % cut)
+                                "(the window changed since list_elements, or the server/guest restarted - ids are per "
+                                "process; an id also binds the element's type, name and class). Nothing was "
+                                "clicked; call list_elements again." % cut)
             if len(found) > 1:
                 raise ToolError("%d elements report that same id; nothing was clicked. Use list_elements and pass "
                                 "index with expected_name." % len(found))
@@ -1218,6 +1219,28 @@ class Session:
         want = str(win.get("process") or "").lower()
         want_handle = win.get("handle")
 
+        rid = uia.runtime_id_from_id(rec.get("id"))
+
+        def point_is_element() -> None:
+            """The window at the point is the right one, but a sibling control, a web modal or a cookie banner of
+            that same window can still be drawn over the element. Just before the click, UI Automation is asked for
+            the element at the click point: it must be this element or one inside it. Anything else - or no answer -
+            refuses (fail closed)."""
+            if not rid:
+                raise SafetyError("the element %s has no identity that can be checked at its click point; nothing was "
+                                  "clicked. Click by coordinates after a screenshot instead." % label)
+            try:
+                ok = self.backend().element_at_point_matches(rid, px, py)
+            except SafetyError:
+                raise
+            except (BackendError, Refused) as e:
+                raise SafetyError("the element %s could not be checked at its click point (%s); nothing was clicked. "
+                                  "Take a screenshot and try again, or click by coordinates." % (label, clean(str(e), 160)))
+            if ok is not True:
+                raise SafetyError("something else is drawn over the element %s at its center (a sibling control, a "
+                                  "dialog, a banner); nothing was clicked. Take a screenshot to see what covers it."
+                                  % label)
+
         def not_covered(at: Optional[Dict]) -> None:
             """The click lands on whatever is at that point: it must be the listed window itself - the same
             top-level window (handle), not another window of the same program over it. Where the backend gives no
@@ -1227,6 +1250,7 @@ class Session:
             window - Notepad's "Save changes?" box - covers it, however much it belongs to the same program. (The
             world's agent has no "window at a point" call, so there nothing is verified; the world is
             disposable.)"""
+            point_is_element()
             if at is None:
                 return
             got = at.get("handle")

@@ -434,7 +434,7 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
   (`p a s s w o r d shift+semicolon ...`). This is a heuristic, not a guarantee: a bare password such as
   `correcthorsebattery` cannot be recognised.
 - **Audit log** (`safety.AuditLog`): append-only JSON lines of every action. Typed text and `press_keys`
-  arguments on the host are stored only as their length (and combo count) and an HMAC fingerprint keyed with a
+  arguments on the host are stored only as their length (and combo count) and an HMAC fingerprint (its own subkey, separate from the element-id hash) keyed with a
   per-process random key that is never written (so they cannot be dictionary-checked); in the world a
   48-character preview of typed text (and the keys verbatim) is kept unless it looks secret. The consent
   dialog's answer is logged too.
@@ -591,9 +591,15 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
   prompts, own windows, host shells). A popup over an element of another window - the program's own "Save changes?"
   box over a previously listed element - is "covered by another window" (named in the refusal, so it can be listed
   and decided on); an unknown element window gets no popup allowance; a popup of another process never does.
-  (A second check with `ElementFromPoint` + `CompareRuntimeIds` just before the click was considered and not
-  added: the window binding already closes the case, and it would need a new backend / guest call.) The
-  world's agent has no "window at a point" call, so in the world this check is not made (the world is disposable). Nothing is invoked,
+  **Point check:** a sibling control of the SAME window (or a web modal / cookie banner) can still be drawn over
+  the element, which the window checks cannot see. So just before the click (and again after the rate limiter on the
+  host) the backend asks UI Automation for the element at the click point (`IUIAutomation::ElementFromPoint`, the
+  POINT passed by value) and walks up its control-view parents (`IUIAutomationTreeWalker::GetParentElement`, at most
+  25 levels), comparing RuntimeIds with the target's (taken from the id): the element at the point must BE the target or
+  a descendant of it. It runs on the same bounded worker thread as the walk (hard timeout, 3 s), releases every COM
+  pointer, and fails closed: a COM failure, a timeout, an unreadable identity, a backend without the call or a
+  malformed guest answer refuses the click. The world's agent offers the same check (`POST /v1/element_at_point`,
+  authenticated like `/v1/elements`); the tool layer accepts only a plain `true`. Nothing is invoked,
   toggled, focused or set through UI Automation, so no input bypasses those checks. **Time bounds:** UI Automation
   calls into the target app and can hang on an unresponsive one, so each query runs on a worker thread with a hard
   timeout (`timeout_ms`, 0.5-10 s, default 4 s; the walk also stops itself at 75 % of it with a partial result), the

@@ -214,6 +214,18 @@ def r_elements(g: "Guest", body: Dict) -> Dict:
     return g.backend.ui_elements(query, window_check=lambda info: check_ui_window(info, False, own))
 
 
+def r_element_at_point(g: "Guest", body: Dict) -> Dict:
+    """Whether the element at a screen point of this desktop is the given element (by RuntimeId) or below it. Read-only."""
+    rid = body.get("runtime_id")
+    ok_int = lambda v: isinstance(v, int) and not isinstance(v, bool)  # noqa: E731
+    if not (isinstance(rid, list) and 0 < len(rid) <= 16 and all(ok_int(v) for v in rid)):
+        raise BadRequest("runtime_id must be a list of 1..16 integers")
+    x, y = body.get("x"), body.get("y")
+    if not (ok_int(x) and ok_int(y) and abs(x) < 1 << 24 and abs(y) < 1 << 24):
+        raise BadRequest("x and y must be integers")
+    return {"match": bool(g.backend.element_at_point_matches(rid, x, y))}
+
+
 def r_shutdown(g: "Guest", body: Dict) -> Dict:
     want_os = bool(body.get("os"))
     if want_os and not g.allow_os_shutdown:
@@ -241,6 +253,7 @@ ROUTES: Dict[Tuple[str, str], Callable[["Guest", Dict], Dict]] = {
     ("GET", "/v1/windows"): r_windows,
     ("POST", "/v1/focus"): r_focus,
     ("POST", "/v1/elements"): r_elements,
+    ("POST", "/v1/element_at_point"): r_element_at_point,
     ("POST", "/v1/shutdown"): r_shutdown,
     ("GET", "/v1/_fake/log"): r_fake_log,
 }

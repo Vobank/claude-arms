@@ -34,7 +34,7 @@ def row(name, x, **kw):
 def three():
     """Keep, a group holding "Edit row", and "Delete all" (the reviewer's repro)."""
     return [row("Keep", 300),
-            {"name": "Group", "control_type": 50026, "rect": [300, 450, 300, 60], "children": [row("Edit row", 310)]},
+            {"name": "Group", "control_type": 50026, "rect": [300, 450, 300, 60], "children": [row("Edit row", 310, rect=[310, 460, 80, 30])]},
             row("Delete all", 600)]
 
 

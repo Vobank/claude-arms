@@ -135,13 +135,24 @@ def looks_secret(text: str) -> Optional[str]:
 _HASH_KEY = os.urandom(32)
 
 
+def _subkey(domain: str) -> bytes:
+    """A per-purpose key: HMAC(K, domain). Digests under different domains can never be confused with each other."""
+    return hmac.new(_HASH_KEY, b"claude-arms/subkey/" + domain.encode("ascii"), hashlib.sha256).digest()
+
+
+# not reachable through keyed_digest(): a different derivation label than the one used for its domains
+_FINGERPRINT_KEY = hmac.new(_HASH_KEY, b"claude-arms/audit-fingerprint", hashlib.sha256).digest()
+
+
 def text_fingerprint(text: str) -> str:
-    return hmac.new(_HASH_KEY, text.encode("utf-8", "surrogatepass"), hashlib.sha256).hexdigest()[:12]
+    """The audit log's short fingerprint of typed text (its own subkey: no other keyed digest of this process, such as
+    an element id's hash, can be used to test guesses about text that was only logged as a fingerprint)."""
+    return hmac.new(_FINGERPRINT_KEY, text.encode("utf-8", "surrogatepass"), hashlib.sha256).hexdigest()[:12]
 
 
 def keyed_digest(domain: str, text: str) -> str:
-    """HMAC-SHA256 hex of ``text`` under the per-process key, separated by ``domain``."""
-    return hmac.new(_HASH_KEY, (domain + chr(0) + text).encode("utf-8", "surrogatepass"), hashlib.sha256).hexdigest()
+    """HMAC-SHA256 hex of ``text`` under the per-process subkey of ``domain`` (see :func:`_subkey`)."""
+    return hmac.new(_subkey(domain), text.encode("utf-8", "surrogatepass"), hashlib.sha256).hexdigest()
 
 
 def redact_text(text: str, preview: bool = True) -> Dict:

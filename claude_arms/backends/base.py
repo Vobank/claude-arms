@@ -139,5 +139,12 @@ class Backend(abc.ABC):
         pixels], "truncated": [...], "visited": n}``. Read-only: nothing is clicked, typed or invoked."""
         raise BackendError("UI element queries are not supported by this backend; use screenshots")
 
+    def element_at_point_matches(self, runtime_id: List[int], x: int, y: int) -> bool:
+        """Whether the UI element found at the physical screen point (x, y) IS the element with ``runtime_id`` (as
+        :func:`claude_arms.uia.runtime_id_from_id` gives it) or a descendant of it - i.e. whether a click there
+        reaches that element and not a sibling control, a web modal or a cookie banner drawn over it. Read-only.
+        Raises :class:`BackendError` when it cannot be decided (the caller then refuses the click)."""
+        raise BackendError("UI element point checks are not supported by this backend; nothing was clicked")
+
     def close(self) -> None:  # pragma: no cover - optional hook
         """Release resources."""

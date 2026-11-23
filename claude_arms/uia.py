@@ -97,6 +97,20 @@ def runtime_id_text(rid: Any) -> str:
     return ""
 
 
+def runtime_id_from_id(eid: Any) -> Optional[List[int]]:
+    """The RuntimeId ints (32-bit, unsigned) inside an element id made by :func:`element_id`; None if it has none."""
+    if not valid_id(eid):
+        return None
+    base = eid.split("-", 1)[0]
+    if not base.startswith("r"):
+        return None
+    try:
+        out = [int(p, 16) for p in base[1:].split(".")]
+    except ValueError:
+        return None
+    return out if 0 < len(out) <= 16 else None
+
+
 def element_id(base: str, ctype: str, automation_id: str, name: str, cls: str) -> str:
     """The opaque element id: the runtime id text plus a short keyed hash that binds the element's identity (control
     type, automation id, the FULL name as read, class). Legacy Win32 controls (tabs, list boxes, menus, toolbars,

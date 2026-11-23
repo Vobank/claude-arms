@@ -1,0 +1,196 @@
+"""UI elements, strict-review round 5: the click point is checked with UI Automation (a sibling control or a web
+modal drawn over a still-listed element is refused), and the audit fingerprint no longer doubles as an oracle for
+element ids. Fake backends, a fake COM layer, and the guest protocol over loopback - no real desktop.
+"""
+
+import hashlib
+import hmac
+import logging
+import secrets
+import unittest
+from unittest import mock
+
+from claude_arms import safety as S, uia
+from claude_arms.backends.base import BackendError
+from claude_arms.backends.fake import FakeBackend
+from claude_arms.backends.remote import RemoteBackend
+from claude_arms.guest import server as G
+from claude_arms.tools import ToolError
+from tests.test_elements import NOTEPAD, listing, window
+from tests.test_elements_identity import Clicks, row
+from tests.test_session_safety import Base
+
+
+def overlap_tree():
+    """"Over" is drawn over "Under" (same rectangle, later sibling); "Inner" lies inside "Box"."""
+    return [row("Under", 300), row("Over", 300),
+            {"name": "Box", "control_type": 50026, "rect": [300, 500, 200, 60],
+             "children": [row("Inner", 310, rect=[310, 510, 60, 20])]}]
+
+
+class PointCheckTest(Base, Clicks):
+    def setUp(self):
+        super().setUp()
+        self.s = self.session()
+        self.world.be.ui = {101: window(NOTEPAD, children=overlap_tree())}
+        self.s.call("screenshot", {})
+
+    def ids(self):
+        return {e["name"]: e["id"] for e in listing(self.s.call("list_elements", {"control_type": "Button"}))}
+
+    def test_an_element_covered_by_a_sibling_is_refused(self):
+        ids = self.ids()
+        with self.assertRaises(ToolError) as cm:
+            self.s.call("click_element", {"id": ids["Under"], "screenshot": False})
+        self.assertIn("drawn over", str(cm.exception))
+        self.assertFalse(self.clicks(self.world.be))
+
+    def test_the_covering_element_itself_is_clicked(self):
+        self.s.call("click_element", {"id": self.ids()["Over"], "screenshot": False})
+        self.assertEqual(len(self.clicks(self.world.be)), 1)
+
+    def test_a_descendant_at_the_point_is_allowed(self):
+        # the group's center is covered by its own child: the element at the point is below the target
+        self.world.be.ui[101]["tree"][2]["children"][0]["rect"] = [300, 500, 200, 60]
+        groups = listing(self.s.call("list_elements", {"control_type": "Group"}))
+        self.s.call("click_element", {"id": groups[0]["id"], "screenshot": False})
+        self.assertEqual(len(self.clicks(self.world.be)), 1)
+
+    def test_a_failing_check_refuses(self):
+        ids = self.ids()
+        self.world.be.ui_point_error = "UI Automation: ElementFromPoint failed (HRESULT 0x80004005)"
+        with self.assertRaises(ToolError) as cm:
+            self.s.call("click_element", {"id": ids["Over"], "screenshot": False})
+        self.assertIn("could not be checked", str(cm.exception))
+        self.assertFalse(self.clicks(self.world.be))
+
+    def test_a_backend_without_the_check_refuses(self):
+        ids = self.ids()
+        with mock.patch.object(FakeBackend, "element_at_point_matches", side_effect=BackendError("not supported")):
+            with self.assertRaises(ToolError):
+                self.s.call("click_element", {"id": ids["Over"], "screenshot": False})
+        self.assertFalse(self.clicks(self.world.be))
+
+    def test_the_name_path_is_checked_too(self):
+        with self.assertRaises(ToolError):
+            self.s.call("click_element", {"name": "Under", "screenshot": False})
+        self.assertFalse(self.clicks(self.world.be))
+
+    def test_the_host_is_checked_too(self):
+        self.host.ui = {101: window(NOTEPAD, children=overlap_tree())}
+        s = self.session(ARMS_ALLOW_HOST="1", ARMS_TARGET="host")
+        s.call("screenshot", {})
+        ids = {e["name"]: e["id"] for e in listing(s.call("list_elements", {"control_type": "Button"}))}
+        with self.assertRaises(ToolError):
+            s.call("click_element", {"id": ids["Under"], "screenshot": False})
+        self.assertFalse(self.clicks(self.host))
+
+    def test_the_id_carries_its_runtime_id(self):
+        self.assertEqual(uia.runtime_id_from_id("r2a.fffffffc.1-abcdef"), [42, 0xfffffffc, 1])
+        self.assertIsNone(uia.runtime_id_from_id("x1-ab"))
+        self.assertIsNone(uia.runtime_id_from_id("r-ab"))
+        self.assertIsNone(uia.runtime_id_from_id(None))
+
+
+class GuestPointCheckTest(unittest.TestCase):
+    def test_the_world_gets_the_same_check_over_the_protocol(self):
+        logging.getLogger("claude_arms.guest").setLevel(logging.CRITICAL)
+        token = secrets.token_urlsafe(32)
+        fb = FakeBackend()
+        fb.ui = {101: window(NOTEPAD, children=overlap_tree())}
+        srv = G.make_server(fb, token, "127.0.0.1", 0)
+        G.serve_in_thread(srv)
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        url = "http://127.0.0.1:%d" % srv.server_address[1]
+        be = RemoteBackend(url, token)
+        els = {e["name"]: e for e in be.ui_elements(uia.normalize_query({"control_type": "Button"}))["elements"]}
+
+        def rid(n):
+            return uia.runtime_id_from_id(els[n]["id"])
+        self.assertFalse(be.element_at_point_matches(rid("Under"), 340, 415))
+        self.assertTrue(be.element_at_point_matches(rid("Over"), 340, 415))
+        fb.ui_point_error = "boom"
+        with self.assertRaises(BackendError):
+            be.element_at_point_matches(rid("Over"), 340, 415)
+        with self.assertRaises(BackendError):  # malformed input: 400
+            be.call("POST", "/v1/element_at_point", {"runtime_id": "x", "x": 1, "y": 2})
+        with self.assertRaises(BackendError):  # authenticated like /v1/elements
+            RemoteBackend(url, "wrong-token").element_at_point_matches([42, 1000], 1, 2)
+
+
+class ComFailureTest(unittest.TestCase):
+    """The real backend's walk up from the element at the point, over a fake COM layer: a failure raises (the click is
+    then refused) and every pointer is released."""
+
+    def setUp(self):
+        from claude_arms.backends.win32 import uia as WU
+        self.WU = WU
+        self.released = []
+
+    def run_check(self, chain, rid, fail_parent=False):
+        """``chain``: the runtime ids of the element at the point and then its parents (None: unreadable)."""
+        elems = {i + 1: c for i, c in enumerate(chain)}  # fake pointer -> runtime id
+
+        def out_ptr(ptr, methods, name, *args, argtypes=()):
+            if name == "get_ControlViewWalker":
+                return 900
+            if name == "ElementFromPoint":
+                return 1
+            if name == "GetParentElement":
+                if fail_parent:
+                    raise BackendError("GetParentElement failed")
+                nxt = args[0] + 1
+                return nxt if nxt in elems else 0
+            raise AssertionError(name)
+        WU = self.WU
+        with mock.patch.object(WU, "_CoInitializeEx", return_value=0), mock.patch.object(WU, "_CoUninitialize"), \
+                mock.patch.object(WU, "_create_automation", return_value=800), \
+                mock.patch.object(WU, "_out_ptr", side_effect=out_ptr), \
+                mock.patch.object(WU, "_runtime_id_of", side_effect=lambda p: elems.get(p)), \
+                mock.patch.object(WU, "release", side_effect=self.released.append):
+            return WU.point_matches_on_thread(5, 6, rid, 2.0)
+
+    def test_the_element_or_an_ancestor_at_the_point(self):
+        self.assertTrue(self.run_check([[1, 1], [1, 2], [1, 3]], [1, 3]))  # hit -> parent -> grandparent = target
+        self.assertTrue({1, 2, 3, 800, 900}.issubset(set(self.released)))
+        self.assertEqual(len(self.released), len(set(self.released)))  # none twice
+
+    def test_a_sibling_at_the_point_does_not_match(self):
+        self.assertFalse(self.run_check([[1, 1], [1, 2]], [9, 9]))
+
+    def test_an_unreadable_identity_raises(self):
+        with self.assertRaises(BackendError):
+            self.run_check([None], [1, 1])
+        self.assertTrue({1, 800, 900}.issubset(set(self.released)))
+
+    def test_a_failing_parent_call_raises_and_releases_everything(self):
+        with self.assertRaises(BackendError):
+            self.run_check([[1, 1], [1, 2]], [1, 2], fail_parent=True)
+        self.assertEqual(self.released.count(1), 1)  # the hit element is released exactly once
+        self.assertTrue({800, 900}.issubset(set(self.released)))
+
+    def test_the_depth_is_bounded(self):
+        chain = [[1, i] for i in range(100)]
+        self.assertFalse(self.run_check(chain, [1, 99]))
+
+    def test_no_identity_raises(self):
+        with self.assertRaises(BackendError):
+            self.run_check([[1, 1]], [])
+
+
+class DomainSeparationTest(unittest.TestCase):
+    def test_the_fingerprint_is_not_an_oracle_for_element_ids(self):
+        ident = "\x1f".join(("Button", "", "Delete account", "Button"))
+        hashed = uia.element_id("r1", "Button", "", "Delete account", "Button").split("-")[1]
+        self.assertNotEqual(S.text_fingerprint("element-id\0" + ident), hashed[:12])
+        self.assertNotEqual(S.text_fingerprint("element-id\0" + ident), S.keyed_digest("element-id", ident)[:12])
+
+    def test_digests_of_different_domains_differ(self):
+        self.assertNotEqual(S.keyed_digest("a", "x"), S.keyed_digest("b", "x"))
+        self.assertNotEqual(S.keyed_digest("fingerprint", "x")[:12], S.text_fingerprint("x"))
+
+    def test_the_fingerprint_is_still_stable_and_keyed(self):
+        self.assertEqual(S.text_fingerprint("hunter2"), S.text_fingerprint("hunter2"))
+        plain = hmac.new(S._HASH_KEY, b"hunter2", hashlib.sha256).hexdigest()[:12]
+        self.assertNotEqual(S.text_fingerprint("hunter2"), plain)

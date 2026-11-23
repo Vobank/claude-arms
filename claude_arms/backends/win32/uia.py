@@ -74,6 +74,12 @@ IUIAUTOMATIONCACHEREQUEST = _IUNKNOWN + [
     "get_AutomationElementMode", "put_AutomationElementMode",
 ]
 IUIAUTOMATIONELEMENTARRAY = _IUNKNOWN + ["get_Length", "GetElement"]
+IUIAUTOMATIONTREEWALKER = _IUNKNOWN + [
+    "GetParentElement", "GetFirstChildElement", "GetLastChildElement", "GetNextSiblingElement",
+    "GetPreviousSiblingElement", "NormalizeElement", "GetParentElementBuildCache", "GetFirstChildElementBuildCache",
+    "GetLastChildElementBuildCache", "GetNextSiblingElementBuildCache", "GetPreviousSiblingElementBuildCache",
+    "NormalizeElementBuildCache", "get_Condition",
+]
 
 
 def vindex(methods: List[str], name: str) -> int:
@@ -143,6 +149,8 @@ SafeArrayGetLBound.argtypes = [ctypes.c_void_p, W.UINT, ctypes.POINTER(ctypes.c_
 SafeArrayGetUBound = _oleaut32.SafeArrayGetUBound
 SafeArrayGetUBound.restype = ctypes.c_long
 SafeArrayGetUBound.argtypes = [ctypes.c_void_p, W.UINT, ctypes.POINTER(ctypes.c_long)]
+SafeArrayDestroy = _oleaut32.SafeArrayDestroy
+SafeArrayDestroy.restype, SafeArrayDestroy.argtypes = ctypes.c_long, [ctypes.c_void_p]
 SafeArrayGetElement = _oleaut32.SafeArrayGetElement
 SafeArrayGetElement.restype = ctypes.c_long
 SafeArrayGetElement.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_long), ctypes.c_void_p]
@@ -219,6 +227,23 @@ def _cached_hwnd(el: int) -> int:
     return int(out.value or 0) if hr >= 0 else 0
 
 
+def _safearray_ints(psa: int) -> Optional[List[int]]:
+    """The ints of a one-dimensional SAFEARRAY of 32-bit ints (1..MAX_RUNTIME_ID of them); the array stays the caller's."""
+    lo, hi = ctypes.c_long(), ctypes.c_long()
+    if SafeArrayGetDim(psa) != 1 or SafeArrayGetLBound(psa, 1, ctypes.byref(lo)) < 0 or             SafeArrayGetUBound(psa, 1, ctypes.byref(hi)) < 0:
+        return None
+    n = hi.value - lo.value + 1
+    if not 0 < n <= MAX_RUNTIME_ID:
+        return None
+    out: List[int] = []
+    for i in range(lo.value, hi.value + 1):
+        v = ctypes.c_int()
+        if SafeArrayGetElement(psa, ctypes.byref(ctypes.c_long(i)), ctypes.byref(v)) < 0:
+            return None
+        out.append(int(v.value))
+    return out
+
+
 def _cached_runtime_id(el: int) -> Optional[List[int]]:
     """The element's RuntimeId (UIA_RuntimeIdPropertyId) from its cache: a SAFEARRAY of ints in a VARIANT, copied out
     and then freed (VariantClear destroys the array). None if it is not available or not of that shape."""
@@ -230,21 +255,7 @@ def _cached_runtime_id(el: int) -> Optional[List[int]]:
     try:
         if var.vt != VT_ARRAY | VT_I4 or not var.data[0]:
             return None
-        psa = var.data[0]
-        lo, hi = ctypes.c_long(), ctypes.c_long()
-        if SafeArrayGetDim(psa) != 1 or SafeArrayGetLBound(psa, 1, ctypes.byref(lo)) < 0 or \
-                SafeArrayGetUBound(psa, 1, ctypes.byref(hi)) < 0:
-            return None
-        n = hi.value - lo.value + 1
-        if not 0 < n <= MAX_RUNTIME_ID:
-            return None
-        out: List[int] = []
-        for i in range(lo.value, hi.value + 1):
-            v = ctypes.c_int()
-            if SafeArrayGetElement(psa, ctypes.byref(ctypes.c_long(i)), ctypes.byref(v)) < 0:
-                return None
-            out.append(int(v.value))
-        return out
+        return _safearray_ints(var.data[0])
     finally:
         VariantClear(ctypes.byref(var))
 
@@ -377,3 +388,65 @@ _RUNNER = uia.Bounded()  # one per process: a stuck worker blocks queries from e
 def run_query(hwnd: int, query: Dict, root_pid: int = 0, root_process: str = "") -> Dict:
     """:func:`query_window` on a worker thread with the query's hard timeout (:class:`claude_arms.uia.Bounded`)."""
     return _RUNNER.run(lambda: query_window(hwnd, query, root_pid, root_process), query["timeout"])
+
+
+MAX_POINT_DEPTH = 25  # how many parents are followed from the element at a point up to the element meant
+POINT_TIMEOUT = 3.0
+
+
+def _runtime_id_of(el: int) -> Optional[List[int]]:
+    """The current RuntimeId of an element (IUIAutomationElement::GetRuntimeId: a SAFEARRAY* that is destroyed here)."""
+    psa = ctypes.c_void_p()
+    if vcall(el, vindex(_E, "GetRuntimeId"), (ctypes.POINTER(ctypes.c_void_p),), ctypes.byref(psa)) < 0 or not psa.value:
+        return None
+    try:
+        return _safearray_ints(psa.value)
+    finally:
+        SafeArrayDestroy(psa.value)
+
+
+def _masked(ids: Optional[List[int]]) -> Optional[tuple]:
+    return tuple(v & 0xFFFFFFFF for v in ids) if ids else None
+
+
+def point_matches_on_thread(x: int, y: int, runtime_id: List[int], timeout: float) -> bool:
+    """Whether the element UI Automation finds at the screen point (x, y) (IUIAutomation::ElementFromPoint) IS the
+    element with ``runtime_id`` or a descendant of it (its parents, by the control-view walker, are followed at most
+    :data:`MAX_POINT_DEPTH` times). Runs on the calling thread (COM initialised here); every COM pointer is released.
+    Any failure raises :class:`BackendError` - the caller refuses."""
+    want = _masked(runtime_id)
+    if not want:
+        raise BackendError("UI Automation: no element identity to compare")
+    hr_init = _CoInitializeEx(None, COINIT_MULTITHREADED)
+    auto = walker = cur = 0
+    try:
+        auto = _create_automation(int(timeout * 1000))
+        walker = _out_ptr(auto, IUIAUTOMATION, "get_ControlViewWalker")
+        # ElementFromPoint(POINT pt, IUIAutomationElement **element): POINT is passed BY VALUE (on x64 an 8-byte
+        # structure travels in one register; ctypes follows the platform's calling convention for a Structure).
+        cur = _out_ptr(auto, IUIAUTOMATION, "ElementFromPoint", W.POINT(int(x), int(y)), argtypes=(W.POINT,))
+        for _ in range(MAX_POINT_DEPTH + 1):
+            if not cur:
+                return False
+            got = _masked(_runtime_id_of(cur))
+            if got is None:
+                raise BackendError("UI Automation: could not read the identity of the element at the point")
+            if got == want:
+                return True
+            child, cur = cur, 0  # released below, whatever GetParentElement does
+            try:
+                cur = _out_ptr(walker, IUIAUTOMATIONTREEWALKER, "GetParentElement", child,
+                               argtypes=(ctypes.c_void_p,))
+            finally:
+                release(child)
+        return False
+    finally:
+        for p in (cur, walker, auto):
+            release(p)
+        if hr_init >= 0:
+            _CoUninitialize()
+
+
+def run_point_check(x: int, y: int, runtime_id: List[int], timeout: float = POINT_TIMEOUT) -> bool:
+    """:func:`point_matches_on_thread` on a worker thread with a hard timeout (the same runner as the walk)."""
+    return bool(_RUNNER.run(lambda: point_matches_on_thread(x, y, runtime_id, timeout), timeout))
