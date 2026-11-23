@@ -281,7 +281,7 @@ def read_element(el: int, no_pids: bool = False) -> Dict:
     native = _cached_hwnd(el)
     from . import windows
     pid = _cached_int(el, "ProcessId")
-    if no_pids and not (isinstance(pid, int) and pid > 0) and native:
+    if no_pids and not (isinstance(pid, int) and pid > 0) and uia.valid_hwnd(native):
         # An element with its own window belongs to that window's process (0 if the window is gone: foreign); one
         # without gets its parent's in the walk (claude_arms.uia.inherit_pid).
         pid = windows.window_pid(native)

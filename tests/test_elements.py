@@ -799,7 +799,8 @@ class ForeignSubtreeTest(Base):
     def test_win32_read_element_takes_the_windows_process(self):
         from claude_arms.backends.win32 import uia as WU, windows as WN
         cases = ((True, 0, 0x10, 31), (True, None, 0x10, 31), (True, 0, 0, 0), (True, 55, 0x10, 55),
-                 (False, 0, 0x10, 0), (False, None, 0x10, None))  # without no_pids nothing is looked up
+                 (False, 0, 0x10, 0), (False, None, 0x10, None),  # without no_pids nothing is looked up
+                 (True, 0, 1 << 48, 0))  # not a window handle: not looked up (and inherit_pid will not adopt it)
         for no_pids, cached, native, want in cases:
             with mock.patch.object(WU, "_cached_int", return_value=cached), \
                     mock.patch.object(WU, "_cached_hwnd", return_value=native), \
@@ -810,7 +811,7 @@ class ForeignSubtreeTest(Base):
                     mock.patch.object(WN, "window_pid", return_value=31) as wp, \
                     mock.patch.object(WN, "root_of", return_value=0x20):
                 self.assertEqual(WU.read_element(1, no_pids)["pid"], want, (no_pids, cached, native))
-                self.assertEqual(wp.called, no_pids and bool(native) and cached != 55)
+                self.assertEqual(wp.called, no_pids and bool(uia.valid_hwnd(native)) and cached != 55)
 
     @unittest.skipUnless(sys.platform == "win32", "Windows only")
     def test_win32_window_pid(self):
