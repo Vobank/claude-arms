@@ -18,7 +18,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   port publishing, lifecycle. README section; SECURITY.md "The Linux world" (isolation model).
 - `tests/test_x11.py` + `tests/fakex.py`: encoding/decoding against byte fixtures written from the X11/XTEST specs,
   a fake X server over a socketpair, parity with the `Backend` interface and `FakeBackend`, the guest HTTP API on
-  top of the X11 backend. Not yet run against a real Xvfb.
+  top of the X11 backend.
+- First live run (Docker Desktop, Debian bookworm + Xvfb + openbox, host side over the real HTTP protocol from a
+  second container): screenshots, window list, focus, move / click / drag / wheel, keys and Unicode typing work. Found
+  and fixed in the documented start script: xterm started before openbox owned the display stayed unmapped (empty
+  `_NET_CLIENT_LIST`) - apps now start once `_NET_SUPPORTING_WM_CHECK` is set; the C locale made xterm drop every
+  typed character outside Latin-1 - `LANG=C.UTF-8`; a wheel over the empty desktop switched to another of openbox's
+  four desktops - one desktop. The X11 window list now also marks `active` (exactly `_NET_ACTIVE_WINDOW`), like the
+  Windows guest.
 
 ### Fixed (recipes, live run in Windows Sandbox)
 - No typing or key step of a recipe could be recorded or replayed in the world: the world backend did not report the

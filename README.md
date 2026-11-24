@@ -121,8 +121,8 @@ that runs **Xvfb** (a virtual X server) and a small window manager. `claude_arms
 client (GetImage screenshots, XTEST mouse and keyboard, EWMH window list and focus); the host connects with the same
 `ARMS_WORLD_URL` / `ARMS_WORLD_TOKEN_FILE` as above, to the container's own private IP (no `-p` port publishing).
 `--x11` is never chosen automatically. UI element tools are Windows-only; use screenshots there. Dockerfile, start
-script and network setup: [docs/linux-world.md](docs/linux-world.md). Unit-tested against a fake X server only; not
-yet run against a real Xvfb.
+script and network setup: [docs/linux-world.md](docs/linux-world.md). Verified live in Docker (screenshots, windows,
+focus, mouse, keys, Unicode typing); the Dockerfile is not yet built in CI.
 
 ### The real desktop (opt-in)
 
@@ -309,7 +309,8 @@ value is reported in `world_status` and the default is used instead.
   was checked on a real PC: a 2560x1440 screenshot is scaled to 1280x720 in about
   0.08 s and coordinates map correctly; `claude --plugin-dir . mcp list` shows the server Connected.
 - Windows only for host and sandbox. No macOS/Linux host backend (the guest agent can still serve a Windows VM
-  from any machine). A Linux *world* (Xvfb in a container / VM, `--x11`) is experimental and not yet run live.
+  from any machine). A Linux *world* (Xvfb in a container / VM, `--x11`) is experimental (verified live in Docker, see
+  [docs/linux-world.md](docs/linux-world.md)).
 - Windows Home has no Windows Sandbox; use a VM.
 - Windows Sandbox has network access, and runs one instance at a time.
 - Heuristics (secrets, human activity) reduce risk; they do not remove it.

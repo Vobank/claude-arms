@@ -7,9 +7,11 @@ lightweight window manager, and point the host at it exactly like at a Windows V
 same authenticated HTTP protocol (`claude_arms/backends/remote.py` <-> `claude_arms/guest/server.py`), the same
 token rules, the same refusal of loopback / own / public addresses.
 
-> **Status.** The X11 client (`claude_arms/backends/x11/`) is covered by unit tests against byte fixtures and a fake
-> X server over a socketpair. It has **not yet been run against a real Xvfb**, and the Dockerfile below has not
-> been built in CI. Treat this as a preview.
+> **Status.** Verified live on 24.11.2026 with Docker Desktop 29.9 (Debian bookworm, Xvfb, openbox) built from
+> exactly the two files below: the host side (`RemoteBackend`, the same HTTP protocol and token) ran in a second
+> container on the same bridge network and took screenshots, listed and focused windows, moved / clicked / dragged /
+> scrolled, pressed keys and typed `arms-was-here-Привет-✓` into xterm (also Japanese and `ẞ`). Not yet built in CI;
+> on a Windows host see [No port publishing](#no-port-publishing--p) for how the host reaches the container.
 
 ## What runs where
 
@@ -73,6 +75,8 @@ ENTRYPOINT ["/usr/local/bin/arms-world"]
 # Start Xvfb with a fresh cookie, a window manager, a terminal, then the guest agent on the container's own IP.
 set -eu
 export DISPLAY=:99
+# A UTF-8 locale: in the default C locale xterm and many apps drop every typed character outside Latin-1.
+export LANG=C.UTF-8
 umask 077
 # --user may name an account the image does not know (then HOME=/): keep everything under the /tmp tmpfs.
 mkdir -p /tmp/home && export HOME=/tmp/home
@@ -85,7 +89,17 @@ Xvfb "$DISPLAY" -screen 0 "$ARMS_SCREEN" -nolisten tcp -auth "$XAUTHORITY" +exte
 i=0
 while [ ! -S /tmp/.X11-unix/X99 ] && [ "$i" -lt 100 ]; do i=$((i + 1)); sleep 0.1; done
 
+# One desktop: with openbox's default four, a mouse wheel over the empty desktop switches to another, empty one.
+mkdir -p "$HOME/.config/openbox"
+sed 's#<number>4</number>#<number>1</number>#' /etc/xdg/openbox/rc.xml > "$HOME/.config/openbox/rc.xml"
 openbox &
+# Start apps only once the window manager owns the display: a window mapped while openbox is still starting
+# stays unmanaged and unmapped (seen live: an invisible xterm and an empty _NET_CLIENT_LIST).
+i=0
+until xprop -root _NET_SUPPORTING_WM_CHECK 2>/dev/null | grep -q 'window id # 0x' || [ "$i" -ge 100 ]; do
+  i=$((i + 1)); sleep 0.1
+done
+sleep 0.3
 xterm &
 
 # --x11 is required: the agent never picks the X11 backend on its own (on a Linux desktop $DISPLAY is the user's

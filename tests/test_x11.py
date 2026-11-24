@@ -482,6 +482,7 @@ class X11BackendTest(unittest.TestCase):
         self.assertEqual((t["process"], t["pid"], t["class"], t["foreground"]), ("xterm", 4343, "XTerm", True))
         self.assertEqual(t["rect"], [100, 60, 150, 90])
         self.assertEqual((g["foreground"], g["minimized"], g["handle"]), (False, False, self.gedit))
+        self.assertEqual((t["active"], g["active"]), (True, False))  # RemoteBackend.foreground_info keys on it
 
     def test_minimized_window(self):
         hid = self.fx.add_window("Hidden", pid=1, rect=(5, 5, 50, 50), hidden=True)

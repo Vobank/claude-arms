@@ -426,7 +426,8 @@ class X11Backend(Backend):
         maximized = bool(mv and mh and mv in states and mh in states)
         return {"handle": w, "title": title, "process": self._process_name(pid) if pid else "", "pid": pid,
                 "class": klass, "rect": [x, y, geo.width, geo.height], "minimized": minimized,
-                "maximized": maximized, "foreground": w == active}
+                "maximized": maximized, "foreground": w == active,
+                "active": bool(active) and w == active}  # exactly _NET_ACTIVE_WINDOW, as the Windows guest reports it
 
     def _windows(self) -> List[Dict]:
         active = self._active()
