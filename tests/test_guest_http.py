@@ -397,6 +397,10 @@ class RemoteForegroundTest(unittest.TestCase):
         self.assertIsNone(self.fg([owner, dict(dialog, title="x", active=False)]))
         self.assertIsNone(self.fg([dict(owner, active=True), dialog]))  # two active entries
         self.assertIsNone(self.fg([dict(owner, active=False, foreground=True)]))
+        # a mixed list (one entry without the field): the guest reports `active`, so only `active` counts
+        old = {"title": "cmd", "process": "cmd.exe", "foreground": True}
+        self.assertEqual(self.fg([old, dialog])["title"], "Save As")
+        self.assertIsNone(self.fg([old, dict(dialog, active=False)]))
 
 
 if __name__ == "__main__":
