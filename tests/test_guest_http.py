@@ -388,6 +388,16 @@ class RemoteForegroundTest(unittest.TestCase):
             self.assertIsNone(self.fg(wins), wins)
         self.assertIsNone(self.fg(exc=True))
 
+    def test_a_dialog_and_its_owner(self):
+        """Both are marked foreground (the owner via its root); the exact one is marked active."""
+        owner = {"title": "notes - Notepad", "process": "notepad.exe", "foreground": True, "active": False}
+        dialog = {"title": "Save As", "process": "notepad.exe", "foreground": True, "active": True}
+        self.assertEqual(self.fg([owner, dialog])["title"], "Save As")
+        # the real foreground window is not listed (untitled dialog): never the owner
+        self.assertIsNone(self.fg([owner, dict(dialog, title="x", active=False)]))
+        self.assertIsNone(self.fg([dict(owner, active=True), dialog]))  # two active entries
+        self.assertIsNone(self.fg([dict(owner, active=False, foreground=True)]))
+
 
 if __name__ == "__main__":
     unittest.main()

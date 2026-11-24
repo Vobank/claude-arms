@@ -12,6 +12,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   window marked foreground; none, several or a malformed entry stays unknown). Verified live: a recipe recorded in
   the sandbox (focus Explorer, click Downloads by id, focus cmd, type a parameterised line) replayed with another
   parameter value.
+- The guest's window list marks `active` (exactly the foreground window); with a dialog open both the dialog and its
+  owner are marked `foreground`, so the world's foreground is taken from `active` - and if the foreground window is
+  not in the list (an untitled or tool-window dialog) it stays unknown rather than falling back to its owner. Older
+  guests without `active`: the single `foreground` entry.
 
 ### Fixed (recipes, round 5)
 - A step whose input was sent but whose follow-up screenshot then raised (`BackendUnavailable`: the world dropped or

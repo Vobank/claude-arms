@@ -176,13 +176,18 @@ class RemoteBackend(Backend):
         return [w for w in wins if isinstance(w, dict)]  # entries are re-validated by the caller
 
     def foreground_info(self) -> Optional[Dict]:
-        """The world's foreground window (``process``, ``title``; ``class`` unknown) from the guest's window list - the
-        one entry marked ``foreground``. None if there is none, more than one, or the entry is malformed (callers
-        then refuse what needs it, e.g. recording a typing step of a recipe or replaying one). Untrusted text."""
+        """The world's foreground window (``process``, ``title``; ``class`` unknown) from the guest's window list: the
+        one entry marked ``active`` (exactly GetForegroundWindow). A guest that reports ``active`` but has no such
+        entry (the foreground window is not listed - an untitled or tool-window dialog) gives None, never its owner;
+        only an older guest without ``active`` falls back to the one entry marked ``foreground`` (which also marks the
+        owner of a dialog - two entries then give None). None as well for several or malformed entries (callers then
+        refuse what needs it, e.g. recording or replaying a typing step of a recipe). Untrusted text."""
         try:
-            fg = [w for w in self.list_windows() if w.get("foreground") is True]
+            wins = self.list_windows()
         except BackendError:
             return None
+        key = "active" if any("active" in w for w in wins) else "foreground"
+        fg = [w for w in wins if w.get(key) is True]
         if len(fg) != 1:
             return None
         proc, title = fg[0].get("process"), fg[0].get("title")

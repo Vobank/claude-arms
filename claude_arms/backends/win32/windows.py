@@ -569,6 +569,7 @@ def list_windows() -> List[Dict]:
                 "minimized": bool(api.IsIconic(hwnd)),
                 "maximized": bool(api.IsZoomed(hwnd)),
                 "foreground": bool(fg) and (hwnd == fg or hwnd == fg_root),
+                "active": bool(fg) and hwnd == fg,  # exactly the foreground window (not its owner)
             })
         except Exception:  # a window can disappear mid-enumeration
             pass
