@@ -106,6 +106,44 @@ class WsbTest(unittest.TestCase):
                 self.assertTrue(os.path.isdir(os.path.join(root, "System32")), root)
 
 
+class LiveSandboxProcessesTest(unittest.TestCase):
+    def test_a_viewer_left_behind_is_not_a_running_sandbox(self):
+        live = SB.live_sandbox_processes
+        # seen live on Windows 11 26100: the viewer outlived the VM by ~10 minutes and blocked world_start
+        self.assertEqual(live(["explorer.exe", "WindowsSandboxRemoteSession.exe", "vmmemCmZygote"]), [])
+        self.assertEqual(live(["WindowsSandboxRemoteSession.exe", "vmmemWindowsSandbox"]),
+                         ["WindowsSandboxRemoteSession.exe", "vmmemWindowsSandbox"])  # the VM still runs
+        self.assertEqual(live(["WindowsSandboxRemoteSession.exe", "WindowsSandboxServer.exe"]),
+                         ["WindowsSandboxRemoteSession.exe", "WindowsSandboxServer.exe"])
+        self.assertEqual(live(["WindowsSandboxClient.exe"]), ["WindowsSandboxClient.exe"])  # Windows 10 / 11 22H2
+        self.assertEqual(live(["WindowsSandbox.exe"]), ["WindowsSandbox.exe"])
+        self.assertEqual(live(["vmmemWindowsSandbox"]), ["vmmemWindowsSandbox"])  # a VM still shutting down
+        self.assertEqual(live([]), [])
+        self.assertEqual(live([None, 5, "notepad.exe"]), [])
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows only")
+    def test_running_sandbox_processes_uses_the_rule(self):
+        from claude_arms.backends.win32 import windows as WN
+        with mock.patch.object(WN, "running_process_names", return_value=["WindowsSandboxRemoteSession.exe"]):
+            self.assertEqual(SB.running_sandbox_processes(), [])
+        with mock.patch.object(WN, "running_process_names",
+                               return_value=["WindowsSandboxRemoteSession.exe", "WindowsSandboxServer.exe"]):
+            self.assertEqual(len(SB.running_sandbox_processes()), 2)
+
+    def test_stop_and_start_with_only_a_leftover_viewer(self):
+        """world_stop reports stopped and world_start launches while only the viewer of the old sandbox is left."""
+        launched = []
+        names = ["WindowsSandboxRemoteSession.exe"]
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        wm = M.WorldManager(Config.from_env({"LOCALAPPDATA": tmp}), sandbox_exe=lambda: "x",
+                            sandbox_procs=lambda: SB.live_sandbox_processes(names),
+                            launcher=lambda wsb: launched.append(wsb))
+        self.assertEqual(wm.stop()["state"], "stopped")
+        self.assertEqual(wm.start(timeout=0.01, poll=0.005)["state"], "starting")
+        self.assertEqual(len(launched), 1)
+
+
 class HandshakeTest(unittest.TestCase):
     def write(self, d, obj):
         with open(os.path.join(d, "guest.json"), "w", encoding="utf-8") as f:

@@ -6,7 +6,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
-### Added (Linux world, experimental; 575 tests)
+### Added (Linux world, experimental; 668 tests)
 - `claude_arms/backends/x11/`: a minimal pure-stdlib X11 protocol client and backend for a Linux world - DISPLAY
   parsing (unix socket, abstract socket, TCP), MIT-MAGIC-COOKIE-1 from `$XAUTHORITY`, connection setup, `GetImage`
   (ZPixmap, in bands, LSB/MSB, 16/24/32 bpp) scaled with 2x2 supersampling and encoded by `png.py` with a pointer
@@ -19,6 +19,83 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - `tests/test_x11.py` + `tests/fakex.py`: encoding/decoding against byte fixtures written from the X11/XTEST specs,
   a fake X server over a socketpair, parity with the `Backend` interface and `FakeBackend`, the guest HTTP API on
   top of the X11 backend. Not yet run against a real Xvfb.
+
+### Fixed (recipes, live run in Windows Sandbox)
+- No typing or key step of a recipe could be recorded or replayed in the world: the world backend did not report the
+  foreground window, so it was always "unknown" (fail closed). It now comes from the guest's window list (the one
+  window marked foreground; none, several or a malformed entry stays unknown). Verified live: a recipe recorded in
+  the sandbox (focus Explorer, click Downloads by id, focus cmd, type a parameterised line) replayed with another
+  parameter value.
+- The guest's window list marks `active` (exactly the foreground window); with a dialog open both the dialog and its
+  owner are marked `foreground`, so the world's foreground is taken from `active` - and if the foreground window is
+  not in the list (an untitled or tool-window dialog) it stays unknown rather than falling back to its owner. Older
+  guests without `active`: the single `foreground` entry.
+
+### Fixed (recipes, round 5)
+- A step whose input was sent but whose follow-up screenshot then raised (`BackendUnavailable`: the world dropped or
+  the host backend went away; other backend errors only become a text note and the step is recorded) is no longer lost
+  from the recording: the recording becomes unsavable instead of silently missing the step. Its problem text says "the
+  input was sent but the call failed afterwards".
+- Docs: example parameters are substituted only in typed text and the expected window title of typing steps.
+
+### Fixed (recipes, rounds 3-4)
+- The password-field check while recording fails closed also when the walk hit the element limit or max depth, or
+  skipped a subtree of another process (a hosted WebView2 / RDP child could hide a focused password field).
+- `record_recipe` refuses a link (symlink / junction) at the recipe folder or file up front.
+- Validation: a click without an automation id needs a name that is not empty or only wildcards / spaces.
+- Docs: replay does not repeat the password-field check; the context title match and the ordinary checks guard it.
+
+### Fixed (recipes, strict review)
+- A recorded click always stores the element's shown name (never "any name"); a click on an element with neither a
+  name nor an automation id is not recorded (the recording becomes unsavable and the model is told why).
+- `type_text` / `press_keys` steps carry the foreground window's program and title (a template with the example
+  parameters) and a replay stops, before sending anything, when another window or an unexpected dialog is in front.
+  Recipe files without that context are not usable.
+- Recipe store: refuses a link as the folder or a file (`is_link` / `open_plain_file`), unique temporary file per write.
+- Example parameter values must be 3+ characters and replace whole tokens only ("ab" no longer rewrites "table").
+- Replay reads elements with `offscreen=False` like `click_element`; an unexpected exception inside a step still writes
+  the "stopped" audit line. Tests for a truncated walk (errors / time / nodes / limit) stopping the click.
+- Docs: `on_host` is advisory (host consent is the real gate), `recorded_on` is not enforced on replay.
+
+### Added (recipes)
+- `record_recipe` / `stop_recipe` / `run_recipe` / `list_recipes`: record the model's own `focus_window`,
+  `click_element`, `type_text`, `press_keys` and `wait` calls as a named recipe addressed by structure (window:
+  program + title pattern; element: control type, automation id, name pattern, ancestor path; text with `{param}`
+  placeholders made from example values) and replay it. A replay re-resolves every step and runs it through the same
+  tool methods and checks; it stops at the first missing / ambiguous / refused step and reports where. World only
+  unless `on_host: true`. Recordings with pixel actions, target changes, partial input, secret-looking text or
+  typing into password fields are not saved. JSON in `<state dir>\recipes`, validated on every load, size-bounded.
+- UI element records carry `path` (control type + automation id of each ancestor), set by `uia.walk` in every
+  backend and passed through the guest.
+
+### Fixed (first live run in Windows Sandbox; 533 tests)
+- `list_elements` / `click_element` found nothing in the parallel world: inside Windows Sandbox UI Automation reports
+  ProcessId 0 for every element, so every subtree counted as "another program" (seen live with File Explorer and cmd).
+  Only when UI Automation reports no process for the listed window itself (no-pid mode): an element with its own
+  window takes the process of that window from Win32, one without a window takes its parent's (it is served by that
+  window's provider). Wherever UI Automation reports processes (the host) nothing changes: an unknown process stays
+  foreign. Limit of the world mode documented in SECURITY.md. A VM memory process alone counts as a running sandbox.
+- `world_start` refused for ~10 minutes after `world_stop` ("a Windows Sandbox is already running"), and `world_stop`
+  answered "stopping": on Windows 11 26100 the sandbox's windowless viewer process (WindowsSandboxRemoteSession.exe)
+  outlives the VM. A viewer alone - no server/client process, no VM memory process - no longer counts as a running
+  sandbox; stop now reports "stopped" (~14 s) and a new world starts right away.
+
+### Security (hidden-text / "ASCII smuggling"; 525 tests)
+- `sanitize.clean` / `clean_tail` (UI element names and ids, window titles, guest data, log tails, consent dialog text) now remove control characters, U+2028/U+2029 and every Unicode format character (category Cf: tag characters U+E0000-E007F, zero-width characters including ZWJ/ZWNJ, word joiner and invisible operators U+2060-2064, soft hyphen, U+180E, U+061C, interlinear annotation, bidi controls, BOM), plus Hangul fillers, U+034F, U+17B4/5 and variation selectors (both blocks). Single linear pass over at most 4x the field limit. When invisible characters were removed the field ends with "[hidden characters removed]" (inside the field limit). ZWJ is stripped as well: emoji sequences fall apart into their parts, which is harmless in UI names.
+
+### Fixed (round 14; 520 tests)
+- `read_handshake` treats a deeply nested `guest.json` (RecursionError within the 16 KiB cap) as malformed instead of
+  failing `world_status`/start.
+- `open_plain_file` compares st_dev as well as st_ino (an inode of 0 is no longer skipped); a refused link log shows
+  "(log not shown: it is a link)"; tests create a real Windows junction (`mklink /J`).
+
+### Fixed (round 13; 517 tests)
+- Element name filters on the host match exactly the name shown (a secret-looking name hidden as `(hidden: ...)` can no longer be
+  probed piece by piece). Unused import removed; README: elements without a RuntimeId get no id.
+- `guest.json` and the `boot.log`/`guest.log` tails are opened only if they are regular files: symlinks, junctions
+  and other reparse points are refused (lstat + reparse attribute, `O_NOFOLLOW` where available); reads stay bounded.
+- Documented that the remote VM mode is plain HTTP (the token can be sniffed on any LAN); use a host-only/NAT network or SSH tunnel.
+- Deeply nested JSON bodies/responses (RecursionError) give a clean 400 / invalid-response error.
 
 ### Fixed (UI elements, round 10; 513 tests)
 - `click_element` point check: a matching RuntimeId is no longer enough. The element's current control type,

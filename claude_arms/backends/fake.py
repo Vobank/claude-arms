@@ -221,7 +221,8 @@ class FakeBackend(Backend):
         def run():
             deadline = time.monotonic() + query["timeout"] * uia.COOPERATIVE_SHARE
             return uia.walk({"children": win.get("tree") or []}, children, read, query, deadline,
-                            foreign=foreign, root_hwnd=win["handle"])
+                            foreign=foreign, root_hwnd=win["handle"],
+                            inherit_from=info.get("pid") if win.get("uia_no_pids") else 0)
         res = self.ui_runner.run(run, query["timeout"])
         # After the read, like the real backend: still the same window, still allowed, still on screen.
         if self.ui.get(win["handle"]) is not win:

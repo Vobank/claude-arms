@@ -53,6 +53,7 @@ MAX_HANDLE = 1 << 48
 SHOWN_NAME = 150          # the name as the model sees it (tool layer); name filters match only this much
 MAX_ID = 160              # "r" + 16 runtime-id parts of 8 hex digits and dots (144) + "-" + the identity hash (10)
 ID_HASH_LEN = 10
+PATH_LABEL = 160          # one ancestor in an element's ``path``: "Type" or "Type#automation_id", cut to this
 _ID_RE = re.compile(r"[0-9A-Za-z._:-]{1,%d}" % MAX_ID)
 FRAME_HOST = "applicationframehost.exe"   # UWP apps: the top-level window belongs to this process
 CORE_WINDOW = "windows.ui.core.corewindow"  # ... and the app's content hangs below it in the app's own process
@@ -135,6 +136,23 @@ def valid_hwnd(v: Any) -> int:
     return v if isinstance(v, int) and not isinstance(v, bool) and 0 < v < MAX_HANDLE else 0
 
 
+def _pos_int(v: Any) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool) and v > 0
+
+
+def inherit_pid(raw: Dict, parent_pid: Any) -> Dict:
+    """``raw`` with the process of its parent when UI Automation reports no process for it and it has no window of
+    its own. Only used by :func:`walk` in no-pid mode (``inherit_from``): Windows Sandbox's UI Automation reports
+    ProcessId 0 for every element, the window being listed included; elsewhere an unknown process stays foreign.
+    Such an element is served by the provider of the window it is drawn in, i.e. by its nearest ancestor's process
+    (in practice the listed window's, or an adopted UWP app's, since foreign subtrees are never descended into); an element WITH its own window (an owned
+    top-level window of another program, a hosted CoreWindow) keeps what the backend found for that window (the
+    Win32 owner of the handle), so it is still judged on its own. Never changes a known process; a copy is returned."""
+    if _pos_int(raw.get("pid")) or valid_hwnd(raw.get("native_hwnd")) or not _pos_int(parent_pid):
+        return raw
+    return dict(raw, pid=parent_pid)
+
+
 def valid_id(text: Any) -> bool:
     return isinstance(text, str) and _ID_RE.fullmatch(text) is not None
 
@@ -159,10 +177,28 @@ def shown_name(rec: Dict, host: bool = False) -> str:
     return name
 
 
+def path_label(rec: Dict) -> str:
+    """How an element appears in the ``path`` of the elements below it: its control type, and its automation id when it
+    has one ("Pane#leftPanel"). Names are left out on purpose: they change (titles, counters, documents)."""
+    aid = rec.get("automation_id") or ""
+    label = str(rec.get("type") or "Unknown") + ("#" + aid if aid else "")
+    return label[:PATH_LABEL]
+
+
+def valid_path(v: Any) -> List[str]:
+    """``v`` as an element path (a list of at most :data:`MAX_DEPTH` labels of 1..:data:`PATH_LABEL` characters), else
+    [] (unknown: a backend that does not report paths, such as an older world agent)."""
+    if (isinstance(v, (list, tuple)) and len(v) <= MAX_DEPTH
+            and all(isinstance(x, str) and 0 < len(x) <= PATH_LABEL for x in v)):
+        return list(v)
+    return []
+
+
 def element_record(raw: Dict, depth: int, hide: bool = False) -> Dict:
     """One element as the backends report it: ``name``, ``type`` (control type name), ``id``, ``automation_id``,
     ``class``, ``rect`` ([x, y, w, h] physical or None), ``enabled``, ``focused``, ``offscreen``, ``password``,
-    ``hwnd`` (the top-level window the element lives in, 0 = unknown), ``depth``.
+    ``hwnd`` (the top-level window the element lives in, 0 = unknown), ``depth``, ``path`` (the :func:`path_label` of
+    each ancestor below the window, outermost first; set by :func:`walk`, else taken from ``raw["path"]``).
 
     ``raw`` holds what was read: ``name``, ``control_type`` (id or name), ``automation_id``, ``class``, ``rect``
     ([x, y, w, h]) or ``ltrb``, the flags, and ``runtime_id`` (a list of ints) or ``id`` (text, from a guest; the id is the runtime id plus an identity hash, see
@@ -201,7 +237,8 @@ def element_record(raw: Dict, depth: int, hide: bool = False) -> Dict:
                          PASSWORD_NAME if password else full[0], full[2])
     return {"name": name, "type": ctype, "id": rid, "hwnd": valid_hwnd(raw.get("hwnd")), "automation_id": aid, "class": cls,
             "rect": rect, "enabled": raw.get("enabled") is not False, "focused": raw.get("focused") is True,
-            "offscreen": raw.get("offscreen") is True, "password": password, "depth": int(depth)}
+            "offscreen": raw.get("offscreen") is True, "password": password, "depth": int(depth),
+            "path": valid_path(raw.get("path"))}
 
 
 def redact_secrets(rec: Dict) -> Dict:
@@ -370,7 +407,7 @@ def matches(rec: Dict, query: Dict) -> bool:
     if not query.get("offscreen") and rec.get("offscreen"):
         return False
     name = query.get("name")
-    if name and name.casefold() not in shown_name(rec).casefold():  # only what the model can see
+    if name and name.casefold() not in shown_name(rec, bool(query.get("hide_secrets"))).casefold():  # exactly what the model sees in this mode
         return False
     if query.get("id") and rec.get("id") != query["id"]:
         return False
@@ -386,7 +423,7 @@ def matches(rec: Dict, query: Dict) -> bool:
 def walk(root: Any, children: Callable[[Any], Sequence[Any]], read: Callable[[Any], Dict], query: Dict,
          deadline: float, clock: Callable[[], float] = time.monotonic,
          release: Callable[[Any], None] = lambda node: None,
-         foreign: Optional[Callable[[Dict], bool]] = None, root_hwnd: int = 0) -> Dict:
+         foreign: Optional[Callable[[Dict], bool]] = None, root_hwnd: int = 0, inherit_from: Any = 0) -> Dict:
     """Depth-first walk below ``root`` (not included), in tree order. Every record's ``hwnd`` is the top-level window
     of the element when the backend knows it (``raw["hwnd"]``), else that of its nearest ancestor that does, else
     ``root_hwnd`` (the listed window).
@@ -397,25 +434,32 @@ def walk(root: Any, children: Callable[[Any], Sequence[Any]], read: Callable[[An
     elements and at ``deadline`` (``clock`` time) - the result then says so in ``truncated``; elements deeper than
     ``query["max_depth"]`` are not read (``truncated`` has "depth" if some element at that depth was not expanded).
     ``foreign(raw)`` true: the element and everything below it is skipped - neither returned nor descended into -
-    and counted in ``skipped_foreign``. A node that cannot be read, or whose children cannot be listed (it vanished
-    mid-walk, a call timed out), is skipped the same way: counted in ``errors`` and ``truncated`` gets "errors" -
+    and counted in ``skipped_foreign``. No-pid mode (``inherit_from`` = the listed window's process, given only when
+    UI Automation reported no process for the root itself): before that check an element without a process and
+    without a window of its own gets its parent's (:func:`inherit_pid`); otherwise nothing is inherited. A node that cannot be read, or whose children cannot be
+    listed (it vanished mid-walk, a call timed out), is skipped the same way: counted in ``errors`` and ``truncated`` gets "errors" -
     the rest of the tree is still returned. With ``query["hide_secrets"]`` (the host) secret-looking texts are
     replaced before the filters see them (:func:`redact_secrets`).
-    Returns ``{"elements": [...], "truncated": [...], "visited": n, "skipped_foreign": n, "errors": n}``."""
+    Every record gets its ``path``: the :func:`path_label` of its ancestors below ``root`` (recipes address elements by
+    it). Returns ``{"elements": [...], "truncated": [...], "visited": n, "skipped_foreign": n, "errors": n}``."""
     limit, max_depth = query.get("limit", DEFAULT_LIMIT), query.get("max_depth", DEFAULT_DEPTH)
     hide = bool(query.get("hide_secrets"))
     out: List[Dict] = []
     truncated: List[str] = []
     visited = skipped = errors = 0
-    stack: List[Any] = [(root, 0, valid_hwnd(root_hwnd))]
+    inherit = _pos_int(inherit_from)
+    stack: List[Any] = [(root, 0, valid_hwnd(root_hwnd), inherit_from, ())]
     try:
         while stack:
-            node, depth, owner = stack.pop()
+            node, depth, owner, ppid, path = stack.pop()
             try:
                 if depth > 0:
                     visited += 1
                     try:
                         raw = read(node)
+                        if inherit:
+                            raw = inherit_pid(raw, ppid)
+                        ppid = raw.get("pid")
                         if foreign is not None and foreign(raw):
                             skipped += 1
                             continue
@@ -426,6 +470,8 @@ def walk(root: Any, children: Callable[[Any], Sequence[Any]], read: Callable[[An
                         continue
                     if hide:
                         redact_secrets(rec)
+                    rec["path"] = list(path)
+                    path = path + (path_label(rec),)  # what its children see above them
                     if matches(rec, query):
                         out.append(rec)
                         if len(out) >= limit:
@@ -446,11 +492,11 @@ def walk(root: Any, children: Callable[[Any], Sequence[Any]], read: Callable[[An
                 except Exception:
                     errors += 1
                     continue
-                stack.extend((k, depth + 1, owner) for k in reversed(kids))
+                stack.extend((k, depth + 1, owner, ppid, path) for k in reversed(kids))
             finally:
                 release(node)
     finally:
-        for node, _, _ in stack:
+        for node, _, _, _, _ in stack:
             release(node)
     if errors:
         truncated.append("errors")

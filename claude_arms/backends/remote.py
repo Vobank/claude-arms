@@ -87,7 +87,7 @@ class RemoteBackend(Backend):
             raise BackendError("response from the world agent is too large")
         try:
             payload = json.loads(raw.decode("utf-8")) if raw else {}
-        except (UnicodeDecodeError, ValueError):
+        except (UnicodeDecodeError, ValueError, RecursionError):
             raise BackendError("the world agent sent an invalid response (HTTP %d)" % resp.status)
         if resp.status == 401:
             raise AuthFailed("the world agent rejected the token (it may have restarted)")
@@ -174,6 +174,26 @@ class RemoteBackend(Backend):
         if not isinstance(wins, list):
             raise BackendError("the world agent sent a malformed window list")
         return [w for w in wins if isinstance(w, dict)]  # entries are re-validated by the caller
+
+    def foreground_info(self) -> Optional[Dict]:
+        """The world's foreground window (``process``, ``title``; ``class`` unknown) from the guest's window list: the
+        one entry marked ``active`` (exactly GetForegroundWindow). A guest that reports ``active`` but has no such
+        entry (the foreground window is not listed - an untitled or tool-window dialog) gives None, never its owner;
+        only an older guest without ``active`` falls back to the one entry marked ``foreground`` (which also marks the
+        owner of a dialog - two entries then give None). None as well for several or malformed entries (callers then
+        refuse what needs it, e.g. recording or replaying a typing step of a recipe). Untrusted text."""
+        try:
+            wins = self.list_windows()
+        except BackendError:
+            return None
+        key = "active" if any("active" in w for w in wins) else "foreground"
+        fg = [w for w in wins if w.get(key) is True]
+        if len(fg) != 1:
+            return None
+        proc, title = fg[0].get("process"), fg[0].get("title")
+        if not isinstance(proc, str) or not proc or not isinstance(title, str):
+            return None
+        return {"process": proc, "title": title, "class": ""}
 
     def focus_window(self, title: Optional[str] = None, process: Optional[str] = None) -> Dict:
         body = {k: v for k, v in (("title", title), ("process", process)) if v}

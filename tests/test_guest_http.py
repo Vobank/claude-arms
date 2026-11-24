@@ -40,6 +40,11 @@ class GuestHTTPTest(unittest.TestCase):
             token = self.token
         return http_req(self.host, self.port, method, path, token=token, **kw)
 
+    def test_deeply_nested_json_is_a_clean_400(self):
+        body = ("[" * 300000 + "]" * 300000).encode()
+        st, _ = self.req("POST", "/v1/move", body=body)
+        self.assertEqual(st, 400)
+
     # --- auth ---
     def test_info_with_token(self):
         st, body = self.req("GET", "/v1/info")
@@ -357,6 +362,45 @@ class GuestConfigTest(unittest.TestCase):
                 data = json.load(f)
             self.assertEqual(data["url"], "http://127.0.0.1:5")
             self.assertFalse(os.path.exists(p + ".tmp"))
+
+
+class RemoteForegroundTest(unittest.TestCase):
+    """The world's foreground window comes from the guest's window list (seen live: without it no typing step of a
+    recipe could be recorded in the world - the foreground was always unknown)."""
+    def fg(self, wins=None, exc=None):
+        from unittest import mock
+        from claude_arms.backends.base import BackendError
+        from claude_arms.backends.remote import RemoteBackend
+        be = RemoteBackend("http://127.0.0.1:9", "t" * 32)
+        side = BackendError("down") if exc else None
+        with mock.patch.object(RemoteBackend, "list_windows", return_value=wins, side_effect=side):
+            return be.foreground_info()
+
+    def test_the_one_foreground_window(self):
+        wins = [{"title": "Home - File Explorer", "process": "explorer.exe", "foreground": False},
+                {"title": "Administrator: cmd", "process": "cmd.exe", "foreground": True}]
+        self.assertEqual(self.fg(wins), {"process": "cmd.exe", "title": "Administrator: cmd", "class": ""})
+
+    def test_unknown_is_none(self):
+        one = {"title": "x", "process": "cmd.exe", "foreground": True}
+        for wins in ([], [dict(one, foreground=False)], [one, dict(one)], [dict(one, foreground=1)],
+                     [dict(one, process="")], [dict(one, process=None)], [dict(one, title=5)]):
+            self.assertIsNone(self.fg(wins), wins)
+        self.assertIsNone(self.fg(exc=True))
+
+    def test_a_dialog_and_its_owner(self):
+        """Both are marked foreground (the owner via its root); the exact one is marked active."""
+        owner = {"title": "notes - Notepad", "process": "notepad.exe", "foreground": True, "active": False}
+        dialog = {"title": "Save As", "process": "notepad.exe", "foreground": True, "active": True}
+        self.assertEqual(self.fg([owner, dialog])["title"], "Save As")
+        # the real foreground window is not listed (untitled dialog): never the owner
+        self.assertIsNone(self.fg([owner, dict(dialog, title="x", active=False)]))
+        self.assertIsNone(self.fg([dict(owner, active=True), dialog]))  # two active entries
+        self.assertIsNone(self.fg([dict(owner, active=False, foreground=True)]))
+        # a mixed list (one entry without the field): the guest reports `active`, so only `active` counts
+        old = {"title": "cmd", "process": "cmd.exe", "foreground": True}
+        self.assertEqual(self.fg([old, dialog])["title"], "Save As")
+        self.assertIsNone(self.fg([old, dict(dialog, active=False)]))
 
 
 if __name__ == "__main__":

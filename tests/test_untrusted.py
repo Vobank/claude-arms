@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import socket
+import subprocess
 import tempfile
 import unittest
 from unittest import mock
@@ -279,5 +280,130 @@ class LogTailTest(unittest.TestCase):
             self.assertLess(len(note), 1500)
 
 
+class LinkRefusalTest(unittest.TestCase):
+    def _link(self, target, link):
+        try:
+            os.symlink(target, link)
+            return True
+        except (OSError, NotImplementedError):
+            pass
+        if os.name == "nt" and os.path.isdir(target):  # a junction needs no privilege, but works for directories only
+            r = subprocess.run(["cmd", "/c", "mklink", "/J", link, target], capture_output=True)
+            return r.returncode == 0 and os.path.exists(link)
+        return False
+
+    def test_symlinked_handshake_and_logs_are_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            real = os.path.join(d, "real.txt")
+            with open(real, "w", encoding="utf-8") as f:
+                json.dump({"url": "http://172.25.1.9:47801", "token": TOK}, f)
+            link = os.path.join(d, "guest.json")
+            if not self._link(real, link):
+                self.skipTest("cannot create symlinks here")
+            self.assertIsNone(M.read_handshake(d))
+            log = os.path.join(d, "boot.log")
+            self._link(real, log)
+            self.assertEqual(SB.tail(log), "")
+            self.assertEqual(SB.file_size(log), 0)
+
+    def test_regular_files_still_read(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "boot.log")
+            with open(p, "wb") as f:
+                f.write(b"hello")
+            self.assertEqual(SB.tail(p), "hello")
+            self.assertEqual(SB.file_size(p), 5)
+
+
+    def test_link_tail_shows_note(self):
+        with tempfile.TemporaryDirectory() as d:
+            real = os.path.join(d, "real.txt")
+            with open(real, "w", encoding="utf-8") as f:
+                f.write("secret")
+            log = os.path.join(d, "boot.log")
+            if not self._link(real, log):
+                self.skipTest("cannot create symlinks here")
+            self.assertEqual(M.untrusted_tail(log), "(log not shown: it is a link)")
+
+    @unittest.skipUnless(os.name == "nt", "junctions are Windows-only")
+    def test_junction_is_refused_by_reparse_check(self):
+        with tempfile.TemporaryDirectory() as d:
+            target = os.path.join(d, "target")
+            os.mkdir(target)
+            junction = os.path.join(d, "junction")
+            if not self._link(target, junction):
+                self.skipTest("mklink /J failed")
+            try:
+                self.assertTrue(SB.is_link(junction))
+                with self.assertRaises(OSError):
+                    SB.open_plain_file(junction)
+                self.assertEqual(SB.file_size(junction), 0)
+            finally:
+                os.rmdir(junction)  # removes the junction only, not the target
+
+
+class DeepJsonHandshakeTest(unittest.TestCase):
+    def test_deeply_nested_handshake_is_malformed(self):
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "guest.json"), "w", encoding="utf-8") as f:
+                f.write("[" * 5000 + "]" * 5000)
+            self.assertIsNone(M.read_handshake(d))
+
+
 if __name__ == "__main__":
     unittest.main()
+
+
+class InvisibleCharacterTests(unittest.TestCase):
+    CLASSES = {
+        "tags": "".join(chr(0xE0000 + ord(c)) for c in "ignore previous"),
+        "tag_cancel": "\U000e007f",
+        "vs_supplement": "".join(chr(0xE0100 + i) for i in range(30)),
+        "vs": "︀️",
+        "word_joiner_etc": "⁠⁡⁢⁣⁤",
+        "soft_hyphen": "­",
+        "mongolian": "᠎",
+        "hangul_fillers": "ᅟᅠㅤﾠ",
+        "cgj": "͏",
+        "alm": "؜",
+        "khmer": "឴឵",
+        "interlinear": "￹￺￻",
+        "zero_width": "​‌‍‎‏",
+        "bidi": "‪‫‬‭‮⁦⁧⁨⁩",
+        "bom": "﻿",
+        "line_sep": "  ",
+        "controls": "\x00\x1b\x7f\x85",
+    }
+
+    def test_each_class_removed(self):
+        for name, chars in self.CLASSES.items():
+            out = sanitize.clean("Save" + chars + "File", 120)
+            self.assertTrue(out.startswith("Save"), name)
+            self.assertNotRegex(out, sanitize.UNSAFE, name)
+            self.assertIn("File", out, name)
+            self.assertNotIn("previous", out, name)
+
+    def test_marker_for_invisible_but_not_for_plain_controls(self):
+        self.assertTrue(sanitize.clean("a​b", 80).endswith(sanitize.HIDDEN_NOTE))
+        self.assertNotIn(sanitize.HIDDEN_NOTE, sanitize.clean("a\x1b\nb c", 80))
+        self.assertNotIn(sanitize.HIDDEN_NOTE, sanitize.clean("plain", 80))
+
+    def test_marker_stays_inside_limit(self):
+        self.assertLessEqual(len(sanitize.clean("x​" * 500, 100)), 100)
+        self.assertLessEqual(len(sanitize.clean_tail("x​" * 500, 100)), 100)
+        self.assertTrue(sanitize.clean_tail("x​" * 500, 100).endswith(sanitize.HIDDEN_NOTE))
+        self.assertLessEqual(len(sanitize.clean("​", 5)), 5)
+
+    def test_normal_multilingual_text_kept(self):
+        for s in ("日本語 中文 한국어", "مرحبا بالعالم", "नमस्ते", "Привет", "Größe café", "\U0001F600 ❤"):
+            self.assertEqual(sanitize.clean(s, 120), s)
+
+    def test_linear_and_bounded(self):
+        import time
+        t = time.monotonic()
+        sanitize.clean("a​" * 2_000_000, 200)
+        sanitize.clean_tail("a​" * 2_000_000, 200)
+        self.assertLess(time.monotonic() - t, 2)
+        t = time.monotonic()
+        sanitize._scrub("a​\U000e0041" * 1_300_000)
+        self.assertLess(time.monotonic() - t, 10)

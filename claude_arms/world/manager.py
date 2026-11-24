@@ -157,6 +157,8 @@ def world_url_problem(url: str, allow_loopback: bool = False, allow_public: bool
 def untrusted_tail(path: str, limit: int = LOG_TAIL_CHARS) -> str:
     """The end of a log written inside the sandbox: only a bounded tail is read, control/bidi characters
     are removed and the length is capped."""
+    if SB.is_link(path):
+        return "(log not shown: it is a link)"
     return clean_tail(SB.tail(path, limit * 4), limit)
 
 
@@ -171,7 +173,7 @@ def read_handshake(exchange_dir: str, allow_loopback: bool = False,
     """
     path = os.path.join(exchange_dir, "guest.json")
     try:
-        with open(path, "rb") as f:
+        with SB.open_plain_file(path) as f:
             raw = f.read(HANDSHAKE_MAX + 1)
     except OSError:
         return None
@@ -182,8 +184,8 @@ def read_handshake(exchange_dir: str, allow_loopback: bool = False,
         url, token = str(data["url"]), str(data["token"])
         host, hs_port = parse_url(url)
         ip = ipaddress.ip_address(host)
-    except (ValueError, KeyError, TypeError, BackendError):
-        return None
+    except (ValueError, KeyError, TypeError, BackendError, RecursionError):
+        return None  # RecursionError: deeply nested JSON inside the 16 KiB cap
     if port is not None and hs_port != port:
         return None
     if token_problem(token):
