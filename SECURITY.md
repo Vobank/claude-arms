@@ -742,8 +742,9 @@ host-side protections as any remote world - token, private non-own address, untr
   Xvfb's map.
 
 Limits: the X11 client was tested against a fake X server only; a malicious X server inside a compromised world can
-answer anything, but it can only reach the guest agent (a reply is capped at 256 MB and malformed data ends the
-request with an error), never the host directly.
+answer anything, but it can only reach the guest agent (a reply is capped at 256 MB, a request has an overall 30 s
+deadline and skips at most 10000 unrelated events or packets while it waits, and malformed data ends the request with
+an error), never the host directly.
 
 ## Residual risk
 

@@ -10,22 +10,42 @@ from __future__ import annotations
 import os
 import socket
 import threading
+import time
 from typing import Callable, Dict, Optional
 
 from . import proto as P
 
 CONNECT_TIMEOUT = 5.0
-IO_TIMEOUT = 15.0
+IO_TIMEOUT = 15.0       # s without a single byte from the server
+REQUEST_DEADLINE = 30.0  # s for the whole answer to one request (a full-screen GetImage band on a slow link fits)
+MAX_SKIPPED = 10000     # unrelated packets (events, stale replies, other errors) skipped while waiting for one answer
 
 
-def _recv_exact(sock: socket.socket, n: int) -> bytes:
-    buf = bytearray()
-    while len(buf) < n:
-        chunk = sock.recv(min(n - len(buf), 1 << 20))
-        if not chunk:
+def _recv_into(sock: socket.socket, view: memoryview, deadline: Optional[float] = None,
+               io_timeout: float = IO_TIMEOUT) -> None:
+    """Fill ``view`` completely; ``deadline`` is a time.monotonic() value."""
+    n = len(view)
+    got = 0
+    while got < n:
+        if deadline is not None:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise P.XProtocolError("the X server took too long to answer")
+            sock.settimeout(min(io_timeout, left))
+        try:
+            k = sock.recv_into(view[got:got + min(n - got, 1 << 20)])
+        except socket.timeout:
+            raise P.XProtocolError("the X server took too long to answer")
+        if not k:
             raise P.XProtocolError("the X server closed the connection")
-        buf += chunk
-    return bytes(buf)
+        got += k
+
+
+def _recv_exact(sock: socket.socket, n: int, deadline: Optional[float] = None,
+                io_timeout: float = IO_TIMEOUT) -> bytearray:
+    buf = bytearray(n)
+    _recv_into(sock, memoryview(buf), deadline, io_timeout)
+    return buf
 
 
 def _hostname() -> str:
@@ -87,6 +107,7 @@ class Connection:
     def __init__(self, sock: socket.socket, auth_name: bytes = b"", auth_data: bytes = b"",
                  timeout: float = IO_TIMEOUT) -> None:
         self.sock = sock
+        self.timeout = timeout
         self.sock.settimeout(timeout)
         self.lock = threading.RLock()
         self.seq = 0
@@ -95,9 +116,10 @@ class Connection:
         self._errors: Dict[int, P.XError] = {}
         try:
             sock.sendall(P.setup_request(auth_name, auth_data))
-            head = _recv_exact(sock, 8)
+            deadline = time.monotonic() + REQUEST_DEADLINE
+            head = bytes(_recv_exact(sock, 8, deadline, timeout))
             status, extra = P.setup_reply_header(head)
-            body = _recv_exact(sock, extra) if extra else b""
+            body = bytes(_recv_exact(sock, extra, deadline, timeout)) if extra else b""
         except P.XProtocolError:
             self.close()
             raise
@@ -108,7 +130,11 @@ class Connection:
             self.close()
             raise P.XProtocolError("the X server refused the connection: %s"
                                    % P.setup_failure_reason(head, body))
-        self.setup = P.parse_setup(head, body)
+        try:
+            self.setup = P.parse_setup(head, body)
+        except Exception:
+            self.close()
+            raise
         self.screen = self.setup.screens[0]
         self._atoms: Dict[str, int] = {}
         self._extensions: Dict[str, tuple] = {}
@@ -147,14 +173,18 @@ class Connection:
             self.seq = (self.seq + 1) & 0xFFFF
             return self.seq
 
-    def _read_packet(self) -> bytes:
+    def _read_packet(self, deadline: float) -> bytes:
         try:
-            head = _recv_exact(self.sock, 32)
+            head = _recv_exact(self.sock, 32, deadline, self.timeout)
             if head[0] == 1 or (head[0] & 0x7F) == P.GENERIC_EVENT:
                 n = P.reply_length(head)
                 if n > P.MAX_REPLY:
                     raise P.XProtocolError("X reply too large (%d bytes)" % n)
-                return head + (_recv_exact(self.sock, n) if n else b"")
+                buf = bytearray(32 + n)  # the whole packet in one buffer, filled in place (no copies)
+                buf[:32] = head
+                if n:
+                    _recv_into(self.sock, memoryview(buf)[32:], deadline, self.timeout)
+                return buf
             return head
         except (OSError, socket.timeout, P.XProtocolError) as e:
             self.close()
@@ -163,11 +193,18 @@ class Connection:
             raise P.XProtocolError("lost the X connection (%s)" % e)
 
     def _wait(self, seq: int, want_reply: bool) -> Optional[bytes]:
-        """Read until the reply (or error) of request ``seq``; errors of earlier requests are raised too."""
+        """Read until the reply (or error) of request ``seq``; errors of earlier requests are raised too. The whole
+        wait is bounded by REQUEST_DEADLINE and by MAX_SKIPPED unrelated packets (the server is untrusted)."""
+        deadline = time.monotonic() + REQUEST_DEADLINE
+        skipped = 0
         while True:
             if seq in self._errors:
                 raise self._errors.pop(seq)
-            pkt = self._read_packet()
+            if skipped > MAX_SKIPPED:
+                self.close()
+                raise P.XProtocolError("the X server sent too many unrelated packets")
+            skipped += 1
+            pkt = self._read_packet(deadline)
             kind = pkt[0]
             if kind == 0:
                 err = P.parse_error(pkt)

@@ -300,6 +300,8 @@ def parse_setup(head: bytes, body: bytes) -> Setup:
         raise XProtocolError("truncated connection setup reply")
     if not screens:
         raise XProtocolError("the X server reported no screens")
+    if not 8 <= min_kc <= max_kc <= 255:
+        raise XProtocolError("the X server reported an invalid keycode range (%d..%d)" % (min_kc, max_kc))
     return Setup(major, minor, release, rid_base, rid_mask, max_req, img_order, min_kc, max_kc, vendor, formats,
                  screens)
 
