@@ -8,8 +8,11 @@ input is XTEST FakeInput; windows come from the EWMH properties a window manager
 
 from __future__ import annotations
 
+import contextlib
 import functools
+import logging
 import os
+import struct
 import time
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
@@ -41,15 +44,26 @@ def proc_name(pid: int) -> str:
         return ""
 
 
+log = logging.getLogger(__name__)
+
+# what a parser raises on data from a hostile or broken server that it did not check
+MALFORMED = (struct.error, IndexError, ValueError, KeyError, OverflowError, ZeroDivisionError)
+
+
 def _x(fn):
-    """X protocol failures become :class:`BackendError` (a message for the model); the connection is reopened on
-    the next call if it was lost."""
+    """X protocol failures (including malformed data that slipped past a parser) become :class:`BackendError` (a
+    message for the model); the connection is reopened on the next call if it was lost or the data was malformed."""
     @functools.wraps(fn)
     def wrapper(self, *a, **kw):
         try:
             return fn(self, *a, **kw)
         except P.XProtocolError as e:
             raise BackendError("X11: %s" % e)
+        except (BackendError, K.KeySpecError):
+            raise
+        except MALFORMED as e:
+            self._drop_connection()
+            raise BackendError("X11: malformed data from the X server (%s: %s)" % (type(e).__name__, e))
     return wrapper
 
 
@@ -63,10 +77,16 @@ class X11Backend(Backend):
         self._process_name = process_name
         self._sleep = sleep
         self._conn: Optional[Connection] = None
+        self._keymap_per = 0
+        self._remapped: Dict[int, int] = {}  # spare keycode -> keysym bound to it on the server right now
+        self._pinned: set = set()  # keycodes held down right now: never recycled
         try:
             self._c()  # fail at start-up, not on the first request
         except P.XProtocolError as e:
             raise BackendError("X11: %s" % e)
+        except MALFORMED as e:
+            self._drop_connection()
+            raise BackendError("X11: malformed data from the X server (%s: %s)" % (type(e).__name__, e))
 
     # --- connection, XTEST, keyboard map ---
     def _c(self) -> Connection:
@@ -79,19 +99,25 @@ class X11Backend(Backend):
             c.request(P.xtest_get_version(opcode), P.SMALL_REPLY)
             self._xtest = opcode
             self._conn = c
-            self._keymap_per = 0
-            self._remapped: Dict[int, int] = {}  # spare keycode -> keysym bound to it right now
-            self._load_keymap()
+            self._load_keymap()  # first restores spares left bound by the previous connection
         return self._conn
 
-    def close(self) -> None:
+    def _drop_connection(self) -> None:
         if self._conn is not None:
             self._conn.close()
             self._conn = None
 
+    def close(self) -> None:
+        self._drop_connection()
+
     def _load_keymap(self) -> None:
         c = self._conn
         assert c is not None
+        if self._remapped:  # spares still bound from before a lost connection or a failed restore
+            try:
+                self._restore_spares()
+            except P.XError:
+                pass
         lo, hi = c.setup.min_keycode, c.setup.max_keycode
         count = hi - lo + 1
         rows = P.parse_keyboard_mapping(c.request(P.get_keyboard_mapping(lo, count)), count)
@@ -128,8 +154,11 @@ class X11Backend(Backend):
         free = [kc for kc in self._spare if kc not in self._remapped]
         if free:
             kc = free[0]
-        else:  # all in use: recycle the oldest once the last key had time to be read
-            kc = next(iter(self._remapped))
+        else:  # all in use: recycle the oldest one not held down, once the last key had time to be read
+            old = [k for k in self._remapped if k not in self._pinned]
+            if not old:
+                raise BackendError("X11: not enough free keycodes for the unmapped keys of this combination")
+            kc = old[0]
             del self._remapped[kc]
             self._sleep(REMAP_SETTLE)
         per = max(2, self._keymap_per)
@@ -141,15 +170,40 @@ class X11Backend(Backend):
         return kc
 
     def _restore_spares(self) -> None:
-        if not self._remapped or self._conn is None or self._conn.closed:
+        """Unbind every bound spare. If the connection is gone the record stays, and the next connection (same
+        display) restores them."""
+        c = self._conn
+        if not self._remapped or c is None or c.closed:
             return
         self._sleep(REMAP_SETTLE)
         per = max(2, self._keymap_per)
-        c = self._conn
-        for kc in list(self._remapped):
-            c.send(P.change_keyboard_mapping(kc, per, [0] * per))
+        try:
+            for kc in list(self._remapped):
+                c.send(P.change_keyboard_mapping(kc, per, [0] * per))
+            c.sync()
+        except P.XError:
+            self._remapped.clear()  # the server answered (with an error): nothing more to try
+            raise
         self._remapped.clear()
-        c.sync()
+
+    @contextlib.contextmanager
+    def _spares_restored(self):
+        """Spares bound inside the block are unbound afterwards, whatever happens in it; a failure of the restore
+        itself never replaces the error that ended the block."""
+        try:
+            yield
+        except BaseException:
+            try:
+                self._restore_spares()
+            except Exception as e:  # noqa: BLE001
+                log.warning("could not restore the keyboard map (%s)", e)
+            raise
+        else:
+            self._restore_spares()
+
+    def _pin(self, kc: int) -> int:
+        self._pinned.add(kc)
+        return kc
 
     def _keycode(self, ks: int) -> Tuple[int, int]:
         """(keycode, level) for a keysym; a spare keycode is bound if the map does not have it."""
@@ -237,26 +291,28 @@ class X11Backend(Backend):
         b = self._button(button)
         c = self._c()
         self._load_keymap()
-        mods = [self._keycode(KS.key_keysym(m))[0] for m in modifiers]  # unknown names fail before any input
-        self._motion(x, y)
+        syms = [KS.key_keysym(m) for m in modifiers]  # unknown names fail before any input
         held: List[int] = []
-        try:
-            for kc in mods:
-                self._key(kc, True)
-                held.append(kc)
-            for i in range(count):
-                if i:
+        with self._spares_restored():
+            try:
+                mods = [self._pin(self._keycode(ks)[0]) for ks in syms]
+                self._motion(x, y)
+                for kc in mods:
+                    self._key(kc, True)
+                    held.append(kc)
+                for i in range(count):
+                    if i:
+                        c.sync()
+                        check_abort(between, i, count, "clicks")
+                        self._sleep(CLICK_GAP)
+                    self._fake(P.BUTTON_PRESS, b)
+                    self._fake(P.BUTTON_RELEASE, b)
+            finally:
+                self._pinned.clear()
+                for kc in reversed(held):
+                    self._key(kc, False)
+                if not c.closed:
                     c.sync()
-                    check_abort(between, i, count, "clicks")
-                    self._sleep(CLICK_GAP)
-                self._fake(P.BUTTON_PRESS, b)
-                self._fake(P.BUTTON_RELEASE, b)
-        finally:
-            for kc in reversed(held):
-                self._key(kc, False)
-            if not c.closed:
-                c.sync()
-                self._restore_spares()
 
     @_x
     def drag(self, x1: int, y1: int, x2: int, y2: int, button: str = "left",
@@ -301,24 +357,26 @@ class X11Backend(Backend):
         syms = [[KS.key_keysym(k) for k in combo] for combo in combos]  # validate every name first
         c = self._c()
         self._load_keymap()
-        try:
+        for combo in syms:
+            if len({ks for ks in combo if ks not in self._sym}) > len(self._spare):
+                raise BackendError("X11: this key combination has more keys missing from the keyboard map than "
+                                   "there are free keycodes (%d)" % len(self._spare))
+        with self._spares_restored():
             for i, combo in enumerate(syms):
                 c.sync()
                 check_abort(abort, i, len(syms), "key combos")
-                codes = [self._keycode(ks)[0] for ks in combo]
                 held: List[int] = []
                 try:
+                    codes = [self._pin(self._keycode(ks)[0]) for ks in combo]
                     for kc in codes:
                         self._key(kc, True)
                         held.append(kc)
                         self._sleep(KEY_GAP)
                 finally:
+                    self._pinned.clear()
                     for kc in reversed(held):
                         self._key(kc, False)
                     c.sync()
-        finally:
-            if not c.closed:
-                self._restore_spares()
 
     def _type_char(self, ks: int) -> None:
         kc, level = self._keycode(ks)
@@ -339,22 +397,22 @@ class X11Backend(Backend):
         c = self._c()
         self._load_keymap()
         done = 0
-        try:
-            for piece in K.text_chunks(text):
-                c.sync()
-                check_abort(abort, done, len(text), "characters")
-                i = 0
-                while i < len(piece):
-                    ch = piece[i]
-                    if ch == "\r" and piece[i + 1:i + 2] == "\n":
+        with self._spares_restored():
+            try:
+                for piece in K.text_chunks(text):
+                    c.sync()
+                    check_abort(abort, done, len(text), "characters")
+                    i = 0
+                    while i < len(piece):
+                        ch = piece[i]
+                        if ch == "\r" and piece[i + 1:i + 2] == "\n":
+                            i += 1
+                        self._type_char(KS.char_keysym(ch))
                         i += 1
-                    self._type_char(KS.char_keysym(ch))
-                    i += 1
-                done += len(piece)
-        finally:
-            if not c.closed:
-                c.sync()
-                self._restore_spares()
+                    done += len(piece)
+            finally:
+                if not c.closed:
+                    c.sync()
 
     # --- windows ---
     def _prop(self, w: int, name: str, type_: int = P.ANY_PROPERTY_TYPE) -> Optional[P.Property]:

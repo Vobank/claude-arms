@@ -106,6 +106,12 @@ until xprop -root _NET_SUPPORTING_WM_CHECK 2>/dev/null | grep -q 'window id # 0x
 done
 sleep 0.3
 xterm -fa "DejaVu Sans Mono" -fs 11 &
+# Announce the world (token file) only once the first window is managed, so a client that connects right away
+# finds the terminal instead of an empty desktop.
+i=0
+until xprop -root _NET_CLIENT_LIST 2>/dev/null | grep -q 'window id # 0x' || [ "$i" -ge 50 ]; do
+  i=$((i + 1)); sleep 0.1
+done
 
 # --x11 is required: the agent never picks the X11 backend on its own (on a Linux desktop $DISPLAY is the user's
 # real session). --bind auto = the container's own address. The token file lands in the mounted folder.

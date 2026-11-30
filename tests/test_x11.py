@@ -2,11 +2,14 @@
 specs, the connection and the backend against a fake X server over a socketpair (tests/fakex.py), parity with the
 Backend interface and the fake backend, and the guest HTTP API on top of it. No real X server, mouse or keyboard."""
 
+import contextlib
 import inspect
 import logging
 import secrets
 import socket
 import struct
+import threading
+import time
 import unittest
 from unittest import mock
 
@@ -14,6 +17,7 @@ from claude_arms import keys as K
 from claude_arms.backends.base import Backend, BackendError, InputAborted
 from claude_arms.backends.fake import FakeBackend
 from claude_arms.backends.x11 import X11Backend, backend as XB, image, keysyms as KS, proto as P
+from claude_arms.backends.x11 import conn as conn_mod
 from claude_arms.backends.x11.conn import Connection, read_cookie
 from claude_arms.geometry import Rect
 from tests import fakex
@@ -562,6 +566,243 @@ class X11BackendTest(unittest.TestCase):
     def test_unreachable_display(self):
         with self.assertRaisesRegex(BackendError, "X11"):
             X11Backend(display="definitely-not-a-display")
+
+
+# --- a hostile or broken X server ---------------------------------------------------------------------------------
+
+def hostile_connection(script):
+    """A Connection to a server that does the connection setup and then runs ``script(sock)`` in a thread."""
+    a, b = socket.socketpair()
+
+    def run():
+        try:
+            FakeX._recv(b, 12)  # setup request without authorization
+            b.sendall(FakeX().setup_reply())
+            script(b)
+        except OSError:
+            pass
+        finally:
+            b.close()
+    threading.Thread(target=run, daemon=True).start()
+    return Connection(a)
+
+
+def event(seq=0):
+    return struct.pack("<BxH28x", 34, seq)
+
+
+class HostileServerTest(unittest.TestCase):
+    def test_reply_larger_than_max_reply_is_refused_without_reading_it(self):
+        def script(sock):
+            FakeX._recv(sock, 4)
+            sock.sendall(struct.pack("<BBHI24x", 1, 0, 1, P.MAX_REPLY // 4 + 1))
+            time.sleep(2)
+        c = hostile_connection(script)
+        with self.assertRaisesRegex(P.XProtocolError, "too large"):
+            c.request(P.get_input_focus())
+        self.assertTrue(c.closed)
+
+    def test_big_reply_is_read_whole(self):
+        n = 3 * (1 << 20)
+
+        def script(sock):
+            FakeX._recv(sock, 4)
+            sock.sendall(struct.pack("<BBHI24x", 1, 0, 1, n // 4) + b"\x07" * n)
+        c = hostile_connection(script)
+        r = c.request(P.get_input_focus())
+        self.assertEqual((len(r), r[32], r[-1]), (32 + n, 7, 7))
+
+    def test_inverted_or_out_of_range_keycodes(self):
+        for lo, hi in ((50, 10), (7, 255), (0, 20)):
+            with mock.patch.object(fakex, "MIN_KC", lo), mock.patch.object(fakex, "MAX_KC", hi):
+                with self.assertRaisesRegex(P.XProtocolError, "keycode range"):
+                    fakex.connect_pair(FakeX())
+                with self.assertRaisesRegex(BackendError, "X11"):
+                    make(FakeX())
+
+    def test_parse_setup_validates_keycodes(self):
+        head, body = SETUP_REPLY_HEAD, bytearray(SETUP_REPLY_BODY)
+        P.parse_setup(head, bytes(body))
+        body[26], body[27] = 50, 10  # min_keycode, max_keycode
+        with self.assertRaisesRegex(P.XProtocolError, "keycode range"):
+            P.parse_setup(head, bytes(body))
+
+    def test_malformed_data_that_a_parser_misses_is_a_backend_error(self):
+        fx, be = make(FakeX())
+        self.addCleanup(be.close)
+        with mock.patch.object(P, "parse_query_pointer", side_effect=struct.error("short")):
+            with self.assertRaisesRegex(BackendError, "malformed"):
+                be.cursor_pos()
+        with mock.patch.object(P, "parse_query_pointer", side_effect=IndexError("x")):
+            with self.assertRaisesRegex(BackendError, "malformed"):
+                be.cursor_pos()
+        self.assertEqual(be.cursor_pos(), (0, 0))  # reconnected
+        with mock.patch.object(XB.X11Backend, "_load_keymap", side_effect=struct.error("bad")):
+            with self.assertRaisesRegex(BackendError, "malformed"):
+                X11Backend(connect=lambda: fakex.connect_pair(fx), sleep=lambda s: None)
+
+    def test_event_flood_hits_the_skip_cap(self):
+        def script(sock):
+            FakeX._recv(sock, 4)
+            while True:
+                sock.sendall(event() * 100)
+        c = hostile_connection(script)
+        with mock.patch.object(conn_mod, "MAX_SKIPPED", 50):
+            with self.assertRaisesRegex(P.XProtocolError, "too many"):
+                c.request(P.get_input_focus())
+        self.assertTrue(c.closed)
+
+    def test_event_flood_hits_the_deadline(self):
+        def script(sock):
+            FakeX._recv(sock, 4)
+            while True:
+                sock.sendall(event())
+                time.sleep(0.02)
+        c = hostile_connection(script)
+        with mock.patch.object(conn_mod, "REQUEST_DEADLINE", 0.3), mock.patch.object(conn_mod, "MAX_SKIPPED", 10 ** 9):
+            t = time.monotonic()
+            with self.assertRaisesRegex(P.XProtocolError, "too long"):
+                c.request(P.get_input_focus())
+        self.assertLess(time.monotonic() - t, 3)
+        self.assertTrue(c.closed)
+
+    def test_slow_drip_hits_the_deadline_although_every_recv_succeeds(self):
+        def script(sock):
+            FakeX._recv(sock, 4)
+            for byte in struct.pack("<BBHI24x", 1, 0, 1, 0) * 2:
+                sock.sendall(bytes([byte]))
+                time.sleep(0.1)
+        c = hostile_connection(script)
+        with mock.patch.object(conn_mod, "REQUEST_DEADLINE", 0.5):
+            t = time.monotonic()
+            with self.assertRaisesRegex(P.XProtocolError, "too long"):
+                c.request(P.get_input_focus())
+        self.assertLess(time.monotonic() - t, 3)
+
+    def test_oversized_and_non_utf8_titles(self):
+        fx, be = make(FakeX())
+        self.addCleanup(be.close)
+        big = fx.add_window("x" * (1 << 20), pid=4242)
+        bad = fx.add_window("placeholder", pid=4343)
+        fx.set_prop(bad, "_NET_WM_NAME", "UTF8_STRING", 8, b"caf\xe9 \xff\xfe\xc3(")
+        fx.set_prop(bad, "WM_NAME", "STRING", 8, b"\xff\xfe")
+        titles = {w["handle"]: w["title"] for w in be.list_windows()}
+        self.assertLessEqual(len(titles[big]), 64 * 1024)  # only what was asked for is taken
+        self.assertIn("caf", titles[bad])
+        self.assertIn("�", titles[bad])
+
+    def test_property_reply_that_claims_more_than_it_carries(self):
+        r = h("01 08 0000 02000000 1f000000 00000000 ff000000") + bytes(12) + b"abc"
+        with self.assertRaisesRegex(P.XProtocolError, "truncated"):
+            P.parse_get_property(r)
+
+
+@contextlib.contextmanager
+def _both(a, b):
+    with a, b:
+        yield
+
+
+class SpareRestoreTest(unittest.TestCase):
+    def setUp(self):
+        self.fx, self.be = make(FakeX())
+        self.addCleanup(self.be.close)
+
+    def assert_clean(self):
+        self.assertTrue(all(self.fx.keymap[kc] == [0, 0] for kc in range(201, 256)))
+        self.assertEqual(self.fx.down, set())
+        self.assertEqual(self.be._remapped, {})
+
+    def fail_first_sync_after_a_bind(self):
+        """Connection.sync raises (a server error) on the first call after a spare has been bound."""
+        real_bind, real_sync = XB.X11Backend._bind_spare, Connection.sync
+        bound = [False]
+
+        def bind(self_, ks):
+            kc = real_bind(self_, ks)
+            bound[0] = True
+            return kc
+
+        def sync(c):
+            if bound[0]:
+                bound[0] = False
+                raise P.XError(1, 0, 0, 0, 0)
+            return real_sync(c)
+        return _both(mock.patch.object(XB.X11Backend, "_bind_spare", bind),
+                                                          mock.patch.object(Connection, "sync", sync))
+
+    def test_type_text_restores_when_sync_raises(self):
+        with self.fail_first_sync_after_a_bind():
+            with self.assertRaises(BackendError):
+                self.be.type_text("é")
+        self.assert_clean()
+
+    def test_press_keys_restores_when_sync_raises(self):
+        with self.fail_first_sync_after_a_bind():
+            with self.assertRaises(BackendError):
+                self.be.press_keys([["volumeup"]])
+        self.assert_clean()
+
+    def test_click_restores_when_sync_raises(self):
+        with self.fail_first_sync_after_a_bind():
+            with self.assertRaises(BackendError):
+                self.be.click(5, 5, modifiers=["volumeup"])
+        self.assert_clean()
+
+    def test_click_restores_when_a_later_modifier_bind_fails(self):
+        real = XB.X11Backend._bind_spare
+        calls = []
+
+        def bind(self_, ks):
+            calls.append(ks)
+            if len(calls) == 2:
+                raise BackendError("X11: no free keycode")
+            return real(self_, ks)
+        with mock.patch.object(XB.X11Backend, "_bind_spare", bind):
+            with self.assertRaisesRegex(BackendError, "no free keycode"):
+                self.be.click(5, 5, modifiers=["volumeup", "volumedown"])
+        self.assert_clean()
+        self.assertEqual([t for t, *_ in self.fx.inputs if t in (4, 5)], [])  # no button event
+
+    def test_a_failing_restore_does_not_mask_the_original_error(self):
+        with mock.patch.object(XB.X11Backend, "_restore_spares", side_effect=P.XProtocolError("restore broke")):
+            with self.assertRaises(InputAborted), self.assertLogs(XB.log, "WARNING"):
+                self.be.type_text("é" * 40, abort=lambda: "human typed" if self.fx.mapping_changes else None)
+
+    def test_spares_survive_a_reconnect_and_are_restored_on_the_new_connection(self):
+        self.be.press_keys([["volumeup"]])  # binds and restores: nothing left over
+        self.assert_clean()
+        kc = 250
+        self.be._remapped[kc] = 0x1000041  # as if a restore had failed because the connection was lost
+        self.fx.keymap[kc] = [0x1000041, 0x1000041]
+        self.be._conn.close()
+        self.be.cursor_pos()  # reconnects
+        self.assertEqual(self.fx.keymap[kc], [0, 0])
+        self.assert_clean()
+
+    def test_more_unmapped_keys_than_spares_are_refused_not_recycled(self):
+        names = ["volumeup", "volumedown", "pause", "insert", "printscreen", "scrolllock", "numlock", "menu", "f13",
+                 "f14"]
+        distinct = {KS.key_keysym(n) for n in names}
+        self.assertGreater(len(distinct - set(self.be._sym)), 8)
+        with self.assertRaisesRegex(BackendError, "free keycodes"):
+            self.be.press_keys([names])
+        self.assertEqual([t for t, *_ in self.fx.inputs if t == 2], [])
+        self.assertEqual(self.fx.mapping_changes, 0)
+
+    def test_recycling_never_takes_a_held_keycode(self):
+        be = self.be
+        be._load_keymap()
+        spare = list(be._spare)
+        for i, kc in enumerate(spare):
+            be._remapped[kc] = 0x1000100 + i
+        be._pinned = {spare[0], spare[1]}
+        self.assertEqual(be._bind_spare(0x1000999), spare[2])
+        be._pinned = set(spare)
+        with self.assertRaisesRegex(BackendError, "not enough free keycodes"):
+            be._bind_spare(0x1000998)
+        be._pinned = set()
+        be._restore_spares()
 
 
 # --- parity with the Backend interface and the fake backend ---------------------------------------------------------

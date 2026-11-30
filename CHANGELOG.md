@@ -49,7 +49,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   literals only, loopback or private; refused without `--x11` / `--fake`; forwarded by `--supervise`.
   `arms-world.sh` reads `ARMS_ADVERTISE`. docs/linux-world.md: "Windows or macOS host (Docker Desktop)".
 
-### Added (Linux world, experimental; 668 tests)
+### Added (Linux world, experimental; 686 tests)
 - `claude_arms/backends/x11/`: a minimal pure-stdlib X11 protocol client and backend for a Linux world - DISPLAY
   parsing (unix socket, abstract socket, TCP), MIT-MAGIC-COOKIE-1 from `$XAUTHORITY`, connection setup, `GetImage`
   (ZPixmap, in bands, LSB/MSB, 16/24/32 bpp) scaled with 2x2 supersampling and encoded by `png.py` with a pointer
