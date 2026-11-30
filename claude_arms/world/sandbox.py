@@ -6,9 +6,13 @@ Layout inside the sandbox (all paths fixed, created by MappedFolders)::
     C:\\arms\\lib        the claude_arms package          (read-only)
     C:\\arms\\boot       boot.py written by the host      (read-only)
     C:\\arms\\exchange   guest.json + guest.log           (read-write)
+    C:\\project        the user's project folder, only when asked (READ-ONLY, never writable)
+    C:\\work\\project  a copy of it (secret files left out), only with project_mode=snapshot
 
 LogonCommand runs ``pythonw.exe -s C:\\arms\\boot\\boot.py``, which opens the guest
-port in the sandbox's own firewall and starts the supervised guest agent. Nothing
+port in the sandbox's own firewall, starts the supervised guest agent and THEN (snapshot
+mode) copies C:\\project to C:\\work\\project, reporting progress in the exchange
+folder's project-copy.json (a big project never delays the agent's handshake). Nothing
 on the host is changed; the sandbox is discarded when it closes.
 """
 
@@ -20,6 +24,8 @@ import sys
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from typing import List, Optional
+
+from . import project as PJ
 
 SANDBOX_ROOT = "C:\\arms"
 SB_PYTHON = SANDBOX_ROOT + "\\python"
@@ -105,6 +111,8 @@ class SandboxLayout:
     boot_dir: str
     exchange_dir: str
     wsb_path: str
+    project_dir: Optional[str] = None  # validated by project.validate_project
+    project_mode: str = "snapshot"
 
 
 def layout(state_dir: str) -> SandboxLayout:
@@ -134,6 +142,11 @@ def build_wsb(lay: SandboxLayout, memory_mb: int = 4096, vgpu: bool = False) -> 
         ET.SubElement(mf, "HostFolder").text = host
         ET.SubElement(mf, "SandboxFolder").text = sandbox
         ET.SubElement(mf, "ReadOnly").text = "true" if ro else "false"
+    if lay.project_dir:  # ALWAYS read-only: the guest agent must not be able to write back to the host
+        mf = ET.SubElement(mapped, "MappedFolder")
+        ET.SubElement(mf, "HostFolder").text = lay.project_dir
+        ET.SubElement(mf, "SandboxFolder").text = PJ.SB_PROJECT
+        ET.SubElement(mf, "ReadOnly").text = "true"
     logon = ET.SubElement(cfg, "LogonCommand")
     ET.SubElement(logon, "Command").text = '%s\\pythonw.exe -s "%s\\boot.py"' % (SB_PYTHON, SB_BOOT)
     ET.indent(cfg)
@@ -159,26 +172,54 @@ args = [sys.executable, "-s", "-m", "claude_arms.guest", "--supervise", "--bind"
 log.write("starting: %%r\\n" %% (args,))
 log.flush()
 subprocess.Popen(args, cwd=CFG["lib"], env=env, stdout=log, stderr=log, creationflags=NOWIN)
+# project_mode=snapshot: AFTER the agent has started (a big project must not hold up the handshake), copy the
+# read-only snapshot into a writable folder of the sandbox, secret names left out again. Progress goes to
+# project-copy.json in the exchange folder, which world_start / world_status report.
+P = CFG.get("project")
+if P:
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, CFG["lib"])
+    try:
+        from claude_arms.world.project import guest_copy
+        os.makedirs(os.path.dirname(P["dst"]), exist_ok=True)
+        n, size = guest_copy(P["src"], P["dst"], os.path.join(CFG["exchange"], P["status"]))
+        log.write("project copied to %%s: %%d files, %%d bytes\\n" %% (P["dst"], n, size))
+    except Exception as e:
+        log.write("project copy failed: %%s\\n" %% str(e)[:500])
+        try:  # guest_copy never ran (import or makedirs failed): say so, or the host waits for a copy that never comes
+            st = os.path.join(CFG["exchange"], P["status"])
+            with open(st + ".tmp", "w", encoding="utf-8") as f:
+                json.dump({"state": "failed", "files": 0, "bytes": 0, "error": str(e)[:300]}, f)
+            os.replace(st + ".tmp", st)
+        except OSError:
+            pass
+    log.flush()
 '''
 
 
-def build_boot_script(port: int, bind: str = "auto") -> str:
-    cfg = json.dumps({"port": int(port), "bind": bind, "exchange": SB_EXCHANGE, "lib": SB_LIB})
+def build_boot_script(port: int, bind: str = "auto", project_mode: Optional[str] = None) -> str:
+    cfg = {"port": int(port), "bind": bind, "exchange": SB_EXCHANGE, "lib": SB_LIB}
+    if project_mode == "snapshot":
+        cfg["project"] = {"src": PJ.SB_PROJECT, "dst": PJ.SB_WORK, "status": PJ.COPY_STATUS}
+    cfg = json.dumps(cfg)
     return BOOT_TEMPLATE % {"cfg": cfg}
 
 
-def prepare(lay: SandboxLayout, port: int, bind: str, memory_mb: int, vgpu: bool) -> None:
+def prepare(lay: SandboxLayout, port: int, bind: str, memory_mb: int, vgpu: bool,
+            project: Optional[str] = None, project_mode: str = "snapshot") -> None:
     """Write boot.py and the .wsb; clear stale handshake files."""
+    lay.project_dir = project
+    lay.project_mode = project_mode
     check_python_dir(lay.python_dir)
     for d in (lay.boot_dir, lay.exchange_dir):
         os.makedirs(d, exist_ok=True)
-    for name in ("guest.json", "guest.json.tmp"):
+    for name in ("guest.json", "guest.json.tmp", PJ.COPY_STATUS, PJ.COPY_STATUS + ".tmp"):
         try:
             os.remove(os.path.join(lay.exchange_dir, name))
         except FileNotFoundError:
             pass
     with open(os.path.join(lay.boot_dir, "boot.py"), "w", encoding="utf-8") as f:
-        f.write(build_boot_script(port, bind))
+        f.write(build_boot_script(port, bind, project_mode if project else None))
     with open(lay.wsb_path, "w", encoding="utf-8") as f:
         f.write(build_wsb(lay, memory_mb, vgpu))
 

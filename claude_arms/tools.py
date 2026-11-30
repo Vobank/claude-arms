@@ -35,6 +35,7 @@ from .safety import (HOST_SHELL_HINT, AuditLog, HostGuard, HostTypingTail, RateL
                      host_file_name_next_refusal, host_keyboard_refusal, looks_secret, only_leave_combos,
                      pointer_may_open_launcher, redact_text, secret_guard, spell_keys, summarize_args, switch_combo,
                      tray_click)
+from .world import project as _PJ
 
 log = logging.getLogger("claude_arms")
 
@@ -244,10 +245,30 @@ TOOLS: List[Dict[str, Any]] = [
      "annotations": dict(_RO, title="World status")},
     {"name": "world_start",
      "description": "Start the parallel world (Windows Sandbox: a fresh, disposable desktop; 30-90 s) and make "
-                    "it the target. The user's own mouse/keyboard stay undisturbed.",
-     "inputSchema": _schema({}, shot=False),
+                    "it the target. The user's own mouse/keyboard stay undisturbed. Optional project: a folder shown "
+                    "to the world. Default project_mode 'snapshot': a filtered copy (left out: "
+                    + ", ".join(_PJ.SECRET_PATTERNS) + " (id_*.pub kept); folders "
+                    + ", ".join(_PJ.CREDENTIAL_DIRS + _PJ.CREDENTIAL_STORES) + " at any depth, "
+                    + ", ".join(_PJ.TOP_LEVEL_STORES) + " at the top level; names ending in a dot or space; links, "
+                    "hard links; .git at any depth (project_git keeps it with an allowlisted, credential-free "
+                    "config, no hooks/logs/remotes/branches/FETCH_HEAD); node_modules/.venv/dist/build/target) is "
+                    "read-only at C:/project and copied "
+                    "to C:/work/project, so builds and dev servers run inside the world. 'live' maps the real "
+                    "folder read-only (secrets readable). Default folder: ARMS_WORLD_PROJECT. Refused for a "
+                    "remote/container world: mount the project there at docker run (-v <project>:/project:ro).",
+     "inputSchema": _schema({"project": {"type": "string", "description": "absolute project folder"},
+                             "project_mode": {"type": "string", "enum": ["snapshot", "live"]},
+                             "project_git": {"type": "boolean", "description": "keep .git in the snapshot"},
+                             "project_include_deps": {"type": "boolean",
+                                                      "description": "keep node_modules, .venv, dist, build, ..."}},
+                            shot=False),
      "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": True,
                      "title": "Start world"}},
+    {"name": "doctor",
+     "description": "Read-only health check: Python, Windows Sandbox feature, Docker, token/config files, and "
+                    "whether a world is running and which session owns it, with exact fixes. Changes nothing.",
+     "inputSchema": _schema({}, shot=False),
+     "annotations": dict(_RO, title="Doctor")},
     {"name": "world_stop",
      "description": "Close the parallel world. Everything inside a sandbox is discarded.",
      "inputSchema": _schema({}, shot=False),
@@ -1481,12 +1502,25 @@ class Session:
         self.views.pop("world", None)
         self.audit.write({"tool": "world_start", "target": "world"})
         try:
-            st = self.world.start()
+            project = args.get("project")
+            mode = args.get("project_mode")
+            if (project is not None and not isinstance(project, str)) or (mode is not None and not isinstance(mode, str)):
+                raise ToolError("project and project_mode must be strings")
+            for k in ("project_git", "project_include_deps"):
+                if args.get(k) is not None and not isinstance(args.get(k), bool):
+                    raise ToolError("%s must be true or false" % k)
+            st = self.world.start(project=project or None, project_mode=mode or None,
+                                  project_git=bool(args.get("project_git")),
+                                  project_include_deps=bool(args.get("project_include_deps")))
         except BackendError as e:
             self.audit.write({"tool": "world_start", "target": "world", "result": "error", "error": str(e)[:300]})
             raise ToolError(str(e))
         self.target = "world"
         return [text_block(self._status_text(st))]
+
+    def t_doctor(self, args: Dict) -> List[Dict]:
+        from . import doctor
+        return [text_block(doctor.render(doctor.run_checks(os.environ)))]
 
     def t_world_stop(self, args: Dict) -> List[Dict]:
         self.views.pop("world", None)
@@ -1938,6 +1972,17 @@ class Session:
         if name not in TOOL_NAMES or fn is None:
             raise ToolError("unknown tool: %s" % name)
         args = args or {}
+        begin = getattr(self.world, "begin_call", None)
+        if begin is not None:
+            begin()  # any arms tool call counts as activity; the idle auto-stop waits until it ends
+        try:
+            return self._call(name, fn, args)
+        finally:
+            end = getattr(self.world, "end_call", None)
+            if end is not None:
+                end()
+
+    def _call(self, name: str, fn, args: Dict) -> List[Dict]:
         self._rec_ctx = {}
         recording = self.recording is not None and name not in RECIPE_TOOLS
         if recording and name in R.TYPING:
@@ -1969,5 +2014,8 @@ class Session:
         return content
 
     def close(self) -> None:
+        closer = getattr(self.world, "close", None)
+        if closer is not None:
+            closer()  # releases the world's ownership lock; the sandbox itself is left running
         if self.guard is not None:
             self.guard.stop()
