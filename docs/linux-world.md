@@ -7,11 +7,14 @@ lightweight window manager, and point the host at it exactly like at a Windows V
 same authenticated HTTP protocol (`claude_arms/backends/remote.py` <-> `claude_arms/guest/server.py`), the same
 token rules, the same refusal of loopback / own / public addresses.
 
-> **Status.** Verified live on 24.11.2026 with Docker Desktop 29.9 (Debian bookworm, Xvfb, openbox) built from
+> **Status.** The loopback mode for Windows / macOS hosts was verified live on 25.11.2026 from a Windows 11 host with
+> Docker Desktop 29.9 (screenshot, windows, focus, typing, click / drag; the refusals were tested too). Before that,
+> on 24.11.2026 with Docker Desktop 29.9 (Debian bookworm, Xvfb, openbox) built from
 > exactly the two files below: the host side (`RemoteBackend`, the same HTTP protocol and token) ran in a second
 > container on the same bridge network and took screenshots, listed and focused windows, moved / clicked / dragged /
 > scrolled, pressed keys and typed `arms-was-here-Привет-✓` into xterm (also Japanese and `ẞ`). Not yet built in CI;
-> on a Windows host see [No port publishing](#no-port-publishing--p) for how the host reaches the container.
+> on a Windows or macOS host see [Windows or macOS host (Docker Desktop)](#windows-or-macos-host-docker-desktop)
+> for how the host reaches the container.
 
 ## What runs where
 
@@ -41,7 +44,9 @@ stop the container (see [Lifecycle](#lifecycle)).
 
 ## Files
 
-Put these two files next to a copy of the `claude_arms` folder (the repository root works).
+Put these two files next to a copy of the `claude_arms` folder (the repository root works). `arms-world.sh` must
+have LF line endings (the repository's `.gitattributes` forces that for `*.sh`); with CRLF the container fails with
+`exec format error`.
 
 ### `Dockerfile`
 
@@ -100,20 +105,27 @@ until xprop -root _NET_SUPPORTING_WM_CHECK 2>/dev/null | grep -q 'window id # 0x
   i=$((i + 1)); sleep 0.1
 done
 sleep 0.3
-xterm &
+xterm -fa "DejaVu Sans Mono" -fs 11 &
 
 # --x11 is required: the agent never picks the X11 backend on its own (on a Linux desktop $DISPLAY is the user's
 # real session). --bind auto = the container's own address. The token file lands in the mounted folder.
+# ARMS_ADVERTISE (optional, e.g. 127.0.0.1:47801): the host address of a published port, see "Windows or macOS
+# host (Docker Desktop)"; unset = nothing changes.
+if [ -n "${ARMS_ADVERTISE:-}" ]; then set -- --advertise "$ARMS_ADVERTISE"; else set --; fi
 exec python3 -s -m claude_arms.guest --x11 --supervise --bind auto --port 47801 \
-     --token-file /run/arms/guest-token.txt --log /run/arms/guest.log
+     --token-file /run/arms/guest-token.txt --log /run/arms/guest.log "$@"
 ```
 
 ## Build and run
 
+The `network create` and `--user` steps below are for a **Linux host** only; on Docker Desktop (Windows / macOS)
+build the image the same way, skip them and continue with
+[Windows or macOS host](#windows-or-macos-host-docker-desktop).
+
 ```sh
 docker build -t claude-arms-linux-world .
 
-# A dedicated bridge network with a fixed address, so the host can talk to the container directly.
+# Linux hosts only: a dedicated bridge network with a fixed address, so the host can talk to the container directly.
 docker network create --subnet 172.30.0.0/24 arms-world
 
 mkdir -p "$HOME/.local/state/claude-arms/linux-world" && chmod 700 "$HOME/.local/state/claude-arms/linux-world"
@@ -133,6 +145,8 @@ export ARMS_WORLD_URL=http://172.30.0.10:47801
 export ARMS_WORLD_TOKEN_FILE="$HOME/.local/state/claude-arms/linux-world/guest-token.txt"
 ```
 
+(That is the Linux-host setup. On Windows or macOS with Docker Desktop use the next section.)
+
 ### No port publishing (`-p`)
 
 The agent answers only requests whose `Host` header is exactly the address it bound (a DNS-rebinding defence), and
@@ -141,9 +155,106 @@ itself would be the real desktop without the consent dialog). Both rule out `-p 
 the container at the container's own IP:
 
 - **Linux host** (Docker Engine): the bridge network above works as is.
-- **Windows host**: Docker Desktop's containers are not routable from Windows. Run the container inside a Linux VM
-  (Hyper-V with an internal switch, VirtualBox host-only network) with `--network host`, so `--bind auto` binds the
-  VM's private address, and set `ARMS_WORLD_URL=http://<vm-ip>:47801`; copy the token file out of the VM.
+- **Windows / macOS host**: Docker Desktop's container addresses are not routable from the host. Either use the
+  opt-in loopback mode below, or - the stronger boundary - run the container inside a Linux VM (Hyper-V with an
+  internal switch, VirtualBox host-only network) with `--network host`, so `--bind auto` binds the VM's private
+  address, and set `ARMS_WORLD_URL=http://<vm-ip>:47801`; copy the token file out of the VM.
+
+Both rules have one narrow, explicit exception for Docker Desktop, described next.
+
+### Windows or macOS host (Docker Desktop)
+
+Docker Desktop runs containers in a hidden VM, so the bridge network above is not reachable. Publish the agent's
+port on the host's loopback instead and tell both sides about it:
+
+```bash
+# bash (macOS, WSL); create the folder first: mkdir -p "$HOME/arms-world"
+docker run -d --rm --name arms-world \
+  -p 127.0.0.1:47801:47801 \
+  -e ARMS_ADVERTISE=127.0.0.1:47801 \
+  --cap-drop ALL --security-opt no-new-privileges --pids-limit 512 --memory 2g \
+  --read-only --tmpfs /tmp \
+  -v "$HOME/arms-world:/run/arms" \
+  claude-arms-linux-world
+```
+
+On Windows use PowerShell (backtick continuations); the folder must exist first:
+
+```powershell
+New-Item -ItemType Directory -Force C:\Users\you\arms-world | Out-Null
+docker run -d --rm --name arms-world `
+  -p 127.0.0.1:47801:47801 `
+  -e ARMS_ADVERTISE=127.0.0.1:47801 `
+  --cap-drop ALL --security-opt no-new-privileges --pids-limit 512 --memory 2g `
+  --read-only --tmpfs /tmp `
+  -v "C:\Users\you\arms-world:/run/arms" `
+  claude-arms-linux-world
+```
+
+In Git Bash a `C:\...` mount path is mangled (`invalid mount path: 'C'`): use PowerShell, or set
+`MSYS_NO_PATHCONV=1` and write the path as `//c/Users/you/arms-world`.
+
+- **Only `-p 127.0.0.1:47801:47801`.** Never `-p 47801:47801` (or `-p 0.0.0.0:...`): without the address Docker
+  listens on *all* host interfaces, so everyone on your LAN could reach the agent (the token would be the only
+  protection, over plain HTTP).
+- `ARMS_ADVERTISE` makes `arms-world.sh` start the agent with `--advertise 127.0.0.1:47801`. The agent pins the
+  `Host` header to its bound address (a DNS-rebinding defence); through the published port the header is
+  `127.0.0.1:47801`, so that exact value must be allowed. `--advertise` takes `IP:PORT` literals only (loopback or
+  private, at most four), is repeatable, and is refused without `--x11` / `--fake`: a Windows agent can never be made
+  reachable through a published port. `--supervise` forwards it.
+- The token file lands in the bind-mounted host folder (`/run/arms` in the container). With `--user` on Linux
+  Docker use `$(id -u):$(id -g)`; on Docker Desktop the folder is shared by the VM layer and the token is readable
+  by your account as usual.
+- On the host (the environment that starts Claude Code):
+
+```powershell
+$env:ARMS_WORLD_CONTAINER = "1"
+$env:ARMS_WORLD_URL = "http://127.0.0.1:47801"
+$env:ARMS_WORLD_TOKEN_FILE = "C:\Users\you\arms-world\guest-token.txt"
+```
+
+`ARMS_WORLD_CONTAINER=1` is the only thing that lets `ARMS_WORLD_URL` be loopback, and only an IPv4 `127.x`
+literal (not `::1`, `0.0.0.0`, `localhost` or any of the PC's own addresses). Because a loopback URL could also be an
+agent on this very PC, the host asks the agent for its backend (`/v1/info`) before any action and refuses every
+call - `world_start`, `world_status`, all tools - unless it is `x11`. An agent reporting `win32` there is this PC's
+own desktop and is refused with an explanation. The check runs again after every reconnect. It stops accidents and
+misconfiguration (a forgotten local agent, a wrong port); it is not a defence against a malicious process that
+already runs as you - see [SECURITY.md](../SECURITY.md#the-linux-world-x11-in-a-container).
+
+The Linux-VM variant above stays the stronger boundary (a container shares the host kernel).
+
+### Fonts
+
+xterm uses `DejaVu Sans Mono` (`fonts-dejavu-core`, started with `-fa ... -fs 11`). Verified live: Latin, Cyrillic and
+symbols such as the check mark are drawn; Japanese typed into xterm arrives as correct UTF-8 but shows as empty
+boxes, because DejaVu has no CJK glyphs. For CJK add a CJK font package to the Dockerfile (not tested here).
+
+### Safety check of `--x11`
+
+`python -m claude_arms.guest --x11` refuses to start unless it runs in a container (`/.dockerenv`,
+`/run/.containerenv`, the `container` environment variable or a container cgroup), because `$DISPLAY` on a Linux
+desktop is your real session. In a Linux VM with its own Xvfb pass `--x11-allow-real-display`; never on your own
+desktop. This is a best-effort guard against operator mistakes, not a security boundary (the marker files and the
+`container` variable can be set by whoever starts the agent). WSL / WSLg is not treated as a container, because
+WSLg draws on the real Windows desktop: it needs `--x11-allow-real-display`. (The Dockerfile above needs nothing extra.)
+
+### Showing the container your project
+
+A container cannot get a mount after it has started, and `world_start` never runs `docker run` for you, so add the
+project to **your own** `docker run` (read-only, so nothing inside can change your files):
+
+```bash
+-v "/home/you/code/app:/project:ro"          # PowerShell: -v "C:\code\app:/project:ro"
+```
+
+Inside the world the project is at `/project`. It is read-only; copy it (`cp -r /project /tmp/work`; `--tmpfs /tmp`
+needs room, and Docker mounts a tmpfs `noexec` by default, so native modules or binaries built there would not load:
+use `--tmpfs /tmp:size=1g,exec`), reinstall the dependencies inside (a host `node_modules` built for another OS does
+not run here) and build or run the dev server there, then open the browser inside the
+container. `world_status` reports `project_mount`: whether `/project` exists. Do not mount a folder with secrets
+(`.env`, `.ssh`, cloud credentials); unlike the Windows Sandbox world (whose default `snapshot` mode filters
+secrets, credential folders, links and `.git`, and skips `node_modules`, `.venv`, `venv`, `__pycache__`, `dist`, `build`, `target`), nothing is filtered
+for you here: mount a clean copy of the project, not the real folder.
 
 ### Lifecycle
 
