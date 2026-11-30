@@ -700,9 +700,153 @@ class GuestMainTest(unittest.TestCase):
     def test_x11_flag_selects_the_backend(self):
         from claude_arms.guest import __main__ as GM
         with mock.patch("claude_arms.backends.x11.X11Backend", side_effect=BackendError("X11: no display")) as cls, \
+                mock.patch.object(GM, "in_container", return_value=True), \
                 mock.patch("sys.stderr"), mock.patch.object(GM, "_setup_logging"):
             self.assertEqual(GM.main(["--x11", "--bind", "127.0.0.1", "--port", "0"]), 2)
         cls.assert_called_once_with()
+
+
+def _hostile_pair(handler):
+    """A Connection-side socket whose peer runs ``handler(sock)`` in a thread (a hostile X server)."""
+    import threading
+    a, b = socket.socketpair()
+
+    def run():
+        try:
+            handler(b)
+        except OSError:
+            pass
+        finally:
+            b.close()
+    threading.Thread(target=run, daemon=True).start()
+    return a
+
+
+def _setup_with(min_kc, max_kc):
+    body = bytearray(FakeX().setup_reply())
+    body[8 + 26] = min_kc
+    body[8 + 27] = max_kc
+    return bytes(body)
+
+
+def _good_setup(sock):
+    sock.recv(1 << 12)
+    sock.sendall(FakeX().setup_reply())
+
+
+class HostileServerTest(unittest.TestCase):
+    def test_bad_keycode_ranges_are_refused(self):
+        for lo, hi in ((0, 255), (7, 255), (8, 7), (200, 100), (8, 0)):
+            a = _hostile_pair(lambda s, lo=lo, hi=hi: (s.recv(1 << 12), s.sendall(_setup_with(lo, hi))))
+            with self.assertRaises(P.XProtocolError, msg=(lo, hi)):
+                Connection(a)
+        a = _hostile_pair(lambda s: (s.recv(1 << 12), s.sendall(_setup_with(8, 255))))
+        Connection(a).close()  # the full legal range is fine
+
+    def test_backend_start_fails_cleanly_on_bad_keycodes(self):
+        def connect():
+            return Connection(_hostile_pair(lambda s: (s.recv(1 << 12), s.sendall(_setup_with(0, 255)))))
+        with self.assertRaises(BackendError):
+            X11Backend(connect=connect)
+
+    def test_truncated_setup_reply(self):
+        data = FakeX().setup_reply()
+        a = _hostile_pair(lambda s: (s.recv(1 << 12), s.sendall(data[:len(data) // 2])))
+        with self.assertRaises(P.XProtocolError):
+            Connection(a)
+
+    def _conn(self, then):
+        def handler(s):
+            _good_setup(s)
+            s.recv(1 << 12)  # the first request
+            then(s)
+        return Connection(_hostile_pair(handler))
+
+    def test_oversized_reply_length_is_refused_before_reading(self):
+        head = struct.pack("<BBHI", 1, 0, 1, 0x3FFFFFFF) + b"\x00" * 24
+        c = self._conn(lambda s: s.sendall(head))
+        with self.assertRaises(P.XProtocolError):
+            c.request(P.get_input_focus(), P.SMALL_REPLY)
+        self.assertTrue(c.closed)
+
+    def test_per_request_reply_caps(self):
+        # a 4 KiB reply is fine by default but over the small fixed cap of GetInputFocus-like requests
+        head = struct.pack("<BBHI", 1, 0, 1, 1024) + b"\x00" * 24 + b"\x00" * 4096
+        c = self._conn(lambda s: s.sendall(head))
+        with self.assertRaises(P.XProtocolError):
+            c.request(P.get_input_focus(), P.SMALL_REPLY)
+        self.assertEqual(P.image_reply_cap(10, 10), 10 * 44 + 64)
+        self.assertLess(P.image_reply_cap(1280, 20), 1 << 20)
+
+    def test_truncated_reply(self):
+        head = struct.pack("<BBHI", 1, 0, 1, 4) + b"\x00" * 24 + b"\x00" * 4
+        c = self._conn(lambda s: s.sendall(head))  # promises 16 bytes, closes after 4
+        with self.assertRaises(P.XProtocolError):
+            c.request(P.get_input_focus())
+        self.assertTrue(c.closed)
+
+    def test_event_flood_without_the_reply_hits_the_deadline(self):
+        import time
+
+        def flood(s):
+            ev = struct.pack("<B31x", 34)  # MappingNotify-like event, never the awaited reply
+            end = time.monotonic() + 5
+            while time.monotonic() < end:
+                s.sendall(ev * 64)
+        c = self._conn(flood)
+        c.deadline = 0.3
+        t = time.monotonic()
+        with self.assertRaises(P.XProtocolError):
+            c.request(P.get_input_focus(), P.SMALL_REPLY)
+        self.assertLess(time.monotonic() - t, 3)
+        self.assertTrue(c.closed)  # dropped: the backend reconnects on its next call and releases g.lock
+
+    def test_backend_reconnects_after_a_dropped_connection(self):
+        fake = FakeX()
+        conns = []
+
+        def connect():
+            c = connect_pair_local(fake)
+            conns.append(c)
+            return c
+        b = X11Backend(connect=connect)
+        conns[0].close()
+        b.pointer_position() if hasattr(b, "pointer_position") else b.capture(Rect(0, 0, 10, 10), 10, 10)
+        self.assertEqual(len(conns), 2)
+
+
+def connect_pair_local(fake):
+    return fakex.connect_pair(fake)
+
+
+class ContainerGuardTest(unittest.TestCase):
+    def test_in_container_hints(self):
+        from claude_arms.guest.__main__ import in_container
+        no = lambda p: False
+        self.assertTrue(in_container(exists=lambda p: p == "/.dockerenv", env={}))
+        self.assertTrue(in_container(exists=lambda p: p == "/run/.containerenv", env={}))
+        self.assertTrue(in_container(exists=no, env={"container": "podman"}))
+        self.assertTrue(in_container(exists=no, read=lambda p: "0::/docker/abc\n", env={}))
+        self.assertTrue(in_container(exists=no, read=lambda p: "0::/kubepods/x\n", env={}))
+        self.assertFalse(in_container(exists=no, read=lambda p: "0::/user.slice/session-2.scope\n", env={}))
+
+        wsl = lambda p: "Linux version 5.15 microsoft-standard-WSL2" if p == "/proc/version" else "0::/"
+        self.assertFalse(in_container(exists=no, read=wsl, env={"container": "wslg"}))
+        self.assertTrue(in_container(exists=lambda p: p == "/.dockerenv", read=wsl, env={"container": "wslg"}))
+
+        def boom(p):
+            raise OSError
+        self.assertFalse(in_container(exists=no, read=boom, env={}))
+
+    def test_x11_refused_outside_a_container_unless_overridden(self):
+        from claude_arms.guest import __main__ as GM
+        err = mock.MagicMock()
+        with mock.patch.object(GM, "in_container", return_value=False), mock.patch("sys.stderr", err):
+            self.assertEqual(GM.main(["--x11", "--bind", "127.0.0.1"]), 2)
+        self.assertIn("outside a container", "".join(c.args[0] for c in err.write.call_args_list))
+        with mock.patch.object(GM, "in_container", return_value=False),                 mock.patch("claude_arms.backends.x11.X11Backend", side_effect=BackendError("X11: no display")),                 mock.patch("sys.stderr"), mock.patch.object(GM, "_setup_logging"):
+            # the override passes the guard (and then fails later, on the missing display)
+            self.assertEqual(GM.main(["--x11", "--x11-allow-real-display", "--bind", "127.0.0.1", "--port", "0"]), 2)
 
 
 if __name__ == "__main__":

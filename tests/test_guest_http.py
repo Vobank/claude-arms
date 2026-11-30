@@ -403,5 +403,85 @@ class RemoteForegroundTest(unittest.TestCase):
         self.assertIsNone(self.fg([old, dict(dialog, active=False)]))
 
 
+class AdvertiseTest(unittest.TestCase):
+    TOKEN = "a" * 43
+
+    def test_validation(self):
+        self.assertEqual(G.validate_advertise(" 127.0.0.1:47801 "), "127.0.0.1:47801")
+        self.assertEqual(G.validate_advertise("[::1]:80"), "[::1]:80")
+        self.assertEqual(G.validate_advertise("192.168.1.5:9"), "192.168.1.5:9")
+        for bad in ("localhost:47801", "example.com:1", "127.0.0.1", "127.0.0.1:0", "127.0.0.1:65536",
+                    "127.0.0.1:x", "8.8.8.8:47801", "0.0.0.0:47801", "224.0.0.1:1", "", ":47801",
+                    "127.0.0.1:47801/x", "127.0.0.1:٤٧٨٠١", "127.0.0.1:²"):
+            with self.assertRaises(ValueError, msg=bad):
+                G.validate_advertise(bad)
+
+    def test_host_header_only_for_advertised_values(self):
+        server = G.make_server(FakeBackend(), self.TOKEN, "127.0.0.1", 0, advertise=("127.0.0.1:47801",))
+        G.serve_in_thread(server)
+        try:
+            host, port = server.server_address[:2]
+
+            def get(hh):
+                return http_req(host, port, "GET", "/v1/info", token=self.TOKEN, host_header=hh)[0]
+            self.assertEqual(get("127.0.0.1:47801"), 200)
+            self.assertEqual(get("127.0.0.1:%d" % port), 200)  # its own address keeps working
+            for hh in ("127.0.0.1:47802", "127.0.0.1", "localhost:47801", "evil.example:47801", "127.0.0.2:47801"):
+                self.assertEqual(get(hh), 403, hh)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_without_advertise_nothing_changes(self):
+        server = G.make_server(FakeBackend(), self.TOKEN, "127.0.0.1", 0)
+        try:
+            self.assertEqual(len(server.guest.allowed_hosts), 1)
+        finally:
+            server.server_close()
+
+    def test_too_many_and_bad_values_refused(self):
+        many = tuple("127.0.0.1:%d" % (9000 + i) for i in range(5))
+        with self.assertRaises(ValueError):
+            G.make_server(FakeBackend(), self.TOKEN, "127.0.0.1", 0, advertise=many)
+        with self.assertRaises(ValueError):
+            G.make_server(FakeBackend(), self.TOKEN, "127.0.0.1", 0, advertise=("example.com:1",))
+
+    def run_main(self, *argv):
+        import io
+        from claude_arms.guest import __main__ as M
+        err = io.StringIO()
+        with mock.patch.object(M.sys, "stderr", err):
+            return M.main(list(argv)), err.getvalue()
+
+    def test_main_refuses_advertise_without_x11_or_fake(self):
+        code, err = self.run_main("--advertise", "127.0.0.1:47801")
+        self.assertEqual(code, 2)
+        self.assertIn("--advertise needs --x11", err)
+        code, err = self.run_main("--supervise", "--advertise", "127.0.0.1:47801")
+        self.assertEqual(code, 2)
+
+    def test_main_validates_advertise(self):
+        code, err = self.run_main("--fake", "--advertise", "localhost:47801")
+        self.assertEqual(code, 2)
+        self.assertIn("IP address", err)
+        many = []
+        for i in range(5):
+            many += ["--advertise", "127.0.0.1:%d" % (9000 + i)]
+        code, err = self.run_main("--fake", *many)
+        self.assertEqual(code, 2)
+        self.assertIn("at most 4", err)
+
+    def test_supervise_forwards_advertise(self):
+        from claude_arms.guest import __main__ as M
+        cmds = []
+        with mock.patch.object(M.subprocess, "call", side_effect=lambda cmd, **kw: cmds.append(cmd) or 0), \
+                mock.patch.dict(os.environ, {"ARMS_GUEST_TOKEN": "k" * 43}):
+            code = M.main(["--supervise", "--fake", "--advertise", "127.0.0.1:47801"])
+        self.assertEqual(code, 0)
+        self.assertIn("--advertise", cmds[0])
+        self.assertEqual(cmds[0][cmds[0].index("--advertise") + 1], "127.0.0.1:47801")
+        self.assertNotIn("--supervise", cmds[0])
+
+
 if __name__ == "__main__":
     unittest.main()

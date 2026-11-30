@@ -10,17 +10,24 @@ from __future__ import annotations
 import os
 import socket
 import threading
+import time
 from typing import Callable, Dict, Optional
 
 from . import proto as P
 
 CONNECT_TIMEOUT = 5.0
 IO_TIMEOUT = 15.0
+REQUEST_DEADLINE = 30.0  # total time one request may wait for its reply, however many events arrive meanwhile
 
 
-def _recv_exact(sock: socket.socket, n: int) -> bytes:
+def _recv_exact(sock: socket.socket, n: int, deadline: Optional[float] = None) -> bytes:
     buf = bytearray()
     while len(buf) < n:
+        if deadline is not None:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise P.XProtocolError("the X server did not answer in time")
+            sock.settimeout(min(left, IO_TIMEOUT))
         chunk = sock.recv(min(n - len(buf), 1 << 20))
         if not chunk:
             raise P.XProtocolError("the X server closed the connection")
@@ -88,6 +95,7 @@ class Connection:
                  timeout: float = IO_TIMEOUT) -> None:
         self.sock = sock
         self.sock.settimeout(timeout)
+        self.deadline = REQUEST_DEADLINE
         self.lock = threading.RLock()
         self.seq = 0
         self.closed = False
@@ -147,14 +155,14 @@ class Connection:
             self.seq = (self.seq + 1) & 0xFFFF
             return self.seq
 
-    def _read_packet(self) -> bytes:
+    def _read_packet(self, max_reply: int = P.MAX_REPLY, deadline: Optional[float] = None) -> bytes:
         try:
-            head = _recv_exact(self.sock, 32)
+            head = _recv_exact(self.sock, 32, deadline)
             if head[0] == 1 or (head[0] & 0x7F) == P.GENERIC_EVENT:
                 n = P.reply_length(head)
-                if n > P.MAX_REPLY:
+                if n > (max_reply if head[0] == 1 else P.MAX_REPLY):
                     raise P.XProtocolError("X reply too large (%d bytes)" % n)
-                return head + (_recv_exact(self.sock, n) if n else b"")
+                return head + (_recv_exact(self.sock, n, deadline) if n else b"")
             return head
         except (OSError, socket.timeout, P.XProtocolError) as e:
             self.close()
@@ -162,12 +170,15 @@ class Connection:
                 raise
             raise P.XProtocolError("lost the X connection (%s)" % e)
 
-    def _wait(self, seq: int, want_reply: bool) -> Optional[bytes]:
-        """Read until the reply (or error) of request ``seq``; errors of earlier requests are raised too."""
+    def _wait(self, seq: int, want_reply: bool, max_reply: int = P.MAX_REPLY) -> Optional[bytes]:
+        """Read until the reply (or error) of request ``seq``; errors of earlier requests are raised too. A server
+        that keeps sending events (or stale replies) without answering hits the overall deadline: the connection is
+        dropped (the next call reconnects)."""
+        deadline = time.monotonic() + self.deadline
         while True:
             if seq in self._errors:
                 raise self._errors.pop(seq)
-            pkt = self._read_packet()
+            pkt = self._read_packet(max_reply, deadline)
             kind = pkt[0]
             if kind == 0:
                 err = P.parse_error(pkt)
@@ -184,11 +195,11 @@ class Connection:
             if self.on_event is not None:
                 self.on_event(pkt)
 
-    def request(self, data: bytes) -> bytes:
-        """Send a request that has a reply and return the reply."""
+    def request(self, data: bytes, max_reply: int = P.MAX_REPLY) -> bytes:
+        """Send a request that has a reply and return the reply (at most ``max_reply`` bytes after the header)."""
         with self.lock:
             seq = self.send(data)
-            reply = self._wait(seq, True)
+            reply = self._wait(seq, True, max_reply)
             assert reply is not None
             return reply
 
@@ -196,7 +207,7 @@ class Connection:
         """Round trip: flushes every request sent so far and raises the first X error among them."""
         with self.lock:
             seq = self.send(P.get_input_focus())
-            self._wait(seq, True)
+            self._wait(seq, True, 0)
             if self._errors:
                 err = self._errors[min(self._errors)]
                 self._errors.clear()
@@ -206,7 +217,7 @@ class Connection:
     def atom(self, name: str, only_if_exists: bool = False) -> int:
         a = self._atoms.get(name)
         if a is None:
-            a = P.parse_intern_atom(self.request(P.intern_atom(name, only_if_exists)))
+            a = P.parse_intern_atom(self.request(P.intern_atom(name, only_if_exists), P.SMALL_REPLY))
             if a:
                 self._atoms[name] = a
         return a
@@ -215,7 +226,7 @@ class Connection:
         """(present, major opcode, first event, first error), cached."""
         e = self._extensions.get(name)
         if e is None:
-            e = P.parse_query_extension(self.request(P.query_extension(name)))
+            e = P.parse_query_extension(self.request(P.query_extension(name), P.SMALL_REPLY))
             self._extensions[name] = e
         return e
 

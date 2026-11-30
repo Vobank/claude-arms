@@ -76,7 +76,7 @@ class X11Backend(Backend):
             if not present:
                 c.close()
                 raise P.XProtocolError("the X server has no XTEST extension (start Xvfb with +extension XTEST)")
-            c.request(P.xtest_get_version(opcode))
+            c.request(P.xtest_get_version(opcode), P.SMALL_REPLY)
             self._xtest = opcode
             self._conn = c
             self._keymap_per = 0
@@ -183,7 +183,8 @@ class X11Backend(Backend):
             while y < vis.bottom:
                 h = min(rows, vis.bottom - y)
                 depth, visual, data = P.parse_get_image(
-                    c.request(P.get_image(c.screen.root, vis.x, y, vis.w, h)))
+                    c.request(P.get_image(c.screen.root, vis.x, y, vis.w, h),
+                              P.image_reply_cap(vis.w, h)))
                 bpp, spad = c.setup.formats.get(depth, (32, 32))
                 bgra = P.zpixmap_to_bgra(data, vis.w, h, bpp, spad, c.setup.image_byte_order == 1,
                                          c.screen.visuals.get(visual))
@@ -204,7 +205,7 @@ class X11Backend(Backend):
 
     def _pointer(self) -> Tuple[int, int]:
         c = self._c()
-        return P.parse_query_pointer(c.request(P.query_pointer(c.screen.root)))
+        return P.parse_query_pointer(c.request(P.query_pointer(c.screen.root), P.SMALL_REPLY))
 
     @_x
     def cursor_pos(self) -> Tuple[int, int]:
@@ -364,7 +365,7 @@ class X11Backend(Backend):
         ids = p.cardinals() if p is not None else []
         if ids and ids[0]:
             return ids[0]
-        return P.parse_get_input_focus(self._c().request(P.get_input_focus()))
+        return P.parse_get_input_focus(self._c().request(P.get_input_focus(), P.SMALL_REPLY))
 
     def _clients(self) -> List[int]:
         """Top-level client windows, topmost first."""
@@ -379,7 +380,7 @@ class X11Backend(Backend):
         out: List[int] = []
         for w in reversed(kids):  # bottom-to-top -> topmost first
             try:
-                attrs = P.parse_window_attributes(c.request(P.get_window_attributes(w)))
+                attrs = P.parse_window_attributes(c.request(P.get_window_attributes(w), P.SMALL_REPLY))
                 if attrs["override_redirect"] or attrs["class"] == 2:  # menus, tooltips; InputOnly
                     continue
                 client = w if self._prop(w, "WM_STATE") is not None else None
@@ -410,8 +411,8 @@ class X11Backend(Backend):
         cls = self._prop(w, "WM_CLASS", P.ATOM_STRING)
         parts = cls.value.split(b"\0") if cls is not None else []
         klass = parts[1].decode("latin-1", "replace") if len(parts) > 1 else ""
-        geo = P.parse_get_geometry(c.request(P.get_geometry(w)))
-        _, x, y = P.parse_translate_coordinates(c.request(P.translate_coordinates(w, root, 0, 0)))
+        geo = P.parse_get_geometry(c.request(P.get_geometry(w), P.SMALL_REPLY))
+        _, x, y = P.parse_translate_coordinates(c.request(P.translate_coordinates(w, root, 0, 0), P.SMALL_REPLY))
         states = set()
         st = self._prop(w, "_NET_WM_STATE", P.ATOM_ATOM)
         if st is not None:
@@ -419,7 +420,7 @@ class X11Backend(Backend):
         atom = lambda n: c.atom(n, only_if_exists=True)  # noqa: E731
         wm_state = self._prop(w, "WM_STATE")
         iconic = bool(wm_state is not None and wm_state.cardinals()[:1] == [WM_STATE_ICONIC])
-        attrs = P.parse_window_attributes(c.request(P.get_window_attributes(w)))
+        attrs = P.parse_window_attributes(c.request(P.get_window_attributes(w), P.SMALL_REPLY))
         hidden = atom("_NET_WM_STATE_HIDDEN")
         minimized = iconic or (hidden != 0 and hidden in states) or attrs["map_state"] != MAP_VIEWABLE
         mv, mh = atom("_NET_WM_STATE_MAXIMIZED_VERT"), atom("_NET_WM_STATE_MAXIMIZED_HORZ")

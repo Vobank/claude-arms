@@ -71,7 +71,14 @@ SUBSTRUCTURE_REDIRECT = 1 << 20
 ATOM_ATOM, ATOM_CARDINAL, ATOM_STRING, ATOM_WINDOW = 4, 6, 31, 33
 ATOM_WM_NAME, ATOM_WM_CLASS = 39, 67
 
-MAX_REPLY = 256 * 1024 * 1024  # a reply (a GetImage band) larger than this is refused
+MAX_REPLY = 1 << 20  # default cap on a reply (QueryTree, GetProperty, ...); GetImage computes its own, see image_reply_cap
+
+SMALL_REPLY = 16  # bytes after the 32-byte header for requests whose reply has a fixed size
+
+
+def image_reply_cap(w: int, h: int) -> int:
+    """The most a GetImage reply for a ``w`` x ``h`` ZPixmap can hold (32 bpp, one padding word per row)."""
+    return h * (w * 4 + 4) + 64
 
 
 def pad(n: int) -> int:
@@ -300,6 +307,8 @@ def parse_setup(head: bytes, body: bytes) -> Setup:
         raise XProtocolError("truncated connection setup reply")
     if not screens:
         raise XProtocolError("the X server reported no screens")
+    if not (8 <= min_kc <= max_kc <= 255):
+        raise XProtocolError("the X server reported an invalid keycode range (%d-%d)" % (min_kc, max_kc))
     return Setup(major, minor, release, rid_base, rid_mask, max_req, img_order, min_kc, max_kc, vendor, formats,
                  screens)
 
