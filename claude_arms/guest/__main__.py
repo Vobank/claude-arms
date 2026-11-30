@@ -8,6 +8,9 @@ Examples::
     # Inside a Hyper-V VM / another PC you control (see "A VM or another PC instead" in the README):
     python -m claude_arms.guest --bind 192.168.1.50 --port 47801 --token-file %LOCALAPPDATA%\\claude-arms\\guest-token.txt
 
+    # Inside the Linux world (a container / VM with Xvfb; see docs/linux-world.md):
+    DISPLAY=:99 python3 -s -m claude_arms.guest --x11 --bind auto --token-file /run/arms/guest-token.txt
+
     # Tests: a fake desktop on loopback
     python -m claude_arms.guest --fake --bind 127.0.0.1 --port 0 --exchange <dir>
 """
@@ -24,7 +27,8 @@ import sys
 import time
 
 from .. import __version__
-from .server import detect_interface_ip, make_server, public_bind_warning, write_handshake
+from .server import (MAX_ADVERTISE, detect_interface_ip, make_server, public_bind_warning, validate_advertise,
+                     write_handshake)
 
 DEFAULT_PORT = 47801
 
@@ -119,6 +123,28 @@ def supervise(argv, token: str) -> int:
         time.sleep(min(2 * restarts, 10))
 
 
+def in_container(exists=os.path.exists, read=None, env=None) -> bool:
+    """Best-effort guard against operator mistakes (not a security boundary: markers and env can be set by the
+    operator): does this process run inside a container (Docker, Podman, Kubernetes, containerd, LXC)? WSL / WSLg
+    does not count."""
+    env = os.environ if env is None else env
+    if exists("/.dockerenv") or exists("/run/.containerenv"):
+        return True
+    if env.get("container"):
+        # WSL sets container=wslg; WSLg draws on the real Windows desktop, so the variable alone proves nothing there.
+        try:
+            wsl = "microsoft" in (read("/proc/version") if read else open("/proc/version", errors="replace").read(4096)).lower()
+        except OSError:
+            wsl = False
+        if not wsl:
+            return True
+    try:
+        text = read("/proc/1/cgroup") if read else open("/proc/1/cgroup", "r", errors="replace").read(65536)
+    except OSError:
+        return False
+    return any(k in text for k in ("docker", "kubepods", "containerd", "libpod", "lxc", "crio"))
+
+
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     p = argparse.ArgumentParser(prog="python -m claude_arms.guest", description="claude-arms guest agent")
@@ -130,6 +156,14 @@ def main(argv=None) -> int:
     p.add_argument("--allow-os-shutdown", action="store_true", help="let world_stop shut this OS down (sandbox)")
     p.add_argument("--supervise", action="store_true", help="restart the agent if it crashes")
     p.add_argument("--fake", action="store_true", help="fake desktop (tests): no real input or capture")
+    p.add_argument("--x11", action="store_true",
+                   help="drive the X display in $DISPLAY (the Linux world: Xvfb inside a container / VM only)")
+    p.add_argument("--x11-allow-real-display", action="store_true",
+                   help="allow --x11 outside a container (e.g. in a Linux VM with Xvfb). Never point it at your own "
+                        "desktop session: the agent would let the model drive it")
+    p.add_argument("--advertise", action="append", default=[], metavar="IP:PORT",
+                   help="also answer to this exact Host header (repeatable, max %d): the loopback port a container "
+                        "runtime publishes, e.g. 127.0.0.1:47801. Only with --x11 or --fake" % MAX_ADVERTISE)
     p.add_argument("--log", default="", help="log file (default: <exchange>/guest.log or stderr)")
     p.add_argument("--version", action="version", version=__version__)
     args = p.parse_args(argv)
@@ -137,6 +171,40 @@ def main(argv=None) -> int:
         # A fake agent runs on a real PC (tests); it must never be able to ask for an OS shutdown.
         if sys.stderr is not None:
             sys.stderr.write("claude-arms guest: --allow-os-shutdown cannot be combined with --fake\n")
+        return 2
+    if args.fake and args.x11:
+        if sys.stderr is not None:
+            sys.stderr.write("claude-arms guest: --x11 cannot be combined with --fake\n")
+        return 2
+    if args.advertise:
+        err = None
+        if not (args.x11 or args.fake):
+            # A Windows guest must never be reachable through a published loopback port.
+            err = "--advertise needs --x11 (the Linux world in a container) or --fake"
+        elif len(args.advertise) > MAX_ADVERTISE:
+            err = "at most %d --advertise values" % MAX_ADVERTISE
+        else:
+            try:
+                args.advertise = [validate_advertise(a) for a in args.advertise]
+            except ValueError as e:
+                err = str(e)
+        if err:
+            if sys.stderr is not None:
+                sys.stderr.write("claude-arms guest: %s\n" % err)
+            return 2
+    if args.x11 and not args.x11_allow_real_display and not in_container():
+        # The X11 backend drives whatever display $DISPLAY names; on a Linux desktop that is the user's real session.
+        if sys.stderr is not None:
+            sys.stderr.write("claude-arms guest: --x11 refuses to start outside a container (no /.dockerenv, "
+                             "/run/.containerenv or container cgroup found). In a Linux VM that has its own Xvfb add "
+                             "--x11-allow-real-display; never use it on your own desktop session\n")
+        return 2
+    if not args.fake and not args.x11 and sys.platform != "win32":
+        # No silent default off Windows: the X11 backend drives whatever display $DISPLAY names, and on a Linux
+        # desktop that is the user's real session. It is opted into explicitly, inside the world (the Dockerfile).
+        if sys.stderr is not None:
+            sys.stderr.write("claude-arms guest: pass --x11 to drive the X display in $DISPLAY (only inside the "
+                             "Linux world: a container / VM with Xvfb, see docs/linux-world.md), or --fake\n")
         return 2
 
     if args.supervise:
@@ -159,11 +227,14 @@ def main(argv=None) -> int:
         if args.fake:
             from ..backends.fake import FakeBackend
             backend = FakeBackend()
+        elif args.x11:
+            from ..backends.x11 import X11Backend
+            backend = X11Backend()
         else:
             from ..backends.win32 import Win32Backend
             backend = Win32Backend()
         token = _token(args)
-        server = make_server(backend, token, bind, args.port, args.allow_os_shutdown)
+        server = make_server(backend, token, bind, args.port, args.allow_os_shutdown, tuple(args.advertise))
     except Exception as e:
         log.error("guest agent failed to start: %s", e)
         if sys.stderr is not None:

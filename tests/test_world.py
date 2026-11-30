@@ -136,7 +136,7 @@ class LiveSandboxProcessesTest(unittest.TestCase):
         names = ["WindowsSandboxRemoteSession.exe"]
         tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, tmp, True)
-        wm = M.WorldManager(Config.from_env({"LOCALAPPDATA": tmp}), sandbox_exe=lambda: "x",
+        wm = M.WorldManager(Config.from_env({"LOCALAPPDATA": tmp, "ARMS_STATE_DIR": tmp}), sandbox_exe=lambda: "x",
                             sandbox_procs=lambda: SB.live_sandbox_processes(names),
                             launcher=lambda wsb: launched.append(wsb))
         self.assertEqual(wm.stop()["state"], "stopped")
@@ -423,6 +423,128 @@ class WorldUrlTest(unittest.TestCase):
                     self.assertIn("IP address", str(cm.exception))
             finally:
                 s.close()
+
+
+class ContainerModeTest(unittest.TestCase):
+    """ARMS_WORLD_CONTAINER=1: a loopback URL (a published Docker Desktop port) is accepted only for an x11 agent."""
+
+    OWN = frozenset({ipaddress.ip_address("192.168.1.50")})
+    TOKEN = "t" * 43
+
+    def problem(self, url, **kw):
+        with mock.patch.object(M, "host_addresses", return_value=self.OWN):
+            return M.world_url_problem(url, **kw)
+
+    def test_url_matrix(self):
+        for url in ("http://127.0.0.1:47801", "http://127.8.8.8:47801"):
+            self.assertTrue(self.problem(url), url)  # refused without the flag
+            self.assertIsNone(self.problem(url, allow_container=True), url)
+        for url in ("http://[::1]:47801", "http://0.0.0.0:47801", "http://[::ffff:127.0.0.1]:47801",
+                    "http://192.168.1.50:47801", "http://localhost:47801", "http://169.254.169.254:80",
+                    "http://8.8.8.8:47801", "http://[::]:47801"):
+            self.assertTrue(self.problem(url, allow_container=True), url)
+        self.assertIsNone(self.problem("http://192.168.1.60:47801", allow_container=True))  # unchanged
+
+    def test_config_flag_and_warning(self):
+        self.assertFalse(Config.from_env({}).world_container)
+        with self.assertLogs("claude_arms", "WARNING"):
+            cfg = Config.from_env({"ARMS_WORLD_CONTAINER": "1"})
+        self.assertTrue(cfg.world_container)
+        self.assertTrue(any("ARMS_WORLD_CONTAINER" in w for w in cfg.warnings))
+
+    def serve(self, name):
+        from claude_arms.backends.fake import FakeBackend
+        from claude_arms.guest import server as G
+        backend = FakeBackend()
+        backend.name = name
+        server = G.make_server(backend, self.TOKEN, "127.0.0.1", 0)
+        G.serve_in_thread(server)
+        self.addCleanup(lambda: (server.shutdown(), server.server_close()))
+        return server
+
+    def config(self, server, **extra):
+        env = {"ARMS_WORLD_URL": "http://127.0.0.1:%d" % server.server_address[1], "ARMS_WORLD_TOKEN": self.TOKEN,
+               "ARMS_WORLD_CONTAINER": "1"}
+        env.update(extra)
+        with self.assertLogs("claude_arms", "WARNING"):
+            return Config.from_env(env)
+
+    def test_win32_agent_behind_loopback_is_refused_everywhere(self):
+        from claude_arms.tools import Session, ToolError
+        server = self.serve("win32")
+        cfg = self.config(server)
+        with mock.patch.object(M, "host_addresses", return_value=self.OWN):
+            wm = WorldManager(cfg)
+            for call in (wm.backend, wm.start):
+                with self.assertRaises(BackendError) as cm:
+                    call()
+                self.assertIn("reports backend 'win32'", str(cm.exception))
+                self.assertIn("this PC's own desktop", str(cm.exception))
+            st = wm.status()
+            self.assertEqual(st["state"], "agent-error")
+            self.assertIn("win32", st["note"])
+            self.assertIsNone(wm._backend)
+            with tempfile.TemporaryDirectory() as d:
+                s = Session(self.config(server, ARMS_STATE_DIR=d), sleep=lambda t: None)
+                try:
+                    for tool in ("world_start", "screenshot"):
+                        try:
+                            s.call(tool, {})
+                        except ToolError as e:
+                            self.assertIn("win32", str(e), tool)
+                        else:
+                            self.fail(tool + " was not refused")
+                finally:
+                    s.close()
+
+    def test_x11_agent_is_accepted(self):
+        server = self.serve("x11")
+        with mock.patch.object(M, "host_addresses", return_value=self.OWN):
+            wm = WorldManager(self.config(server))
+            self.assertEqual(wm.status()["state"], "running")
+            self.assertIs(wm.backend(), wm._backend)
+            self.assertEqual(wm.start()["state"], "running")
+
+    def test_fake_agent_only_on_the_tests_only_path(self):
+        server = self.serve("fake")
+        cfg = self.config(server)
+        with mock.patch.object(M, "host_addresses", return_value=self.OWN):
+            with self.assertRaises(BackendError):
+                WorldManager(cfg).backend()
+            self.assertEqual(WorldManager(cfg, allow_loopback=True).status()["state"], "running")
+
+    def test_reconnect_checks_again(self):
+        server = self.serve("x11")
+        with mock.patch.object(M, "host_addresses", return_value=self.OWN):
+            wm = WorldManager(self.config(server))
+            wm.backend()
+            server.guest.backend.name = "win32"  # another agent took over the port
+            wm.backend()  # cached connection: no new probe
+            wm.drop()
+            with self.assertRaises(BackendError) as cm:
+                wm.backend()
+            self.assertIn("win32", str(cm.exception))
+
+    def test_cached_connection_is_reidentified_after_reverify_interval(self):
+        # A swap between two calls raises no connection error: the cache must not hide it for long.
+        server = self.serve("x11")
+        with mock.patch.object(M, "host_addresses", return_value=self.OWN):
+            wm = WorldManager(self.config(server))
+            wm.backend()
+            server.guest.backend.name = "win32"  # the container stopped, another agent took the port
+            wm.backend()  # within REVERIFY_S: cached
+            wm._verified_at -= M.REVERIFY_S + 1
+            with self.assertRaises(BackendError) as cm:
+                wm.backend()
+            self.assertIn("win32", str(cm.exception))
+            self.assertIsNone(wm._backend)
+
+    def test_non_loopback_url_is_not_checked(self):
+        # The identity check is for loopback URLs only; a VM on a private address is the existing flow.
+        self.assertIsNone(M.container_identity_problem("http://192.168.1.60:47801", {"backend": "win32"}))
+        self.assertTrue(M.container_identity_problem("http://127.0.0.1:47801", {"backend": "win32"}))
+        self.assertTrue(M.container_identity_problem("http://127.0.0.1:47801", {}))
+        self.assertTrue(M.container_identity_problem("http://127.0.0.1:47801", {"backend": ["x11"]}))
 
 
 if __name__ == "__main__":

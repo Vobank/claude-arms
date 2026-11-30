@@ -139,7 +139,8 @@ def r_info(g: "Guest", body: Dict) -> Dict:
     x, y = g.backend.cursor_pos()
     return {"agent": "claude-arms-guest", "version": __version__, "backend": g.backend.name,
             "boot_id": g.boot_id, "monitors": [m.to_dict() for m in g.backend.monitors()],
-            "cursor": [x, y], "dpi_awareness": getattr(g.backend, "dpi_mode", None)}
+            "cursor": [x, y], "dpi_awareness": getattr(g.backend, "dpi_mode", None),
+            "project_mount": (os.path.isdir("/project") if sys.platform != "win32" else None)}
 
 
 def r_capture(g: "Guest", body: Dict) -> Dict:
@@ -474,7 +475,7 @@ class GuestHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = False  # on Windows SO_REUSEADDR would let another process steal the port
     request_queue_size = 16
 
-    def __init__(self, addr: Tuple[str, int], guest: Guest) -> None:
+    def __init__(self, addr: Tuple[str, int], guest: Guest, advertise: Tuple[str, ...] = ()) -> None:
         self.guest = guest
         guest.server = self
         self._slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
@@ -489,6 +490,7 @@ class GuestHTTPServer(ThreadingHTTPServer):
         guest.allowed_hosts = {("%s:%d" % (hp, port)).lower()}
         if port == 80:
             guest.allowed_hosts.add(hp.lower())
+        guest.allowed_hosts.update(advertise)  # exact, already validated ip:port values (--advertise)
 
     def handle_error(self, request, client_address) -> None:
         """A client that went away (or was cut off by the request deadline) is routine, not a traceback on
@@ -609,10 +611,38 @@ def write_handshake(exchange: str, url: str, token: str, boot_id: str) -> str:
     return path
 
 
+MAX_ADVERTISE = 4
+
+
+def validate_advertise(value: str) -> str:
+    """``--advertise HOST:PORT``: one more exact ``Host`` header value the agent answers to (the loopback port a
+    container runtime publishes, ``127.0.0.1:47801``). An IP literal and a port only - never a name (a name
+    could be rebound) - and a loopback or private address: a public one would widen the DNS-rebinding defence
+    for nothing. Returns the lower-cased ``ip:port`` (``[ip]:port`` for IPv6)."""
+    text = (value or "").strip().lower()
+    host, sep, port_s = text.rpartition(":")
+    if not sep or not (port_s.isascii() and port_s.isdigit()) or not 1 <= int(port_s) <= 65535 or len(port_s) > 5:
+        raise ValueError("--advertise must be IP:PORT, e.g. 127.0.0.1:47801 (got %r)" % value)
+    if host.startswith("[") and host.endswith("]"):
+        host = host[1:-1]
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        raise ValueError("--advertise must use an IP address, not a host name (got %r)" % value)
+    if ip.is_unspecified or ip.is_multicast or not (ip.is_loopback or ip.is_private):
+        raise ValueError("--advertise %s is not a loopback or private address; it names the address the host "
+                         "uses to reach this agent through a published port, which is never a public one" % value)
+    hp = "[%s]" % ip if ip.version == 6 else str(ip)
+    return "%s:%d" % (hp, int(port_s))
+
+
 def make_server(backend: Backend, token: str, bind: str, port: int,
-                allow_os_shutdown: bool = False) -> GuestHTTPServer:
+                allow_os_shutdown: bool = False, advertise: Tuple[str, ...] = ()) -> GuestHTTPServer:
+    if len(advertise) > MAX_ADVERTISE:
+        raise ValueError("at most %d --advertise values" % MAX_ADVERTISE)
+    checked = tuple(validate_advertise(a) for a in advertise)
     guest = Guest(backend, token, allow_os_shutdown)
-    return GuestHTTPServer((validate_bind(bind), port), guest)
+    return GuestHTTPServer((validate_bind(bind), port), guest, checked)
 
 
 def serve_in_thread(server: GuestHTTPServer) -> threading.Thread:

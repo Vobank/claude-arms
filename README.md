@@ -31,10 +31,13 @@ Two terms used throughout:
    /plugin install arms@vobank-arms
    ```
 
-2. **Enable Windows Sandbox** once: open PowerShell as Administrator, run
+2. **Enable Windows Sandbox** (one-time; needs **administrator rights and one reboot**): open PowerShell as
+   Administrator, run
    `Enable-WindowsOptionalFeature -Online -FeatureName Containers-DisposableClientVM -All`, then reboot.
-3. **Ask Claude:** "open Notepad in the sandbox and type hello". It starts the world (`world_start`, 30-90 s) and
-   works there while you keep your own mouse and keyboard.
+   Not sure it worked? Run `python -m claude_arms doctor` (read-only check with exact fixes).
+3. **Ask Claude:** "open a Command Prompt in the world and type `echo hello from arms`, then take a screenshot".
+   It starts the world (`world_start`, 30-90 s) and works there while you keep your own mouse and keyboard.
+   (The 24H2 sandbox has no Notepad; Command Prompt and File Explorer are there.)
 
 > **Threat model in short.** Host control - Claude on your real desktop - is off by default. Once you allow it,
 > Claude can do there what you could do with your mouse and keyboard. The host guards (shells off-limits, no
@@ -67,6 +70,11 @@ is installed and finds 3.9+, otherwise `python` from PATH; elsewhere `bin/claude
 ## Parallel world setup
 
 ### Windows Sandbox (recommended)
+
+One sandbox per PC: the world has one owner session at a time (an ownership lock with a heartbeat). A second session
+is told "the world is in use by another session since HH:MM; call world_stop there or wait"; if the owner has been
+silent for more than 10 minutes the lock is taken over. The sandbox a session started is stopped automatically after
+`ARMS_WORLD_IDLE_STOP_MIN` idle minutes (default 30).
 
 Needs Windows 10/11 **Pro, Enterprise or Education** (not Home) and CPU virtualization enabled in BIOS/UEFI.
 One-time setup, as administrator:
@@ -114,6 +122,59 @@ then cross networks you do not control; a project's settings could set it as wel
 across public addresses) anyone on the same network segment can sniff the token and drive the world. Use a host-only
 or NAT network for the VM, or an SSH tunnel (`ssh -L`) and point `ARMS_WORLD_URL` at the tunnel's private end.
 
+### A Linux world (experimental)
+
+The guest agent can also drive a Linux desktop: `python3 -m claude_arms.guest --x11` inside a container or Linux VM
+that runs **Xvfb** (a virtual X server) and a small window manager. `claude_arms/backends/x11/` is a pure-stdlib X11
+client (GetImage screenshots, XTEST mouse and keyboard, EWMH window list and focus); the host connects with the same
+`ARMS_WORLD_URL` / `ARMS_WORLD_TOKEN_FILE` as above, to the container's own private IP (no `-p` port publishing).
+`--x11` is never chosen automatically and refuses to start outside a container unless `--x11-allow-real-display` is given (Linux VM with its own Xvfb). On Windows or macOS with Docker Desktop, set `ARMS_WORLD_CONTAINER=1` and
+publish the port on loopback only (`-p 127.0.0.1:47801:47801`, `--advertise`): the host then accepts
+`ARMS_WORLD_URL=http://127.0.0.1:47801` but refuses every call unless the agent behind it reports the X11 backend.
+UI element tools are Windows-only; use screenshots there. Dockerfile, start
+script and network setup: [docs/linux-world.md](docs/linux-world.md). Verified live in Docker (screenshots, windows,
+focus, mouse, keys, Unicode typing; the Docker Desktop loopback mode also from a Windows 11 host); the Dockerfile is not yet built in CI.
+
+### Show the world your project
+
+The world starts empty, so it cannot see what you (or autopilot) build. Give it the project:
+
+```
+world_start(project="C:\code\app")                       # snapshot (default)
+world_start(project="C:\code\app", project_mode="live")  # the real folder, read-only
+```
+
+- `snapshot` (default): arms makes a **filtered copy** in its state folder, maps that read-only at `C:\project`, and the
+  boot script copies it to `C:\work\project` (writable, discarded with the sandbox), so builds and dev servers run
+  **inside** the world; no host networking is needed. Left out, at any depth and in any letter case: files and
+  folders named `.env`, `.env.*`, `*.env`, `.envrc`, `*.pem`, `*.key`, `*.p8`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore`, `key.properties`, `id_rsa*`, `id_dsa*`, `id_ecdsa*`, `id_ed25519*`, `id_xmss*`, `*.ppk`, `*.kdbx`, `*.ovpn`, `.npmrc`, `.pypirc`, `.netrc`, `_netrc`, `.yarnrc.yml`, `.pgpass`, `.vault-token`, `.git-credentials`, `credentials.json`, `service-account*.json`, `.htpasswd`, `kubeconfig`, `*.kubeconfig`, `*.tfstate`, `*.tfstate.*`, `*.tfvars`, `*.tfvars.json`, `.env-*`, `credentials.toml`, `secrets.toml`, `.terraformrc`, `terraform.rc`, `.dockercfg`, `.s3cfg`, `.boto`, `local.settings.json`, `secring.gpg` (SSH public keys `id_*.pub` are kept); the folders `.ssh`, `.aws`, `.gnupg`, `.azure`, `.kube`, `.config`, `.docker`, `.gcloud`, `.password-store`, `login data`, `keychains` at any depth and `credentials`, `credential`, `cookies`, `vault` at the top level only (ordinary source folders like `src/cookies` are kept) (the whole
+  `.config`, so a repository's `.config/dotnet-tools.json` is left out too) and files named `credentials`, `credential`, `cookies`, `vault`, `login data`, `keychains` at any depth; names ending in a dot or a space (Windows would open `x.pem` for `x.pem.`) are skipped too, and files are opened by their exact `\\?\` path; 
+  symlinks, junctions and hard-linked files (skipped, never followed); `.git` at any depth, nested clones included (`project_git=true` keeps them, minus `hooks`, with every git config file rewritten to an allowlist: `core` basics, `extensions`, `remote.<name>.url`/`fetch`/`promisor`/`partialclonefilter`, `branch.<name>.remote`/`merge`, `submodule.<name>.path`/`url`/`active`/`branch`; every URL loses any userinfo, query and fragment, and a value joined over several lines, a value with whitespace (a submodule `path` may contain spaces) or control characters, or a URL that still looks like it holds part of a password, is dropped; at each git-dir root `hooks`, `logs` (reflogs can hold a `pull https://user:TOKEN@...`), `remotes`, `branches` and `FETCH_HEAD` are left out; `credential`, `http` (`extraheader`), `url.<base>.insteadOf`, `include`, `user`, `lfs`, core executables and everything else are dropped); and `node_modules`,
+  `.venv`, `venv`, `__pycache__`, `dist`, `build`, `target` (`project_include_deps=true` keeps them; run
+  `npm install` in the world). The reply counts what was left out. A project over 2 GB or 50,000 files (200,000 in
+  `.git` folders) is refused (pass a subfolder). The agent starts first and the copy into `C:\work\project` runs
+  after it: `world_start` waits for it within its timeout and `world_status` shows `project_copy` progress. The
+  snapshot is deleted on `world_stop` (kept, with the world lock, while the sandbox is still closing) and before the
+  next start.
+- `live`: maps the real folder read-only at `C:\project`. Nothing is ever mapped writable, but **every file is readable
+  inside the world, including secrets under other names**; the reply says so. (`readonly` / `copy` are accepted as
+  old names for `live` / `snapshot`.)
+- Refused: drive roots, your user profile folder (or a folder above it), any user's profile folder, `AppData`,
+  `Library`, `.config` and `.ssh` in a profile, `C:\Users\Public` and `Default`, `%APPDATA%` / `%LOCALAPPDATA%`,
+  system folders, a path through a credential folder, a folder that contains `.ssh`, `.aws`, `.gnupg`, `.azure`,
+  `.kube` (or another credential folder but `.config` / `.docker`) at its top level (a top-level `credentials`, `credential`, `cookies` or `vault` folder only for `live`; a snapshot leaves it out), UNC paths. In a remote/container
+  world `ARMS_WORLD_PROJECT` is not used (nor checked).
+- A remote/container world refuses `project=`: its mount is fixed when it starts, so mount the project yourself at
+  `docker run` (`-v <project>:/project:ro`).
+- `ARMS_WORLD_PROJECT` (and `ARMS_WORLD_PROJECT_MODE`) set a default; `world_status` (marked "default, not started"
+  until a world is started) and `doctor` show it, and `doctor` warns about `live`. The mapping
+  is fixed when the sandbox starts: to change it, `world_stop` and `world_start` again. Linux container: add
+  `-v <project>:/project:ro` to your `docker run` ([docs/linux-world.md](docs/linux-world.md)).
+
+Example flow for autopilot: `world_start(project=...)`, then in the world open a terminal and run
+`cd C:\work\project && npm install && npm run dev`, open the browser inside the world at `http://localhost:3000`,
+and `screenshot`.
+
 ### The real desktop (opt-in)
 
 Set **both** `ARMS_ALLOW_HOST=1` and `ARMS_TARGET=host` in the environment that starts Claude Code, then start
@@ -154,6 +215,7 @@ world by default" and "The human's own Allow". On the host, command shells and l
 | `world_status` | State of the world and the active target |
 | `world_start` | Start the parallel world and target it |
 | `world_stop` | Close the world (a sandbox is discarded) |
+| `doctor` | Read-only health check (also `python -m claude_arms doctor`): Python, Windows Sandbox, Docker, token/config, world owner, with exact fixes |
 | `set_target` | `world` or `host` (host only in a server started with `ARMS_ALLOW_HOST=1` and `ARMS_TARGET=host`, after you click Allow in the dialog) |
 | `record_recipe` / `stop_recipe` | Record Claude's own structural actions as a named recipe, then save it |
 | `run_recipe` | Replay a recipe (with `params`); world only unless `on_host: true` |
@@ -165,23 +227,37 @@ Actions return a fresh screenshot by default (`ARMS_AUTO_SCREENSHOT`). Coordinat
 
 `list_elements` reads the controls of the foreground window (or one given by `title`, `process` or `handle`) through
 Windows UI Automation: name, control type, automation id, rectangle and center in last-screenshot pixels, enabled
-and focused. Filter by `name` (substring), `control_type` (`Button`, `Edit`, `MenuItem` ...) and `automation_id`;
-the output is capped (`limit` <= 200, `max_depth` <= 25, at most 4000 elements walked) and every query has a hard
-time limit (`timeout_ms`, default 4 s), so a hung app cannot stall the server. `click_element` finds one element by
-such a query and clicks the center of its rectangle through the ordinary `click` path - consent, the host shell
-rule, the taskbar rules, fail-safe corners, human yield and the rate limit apply unchanged; nothing is invoked or
-set through UI Automation. Element names are untrusted screen text (cleaned and labelled), password fields are
-listed without their name, field values are never read, and the elements of the consent window, Windows' security
-prompts (UAC, credentials, lock screen) and - on the host - shells and launchers are not listed at all; windows of
-other programs owned by the listed one (a credential prompt owned by a browser) are left out and counted, and on the
-host minimized, hidden, off-screen or fully transparent windows are not read and secret-looking names are hidden before
-the filters run. Every listed element with a UI Automation RuntimeId has an `id` (one without a RuntimeId gets none and cannot be clicked; the id is its runtime id plus a keyed hash of its type, automation id, name and class, so that
-the shifted positions of list boxes and tabs cannot redirect it): pass it to `click_element` and the click goes only
-to that very element, or is refused if it is gone or changed; an `index` needs `expected_name`, and a search by name
-or type that was cut short by errors, time, the element budget or depth never clicks (an `id` or `index` click names
-its element exactly: only errors, time and the budget refuse it). A click only goes ahead if the window at that point
-is the listed window itself, or - for an element that lives in it - one of its own popups (an owned window, a combo box drop-down or a menu), and just before it UI Automation is asked which element is at that point (`ElementFromPoint`): it must be the target, or inside it with only passive Text / Image elements on the way (a tab's own close button, a link inside a paragraph, any Button / Hyperlink / Group on the path refuses and says to click that element directly; for an editable combo box click its inner Edit or drop-down Button), so a sibling control, a web modal or a cookie banner over a still-listed element refuses the click (no answer refuses too; the world's agent does the same check); a name / index click on an element without a RuntimeId is refused. Standard library only (raw ctypes COM calls to `IUIAutomation`), in the world and on the host. Details:
-[SECURITY.md](SECURITY.md#defenses) ("UI elements").
+and focused. Filter by `name` (substring), `control_type` (`Button`, `Edit`, `MenuItem` ...) and `automation_id`.
+
+- **Limits.** The output is capped (`limit` <= 200, `max_depth` <= 25, at most 4000 elements walked) and every query
+  has a hard time limit (`timeout_ms`, default 4 s), so a hung app cannot stall the server.
+- **Clicking.** `click_element` finds one element by such a query and clicks the center of its rectangle through the
+  ordinary `click` path - consent, the host shell rule, the taskbar rules, fail-safe corners, human yield and the
+  rate limit apply unchanged; nothing is invoked or set through UI Automation.
+- **What is hidden.** Element names are untrusted screen text (cleaned and labelled), password fields are listed
+  without their name, field values are never read, and the elements of the consent window, Windows' security prompts
+  (UAC, credentials, lock screen) and - on the host - shells and launchers are not listed at all. Windows of other
+  programs owned by the listed one (a credential prompt owned by a browser) are left out and counted. On the host,
+  minimized, hidden, off-screen or fully transparent windows are not read and secret-looking names are hidden before
+  the filters run.
+- **Ids.** Every listed element with a UI Automation RuntimeId has an `id` (one without a RuntimeId gets none and
+  cannot be clicked; the id is its runtime id plus a keyed hash of its type, automation id, name and class, so that
+  the shifted positions of list boxes and tabs cannot redirect it). Pass it to `click_element` and the click goes
+  only to that very element, or is refused if it is gone or changed.
+- **Searches.** An `index` needs `expected_name`, and a search by name or type that was cut short by errors, time, the
+  element budget or depth never clicks (an `id` or `index` click names its element exactly: only errors, time and
+  the budget refuse it).
+- **Point check.** A click only goes ahead if the window at that point is the listed window itself, or - for an
+  element that lives in it - one of its own popups (an owned window, a combo box drop-down or a menu). Just before
+  the click UI Automation is asked which element is at that point (`ElementFromPoint`): it must be the target, or
+  inside it with only passive Text / Image elements on the way. A tab's own close button, a link inside a
+  paragraph, or any Button / Hyperlink / Group on the path refuses and says to click that element directly (for an
+  editable combo box click its inner Edit or drop-down Button). So a sibling control, a web modal or a cookie
+  banner over a still-listed element refuses the click (no answer refuses too; the world's agent does the same
+  check), and a name / index click on an element without a RuntimeId is refused.
+- **Implementation.** Standard library only (raw ctypes COM calls to `IUIAutomation`), in the world and on the host.
+
+Details: [SECURITY.md](SECURITY.md#defenses) ("UI elements").
 
 ### Recipes
 
@@ -225,8 +301,10 @@ Environment variables, read when the MCP server starts. Out-of-range numbers are
 | `ARMS_AUDIT_SCREENSHOTS` | `0` | Also save screenshots next to the log |
 | `ARMS_WORLD_URL` | empty | Guest agent URL (VM mode): `http://<vm-ip>:<port>` on a private network; host names, loopback, link-local, public and this PC's own addresses are refused |
 | `ARMS_WORLD_ALLOW_PUBLIC` | `0` | **Dangerous.** Let `ARMS_WORLD_URL` be a public (non-private) address; the token is sent there |
+| `ARMS_WORLD_CONTAINER` | `0` | Let `ARMS_WORLD_URL` be an IPv4 loopback address (Docker Desktop's published port for the Linux world); every call is refused unless the agent behind it reports the `x11` backend |
 | `ARMS_WORLD_TOKEN` / `ARMS_WORLD_TOKEN_FILE` | empty | Guest agent token, or the absolute path of a file containing only it (validated, see above) |
 | `ARMS_WORLD_START_TIMEOUT` | `180` | Seconds to wait for the world (10-1800) |
+| `ARMS_WORLD_IDLE_STOP_MIN` | `30` | Stop the sandbox this session started after N minutes without an arms tool call (0 = never) |
 | `ARMS_SANDBOX_MEMORY_MB` | `4096` | Sandbox memory (1024-65536) |
 | `ARMS_SANDBOX_VGPU` | `0` | Enable vGPU in the sandbox |
 | `ARMS_GUEST_PORT` | `47801` | Guest agent port (1024-65535) |
@@ -299,7 +377,8 @@ value is reported in `world_status` and the default is used instead.
   was checked on a real PC: a 2560x1440 screenshot is scaled to 1280x720 in about
   0.08 s and coordinates map correctly; `claude --plugin-dir . mcp list` shows the server Connected.
 - Windows only for host and sandbox. No macOS/Linux host backend (the guest agent can still serve a Windows VM
-  from any machine).
+  from any machine). A Linux *world* (Xvfb in a container / VM, `--x11`) is experimental (verified live in Docker, see
+  [docs/linux-world.md](docs/linux-world.md)).
 - Windows Home has no Windows Sandbox; use a VM.
 - Windows Sandbox has network access, and runs one instance at a time.
 - Heuristics (secrets, human activity) reduce risk; they do not remove it.
@@ -318,7 +397,7 @@ value is reported in `world_status` and the default is used instead.
 python -m unittest discover -s tests -t .
 ```
 
-520 tests, fake backends only (nothing touches the real mouse, keyboard or power state, and no real dialog is
+686 tests, fake backends only (the X11 backend against a fake X server over a socketpair; nothing touches the real mouse, keyboard or power state, and no real dialog is
 shown). CI runs them on Windows and Ubuntu with Python 3.9 and 3.13; the tests that need Windows (Windows Sandbox
 preparation, the `.cmd` launcher) skip themselves on Ubuntu.
 
@@ -344,6 +423,16 @@ preparation, the `.cmd` launcher) skip themselves on Ubuntu.
 - **World does not start**: read `boot.log` and `guest.log` in `<state dir>\world\exchange`;
   the Microsoft Store Python cannot be shared with the sandbox.
 - **Refused to type text**: it looked like a secret; type it yourself, or set `ARMS_ALLOW_SECRETS=1`.
+
+## Releasing
+
+1. Bump `version` in `.claude-plugin/plugin.json`.
+2. In `CHANGELOG.md` rename `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD` (and add a fresh empty `[Unreleased]`).
+3. Commit, then create a signed tag: `git tag -s vX.Y.Z -m "vX.Y.Z"`.
+4. Push the tag: `git push origin vX.Y.Z`.
+
+The `release` workflow then runs the tests, checks that the tag equals the plugin version and that the changelog has
+the section, builds the plugin zip with `SHA256SUMS`, and publishes a GitHub Release with that section as notes.
 
 ## Also by Vobank
 

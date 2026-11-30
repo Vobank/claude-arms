@@ -358,7 +358,11 @@ class Config:
     world_token: str = ""
     world_token_error: Optional[str] = None  # why ARMS_WORLD_TOKEN(_FILE) was not used
     world_allow_public: bool = False  # ARMS_WORLD_ALLOW_PUBLIC: ARMS_WORLD_URL may be a non-private address
+    world_container: bool = False  # ARMS_WORLD_CONTAINER: ARMS_WORLD_URL may be 127.x (a published container port)
     world_start_timeout: int = 180
+    world_project: str = ""  # ARMS_WORLD_PROJECT: default project folder shown to a Windows Sandbox world
+    world_project_mode: str = "snapshot"  # ARMS_WORLD_PROJECT_MODE: snapshot | live
+    world_idle_stop_min: int = 30  # ARMS_WORLD_IDLE_STOP_MIN: stop the sandbox this started after N idle minutes (0 = never)
     sandbox_memory_mb: int = 4096
     sandbox_vgpu: bool = False
     guest_port: int = 47801
@@ -393,6 +397,13 @@ class Config:
                  "token is sent there. Unset it unless you set it yourself on purpose.")
             log.warning("%s", w)
             warnings.append(w)
+        container = _bool(env, "ARMS_WORLD_CONTAINER", False)
+        if container:
+            w = ("ARMS_WORLD_CONTAINER=1: ARMS_WORLD_URL may be a loopback address (127.x), the published port of a "
+                 "Docker Desktop container. Every call is refused unless the agent behind it reports the 'x11' "
+                 "backend. Unset it unless you run the Linux world in a container on this PC on purpose.")
+            log.warning("%s", w)
+            warnings.append(w)
         target = env.get("ARMS_TARGET", "world").strip().lower() or "world"
         hotkey = DEFAULT_HOTKEY
         if "ARMS_FAILSAFE_HOTKEY" in env:
@@ -422,7 +433,11 @@ class Config:
             world_token=token,
             world_token_error=token_error,
             world_allow_public=allow_public,
+            world_container=container,
             world_start_timeout=_int(env, "ARMS_WORLD_START_TIMEOUT", 180, 10, 1800),
+            world_project=env.get("ARMS_WORLD_PROJECT", "").strip(),
+            world_project_mode=env.get("ARMS_WORLD_PROJECT_MODE", "snapshot").strip().lower() or "snapshot",
+            world_idle_stop_min=_int(env, "ARMS_WORLD_IDLE_STOP_MIN", 30, 0, 10080),
             sandbox_memory_mb=_int(env, "ARMS_SANDBOX_MEMORY_MB", 4096, 1024, 65536),
             sandbox_vgpu=_bool(env, "ARMS_SANDBOX_VGPU", False),
             guest_port=_int(env, "ARMS_GUEST_PORT", 47801, 1024, 65535),

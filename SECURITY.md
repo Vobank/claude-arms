@@ -709,6 +709,94 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
   tails are read as a bounded tail (never the whole file), capped at 400 characters, labelled, and a log larger
   than 5 MB is reported as possibly flooded.
 
+## Showing the world a project
+
+`world_start(project=...)` / `ARMS_WORLD_PROJECT` has two modes. Both map a folder into Windows Sandbox at
+`C:\project` with `ReadOnly=true` (a test checks the generated `.wsb`); only the exchange folder is writable, so the
+guest agent cannot write back to the host.
+
+- `snapshot` (default): the host first copies the project into its state folder in one walk, leaving out (names
+  compared case-insensitively, at every depth) files and folders named `.env`, `.env.*`, `*.env`, `.envrc`, `*.pem`, `*.key`, `*.p8`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore`, `key.properties`, `id_rsa*`, `id_dsa*`, `id_ecdsa*`, `id_ed25519*`, `id_xmss*`, `*.ppk`, `*.kdbx`, `*.ovpn`, `.npmrc`, `.pypirc`, `.netrc`, `_netrc`, `.yarnrc.yml`, `.pgpass`, `.vault-token`, `.git-credentials`, `credentials.json`, `service-account*.json`, `.htpasswd`, `kubeconfig`, `*.kubeconfig`, `*.tfstate`, `*.tfstate.*`, `*.tfvars`, `*.tfvars.json`, `.env-*`, `credentials.toml`, `secrets.toml`, `.terraformrc`, `terraform.rc`, `.dockercfg`, `.s3cfg`, `.boto`, `local.settings.json`, `secring.gpg` (`id_*.pub` public keys
+  are kept); the folders `.ssh`, `.aws`, `.gnupg`, `.azure`, `.kube`, `.config`, `.docker`, `.gcloud`, `.password-store`, `login data`, `keychains` at any depth and `credentials`, `credential`, `cookies`, `vault` at the top level only (ordinary source folders like `src/cookies` are kept) (the whole `.config`) and files named `credentials`, `credential`, `cookies`, `vault`, `login data`, `keychains` at any depth; names ending in a dot or a space (Windows would open `x.pem` for `x.pem.`) are skipped too, and files are opened by their exact `\\?\` path; the walk is claude-arms' own (os.scandir): each folder is re-checked when entered and after it is listed (same file id, not a reparse point), so a folder swapped for a junction after the check is skipped, and every opened file must be the one listed (same file id), so a swap during the folder's copy is caught too; symlinks,
+  junctions and other reparse points (skipped, never followed; files are opened without following links and
+  re-checked after opening); hard-linked files (`st_nlink > 1`, checked on `lstat` and again on the open handle: a
+  hard link can be a second name of a secret elsewhere on the disk; local `git clone`s hard-link their objects, so
+  such objects are skipped too); `.git` at any depth, nested clones included (`project_git=true` keeps them, minus `hooks`, with every git config file rewritten to an allowlist: `core` basics, `extensions`, `remote.<name>.url`/`fetch`/`promisor`/`partialclonefilter`, `branch.<name>.remote`/`merge`, `submodule.<name>.path`/`url`/`active`/`branch`; every URL loses any userinfo, query and fragment, and a value joined over several lines, a value with whitespace (a submodule `path` may contain spaces) or control characters, or a URL that still looks like it holds part of a password, is dropped; at each git-dir root `hooks`, `logs` (reflogs can hold a `pull https://user:TOKEN@...`), `remotes`, `branches` and `FETCH_HEAD` are left out; `credential`, `http` (`extraheader`), `url.<base>.insteadOf`, `include`, `user`, `lfs`, core executables and everything else are dropped); and dependency/build folders (`node_modules`, `.venv`, `venv`,
+  `__pycache__`, `dist`, `build`, `target`). It maps THAT copy, so the world never sees the real folder or those
+  secrets. Each file's size is checked against the remaining budget before it is opened, it is copied in 1 MB
+  chunks and the copy stops if the file grows past the budget; over 2 GB, 50,000 project files or 200,000 `.git`
+  files is refused and the partial copy removed. The snapshot is deleted (through its extended-length path, so names like `nul` and paths over 260 characters go too) on `world_stop` once the sandbox has closed
+  (a failed delete is reported) and before the next start. Inside the sandbox the boot script starts the agent
+  first and then copies the snapshot to `C:\work\project`, writing its progress to `project-copy.json` in the
+  exchange folder; the host reads that file like every other guest-written file (bounded, re-validated, cleaned).
+  Secrets under other names (a `config.json` with a token) are still copied: show the world a clean folder.
+- `live`: maps the real folder read-only, unfiltered; every file, secrets included, is readable inside the world
+  (which has network access). Only on explicit `project_mode="live"`; the reply warns about it.
+
+The project path is resolved first (junctions at every level, 8.3 short names, trailing dots) and all checks run on the result; a project that is, contains or lies under claude-arms' state folder is refused. Refused as the project in both modes: drive roots, UNC paths, the user profile folder and anything above it, system
+and program folders, any user's profile folder and its `AppData`, `Library`, `.config` and `.ssh`, `C:\Users\Public`
+and `Default`, `%APPDATA%` / `%LOCALAPPDATA%`, a path containing a credential folder (`.ssh`, `.aws`, `.gnupg`,
+`.azure`, `.kube`, ...), and a folder with one of those at its top level (with a top-level `credentials`, `credential`, `cookies` or `vault` folder only in `live` mode: a snapshot leaves it out). The Linux container mount (`-v <p>:/project:ro`) is yours to add and is not
+filtered at all.
+
+## The Linux world (X11 in a container)
+
+The experimental Linux world (`claude_arms/backends/x11/`, [docs/linux-world.md](docs/linux-world.md)) uses the same
+host-side protections as any remote world - token, private non-own address, untrusted-text handling - and adds:
+
+- **The container or VM is the boundary.** The agent drives only the X display named by `$DISPLAY` inside it: an
+  Xvfb with no access to the host's screen, input devices, clipboard or audio. Nothing of the host's own X / Wayland
+  session is mounted (the documented `docker run` mounts one folder for the token and log). A container shares the
+  host kernel, so it is weaker than a VM: for untrusted content use a Linux VM or a hardened runtime (gVisor,
+  Kata). The documented run drops all capabilities, sets `no-new-privileges`, a read-only root file system, a
+  process and memory limit, and runs everything as an unprivileged user.
+- **The display is private to the container.** Xvfb runs with `-nolisten tcp` (unix socket only) and a fresh
+  16-byte MIT-MAGIC-COOKIE-1 per container start in a 0600 Xauthority file; the client sends the cookie that
+  matches the display (FamilyLocal for this host name, the server's address for TCP, or FamilyWild) and nothing
+  else.
+- **No accidental use on a real Linux desktop.** The guest never picks the X11 backend by itself: off Windows it
+  refuses to start without `--x11` (or `--fake`), and `--x11` refuses to start outside a container (`/.dockerenv`,
+  `/run/.containerenv`, `container` env or a container cgroup) unless `--x11-allow-real-display` is given (for a Linux
+  VM with its own Xvfb; never on your own desktop session), a best-effort guard against operator mistakes, not a security boundary (the markers and env can be set by the
+  operator); WSL / WSLg is not treated as a container (WSLg draws on the real Windows desktop), because on a Linux workstation `$DISPLAY` is the user's real
+  session; `--x11` with `--fake` is refused too. The host MCP server never uses the X11 backend (host control stays
+  Win32 only, behind the consent window).
+- **No power-off.** `world_stop` only disconnects from a remote world, and `Guest.shutdown_soon` powers an OS off
+  only inside Windows Sandbox (both the environment and the process token must be `WDAGUtilityAccount`; off Windows
+  the token check always fails). `tests/test_x11.py` checks that an OS shutdown request to an X11 guest never calls
+  `subprocess.Popen` (mocked).
+- **Same agent hardening.** The X11 guest is the same HTTP server: bearer token, `Host` header pinned to the bound
+  address (with a published port the exact `127.0.0.1:PORT` is allowed explicitly through `--advertise`, see the container
+  mode below), one interface, body and connection limits, one action
+  at a time. Window titles, class and process names come from the world (`_NET_WM_NAME`, `WM_CLASS`,
+  `/proc/<pid>/comm` of a client-supplied `_NET_WM_PID`) and are treated as untrusted text by the host like every
+  other world answer.
+- **Docker Desktop: container mode (`ARMS_WORLD_CONTAINER=1`).** Container addresses are not routable from a
+  Windows / macOS host, so the agent's port is published on the host's loopback (`-p 127.0.0.1:47801:47801`; never
+  without `127.0.0.1`, which would listen on all interfaces) and the agent is started with `--advertise
+  127.0.0.1:47801`, which adds exactly that `ip:port` to its allowed `Host` values (IP literals only, loopback or
+  private, at most four; refused without `--x11` / `--fake`, so a Windows agent is never reachable this way;
+  forwarded by `--supervise`). On the host the opt-in lets `ARMS_WORLD_URL` be an IPv4 `127.0.0.0/8` literal and
+  nothing else: `::1`, `0.0.0.0`, the PC's own addresses, host names, link-local and public addresses stay refused,
+  and a startup warning is shown. Since a loopback address could also be an agent on this very PC (the real
+  desktop without the consent dialog), `WorldManager` asks the agent's `/v1/info` before any action and refuses
+  `world_start`, `world_status` and every tool unless `backend` is `x11` (`fake` only on the tests-only loopback
+  path); the answer is cached and re-checked every 10 s in container mode (and after a reconnect). The bearer token is sent
+  before the backend identity has been checked, so point `ARMS_WORLD_URL` only at the agent you started; a local attacker
+  on the same machine is out of scope. This protects against accidents
+  and misconfiguration - a stray local `--supervise` agent, a wrong port, a settings file that sets the URL. It does
+  not stop a malicious local process: anything that already runs as you can do what you can do (the threat model
+  above).
+  The Linux VM setup remains the stronger boundary.
+- **Keyboard map changes stay inside the world.** Typing a character the keyboard map lacks binds it to a spare
+  keycode with `ChangeKeyboardMapping` and unbinds it afterwards (also when typing is aborted); this changes only the
+  Xvfb's map.
+
+Limits: the X11 client was tested against a fake X server only; a malicious X server inside a compromised world can
+answer anything, but it can only reach the guest agent (a reply is capped at 256 MB, a request has an overall 30 s
+deadline and skips at most 10000 unrelated events or packets while it waits, and malformed data ends the request with
+an error), never the host directly.
+
 ## Residual risk
 
 Prompt injection cannot be fully prevented. Host control, once allowed, lets Claude do what you could do with your

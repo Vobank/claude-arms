@@ -6,6 +6,70 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Added (show the world your project)
+- `world_start(project=<folder>, project_mode="snapshot"|"live", project_git, project_include_deps)` and
+  `ARMS_WORLD_PROJECT` / `ARMS_WORLD_PROJECT_MODE`. Default `snapshot`: a filtered copy (left out at any depth, any
+  case: `.env`, `.env.*`, `*.env`, `.envrc`, `*.pem`, `*.key`, `*.p8`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore`, `key.properties`, `id_rsa*`, `id_dsa*`, `id_ecdsa*`, `id_ed25519*`, `id_xmss*`, `*.ppk`, `*.kdbx`, `*.ovpn`, `.npmrc`, `.pypirc`, `.netrc`, `_netrc`, `.yarnrc.yml`, `.pgpass`, `.vault-token`, `.git-credentials`, `credentials.json`, `service-account*.json`, `.htpasswd`, `kubeconfig`, `*.kubeconfig`, `*.tfstate`, `*.tfstate.*`, `*.tfvars`, `*.tfvars.json`, `.env-*`, `credentials.toml`, `secrets.toml`, `.terraformrc`, `terraform.rc`, `.dockercfg`, `.s3cfg`, `.boto`, `local.settings.json`, `secring.gpg` (`id_*.pub` kept); the folders `.ssh`, `.aws`, `.gnupg`, `.azure`, `.kube`, `.config`, `.docker`, `.gcloud`, `.password-store`, `login data`, `keychains` at any depth and `credentials`, `credential`, `cookies`, `vault` at the top level only (ordinary source folders like `src/cookies` are kept); links, junctions and hard links; names ending in a dot or space; `.git` at any depth, nested clones included (`project_git=true` keeps them, minus `hooks`, with every git config file rewritten to an allowlist: `core` basics, `extensions`, `remote.<name>.url`/`fetch`/`promisor`/`partialclonefilter`, `branch.<name>.remote`/`merge`, `submodule.<name>.path`/`url`/`active`/`branch`; every URL loses any userinfo, query and fragment, and a value joined over several lines, a value with whitespace (a submodule `path` may contain spaces) or control characters, or a URL that still looks like it holds part of a password, is dropped; at each git-dir root `hooks`, `logs` (reflogs can hold a `pull https://user:TOKEN@...`), `remotes`, `branches` and `FETCH_HEAD` are left out; `credential`, `http` (`extraheader`), `url.<base>.insteadOf`, `include`, `user`, `lfs`, core executables and everything else are dropped); `node_modules`/`.venv`/`venv`/`__pycache__`/`dist`/`build`/`target`; sizes checked before
+  reading, chunked copy; refused over 2 GB / 50,000 files / 200,000 `.git` files) is mapped read-only at
+  `C:\project` and copied by the boot script, after the agent has started, to `C:\work\project` (`world_start`
+  waits for it, `world_status` shows `project_copy`), so builds and dev servers run inside the world; deleted on
+  `world_stop` once the sandbox has closed. `live` maps the real folder read-only and
+  warns that its secrets are readable. Drive roots, profile folders (any user's) and their `AppData` / `Library` /
+  `.config` / `.ssh`, `C:\Users\Public`, system folders and credential folders are refused. `world_status` shows the project (the `ARMS_WORLD_PROJECT` default marked "not started" until a world is
+  started), `doctor` checks it like `world_start` does and warns about `live`; a remote/container world refuses
+  `project=` (mount `-v <project>:/project:ro` at `docker run`); the Linux world reports whether `/project` exists
+  (`-v <project>:/project:ro`, docs/linux-world.md).
+
+### Added (shared world, doctor, first run)
+- World ownership lock (`world/owner.json`: session id, pid, since, heartbeat refreshed every 30 s): a second session
+  gets "the world is in use by another session since HH:MM; call world_stop there or wait" from `world_start`,
+  `world_stop` and every world tool; a lock silent for more than 10 min is taken over.
+- Idle auto-stop: `ARMS_WORLD_IDLE_STOP_MIN` (default 30, 0 = never) stops the sandbox this session started after that
+  many minutes without an arms tool call (same guarded stop as `world_stop`); a world it did not start is never
+  stopped. Session exit releases the lock and leaves the sandbox as it is.
+- `python -m claude_arms doctor` and MCP tool `doctor`: read-only green/red check (Python, Windows Sandbox feature,
+  Docker, token/config files, state folder, world owner) with exact fixes; never enables anything.
+- Tests: tests/test_world_lock.py (fakes only).
+
+### Changed (docs)
+- README quickstart: the first prompt now uses Command Prompt (the 24H2 sandbox has no Notepad) and says up front
+  that enabling Windows Sandbox needs admin rights and one reboot; mirrored in README.ru.md. The ~900-word UI
+  elements paragraph is split into bullets (meaning unchanged).
+
+### Added (Linux world in Docker Desktop, experimental)
+- X11 hardening: setup keycode range validated, per-request reply caps, 30 s deadline per request (connection dropped
+  on expiry); guest `--x11` refuses to start outside a container unless `--x11-allow-real-display`.
+- docs/linux-world.md: loopback mode verified live from Windows 11 + Docker Desktop 29.9; PowerShell `docker run`
+  block, Git Bash path note, LF for `arms-world.sh` (`.gitattributes`), Linux-only steps marked, xterm with DejaVu font.
+- `ARMS_WORLD_CONTAINER=1` (startup warning): `ARMS_WORLD_URL` may be an IPv4 loopback literal (127.0.0.0/8), the
+  published port of a Docker Desktop container. Nothing else is relaxed. A loopback world must prove it is not this
+  PC: `WorldManager` refuses `world_start`, `world_status` and every tool unless the agent's `/v1/info` reports
+  backend `x11` (checked per connection and again after a reconnect).
+- Guest `--advertise IP:PORT` (repeatable, max 4): extra exact `Host` header values for a published port; IP
+  literals only, loopback or private; refused without `--x11` / `--fake`; forwarded by `--supervise`.
+  `arms-world.sh` reads `ARMS_ADVERTISE`. docs/linux-world.md: "Windows or macOS host (Docker Desktop)".
+
+### Added (Linux world, experimental; 686 tests)
+- `claude_arms/backends/x11/`: a minimal pure-stdlib X11 protocol client and backend for a Linux world - DISPLAY
+  parsing (unix socket, abstract socket, TCP), MIT-MAGIC-COOKIE-1 from `$XAUTHORITY`, connection setup, `GetImage`
+  (ZPixmap, in bands, LSB/MSB, 16/24/32 bpp) scaled with 2x2 supersampling and encoded by `png.py` with a pointer
+  arrow, XTEST `FakeInput` for move / click / drag / wheel / keys, keysym mapping for key names and typed text
+  (spare-keycode binding for characters the map lacks, restored afterwards), EWMH window list / focus / foreground
+  with a `QueryTree` fallback when there is no window manager.
+- Guest: `python -m claude_arms.guest --x11`; off Windows the guest refuses to start without `--x11` or `--fake`.
+- `docs/linux-world.md`: Dockerfile (Debian slim + Xvfb + openbox + the guest), start script, network setup without
+  port publishing, lifecycle. README section; SECURITY.md "The Linux world" (isolation model).
+- `tests/test_x11.py` + `tests/fakex.py`: encoding/decoding against byte fixtures written from the X11/XTEST specs,
+  a fake X server over a socketpair, parity with the `Backend` interface and `FakeBackend`, the guest HTTP API on
+  top of the X11 backend.
+- First live run (Docker Desktop, Debian bookworm + Xvfb + openbox, host side over the real HTTP protocol from a
+  second container): screenshots, window list, focus, move / click / drag / wheel, keys and Unicode typing work. Found
+  and fixed in the documented start script: xterm started before openbox owned the display stayed unmapped (empty
+  `_NET_CLIENT_LIST`) - apps now start once `_NET_SUPPORTING_WM_CHECK` is set; the C locale made xterm drop every
+  typed character outside Latin-1 - `LANG=C.UTF-8`; a wheel over the empty desktop switched to another of openbox's
+  four desktops - one desktop. The X11 window list now also marks `active` (exactly `_NET_ACTIVE_WINDOW`), like the
+  Windows guest.
+
 ### Fixed (recipes, live run in Windows Sandbox)
 - No typing or key step of a recipe could be recorded or replayed in the world: the world backend did not report the
   foreground window, so it was always "unknown" (fail closed). It now comes from the guest's window list (the one
