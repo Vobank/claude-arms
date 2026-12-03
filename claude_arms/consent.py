@@ -127,6 +127,17 @@ def weakened_settings(cfg) -> List[str]:
         out.append("ARMS_AUDIT_SCREENSHOTS=1: screenshots of your real desktop are saved to disk%s." % where)
     if not getattr(cfg, "auto_screenshot", True):
         out.append("ARMS_AUTO_SCREENSHOT=0: Claude does not see the result of each action unless it asks.")
+    # Where each came from when it was the family profile (~/.claude/vobank.conf), not this session's environment:
+    # that file is global and outlives the session, so the human must know to look there.
+    src = dict(getattr(cfg, "profile_sources", ()) or ())
+    host = [k for k in ("ARMS_ALLOW_HOST", "ARMS_TARGET") if k in src]
+    if host:
+        out.insert(0, "%s set in the family profile (%s), not in this session's environment." % (
+            " and ".join(host), ", ".join(src[k] for k in host)))
+    for i, line in enumerate(out):
+        name = re.match(r"ARMS_[A-Z_]+", line)
+        if name and name.group() in src:
+            out[i] = line + " [from %s]" % src[name.group()]
     return out
 
 
@@ -172,7 +183,8 @@ def consent_text(folder: str, hotkey: str, corner: bool = True, weakened: Sequen
         "and see its screen.\n\n"
         "Project folder:\n%s\n\n"
         "Host control was turned on by the settings ARMS_ALLOW_HOST=1 and ARMS_TARGET=host. A project's own "
-        "settings can set these too, so click Allow only if YOU set them and expect Claude to use your desktop "
+        "settings or the family profile (vobank.conf) can set these too, so click Allow only if YOU set them and "
+        "expect Claude to use your desktop "
         "now.\n\n"
         "%s"
         "Allow = allow it until this MCP server stops, the screen is locked, or Claude has not used your desktop "

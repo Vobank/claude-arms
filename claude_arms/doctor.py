@@ -41,8 +41,11 @@ def run_checks(env: Optional[Mapping[str, str]] = None, platform: Optional[str] 
                version: Optional[Tuple[int, int]] = None,
                sandbox_exe: Optional[Callable[[], Optional[str]]] = None,
                docker: Optional[Callable[[], Tuple[Optional[str], str]]] = None,
-               clock: Callable[[], float] = time.time) -> List[Check]:
-    cfg = Config.from_env(env)  # env None: the real environment over the family profile (vobank.conf)
+               clock: Callable[[], float] = time.time, cfg: Optional[Config] = None) -> List[Check]:
+    """The checks. *cfg*: the configuration a running server uses (the doctor tool), so the report shows what this
+    session runs with even if vobank.conf changed since; None: read it now (env None: the real environment over the
+    family profile, vobank.conf)."""
+    cfg = cfg or Config.from_env(env)
     env = os.environ if env is None else env
     platform = sys.platform if platform is None else platform
     version = tuple(sys.version_info[:2]) if version is None else version  # type: ignore[assignment]

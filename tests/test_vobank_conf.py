@@ -95,6 +95,38 @@ class LoaderTests(unittest.TestCase):
         self.assertEqual(prof.values, {})
         self.assertTrue(any("symbolic link" in n for n in prof.notes), prof.notes)
 
+    def test_review_strictness(self):
+        # Non-ASCII keys never map to a variable ("allow_ſecrets".upper() is "ALLOW_SECRETS")
+        self.write("[fresh-web]\nallow_ſrivate = 1\nregion = de-DE\n")
+        prof = self.load()
+        self.assertEqual(prof.values, {"FW_REGION": "de-DE"})
+        # inline comments; section names in any case; a key ends at the first "=" or ":" (line numbers too)
+        self.write("[FRESH-WEB]\nregion = de-DE   # German\nrender: off ; no JS\n[fresh-web]\nallow_private: a=b\n")
+        prof = self.load()
+        self.assertEqual(prof.values, {"FW_REGION": "de-DE", "FW_RENDER": "off", "FW_ALLOW_PRIVATE": "a=b"})
+        self.assertEqual(prof.sources["FW_ALLOW_PRIVATE"], "vobank.conf:5")
+        # a defaults section would apply to every product: the file is refused
+        self.write("[\x00defaults]\nallow_private = 1\n[fresh-web]\n")
+        prof = self.load()
+        self.assertEqual(prof.values, {})
+        self.assertTrue(any("defaults section" in n for n in prof.notes), prof.notes)
+        # a relative CLAUDE_CONFIG_DIR would make the current folder (a repository) the profile's place
+        self.assertIsNone(vobank_conf.profile_path({"CLAUDE_CONFIG_DIR": "."}))
+        prof = vobank_conf.load("fresh-web", "FW_", KNOWN, WEAK, {"CLAUDE_CONFIG_DIR": "cfg"})
+        self.assertEqual(prof.values, {})
+        self.assertTrue(any("relative" in n for n in prof.notes), prof.notes)
+        # a directory in the file's place is not read
+        (self.dir / "vobank.conf").unlink()
+        (self.dir / "vobank.conf").mkdir()
+        prof = self.load()
+        self.assertEqual(prof.values, {})
+        self.assertTrue(prof.notes, "a directory named vobank.conf gets a note")
+
+    def test_what_the_file_decides_excludes_the_environment(self):
+        self.write("[fresh-web]\nregion = de-DE\nrender = off\n")
+        prof = self.load()
+        self.assertEqual(prof.from_file({"FW_RENDER": "auto"}), {"FW_REGION": "vobank.conf:2"})
+
     @unittest.skipIf(sys.platform.startswith("win"), "POSIX permissions")
     def test_weakening_keys_need_a_file_only_the_user_can_write(self):
         p = self.write("[fresh-web]\nallow_private = 1\nregion = de-DE\n")
@@ -119,6 +151,27 @@ class ConfigTests(unittest.TestCase):
             self.assertTrue(any("vobank.conf" in w and "nonsense" in w for w in c.warnings), c.warnings)
             self.assertTrue(any("looks like a secret" in w for w in c.warnings), c.warnings)
             self.assertFalse(any("abc" in w for w in c.warnings))
+
+    def test_every_profile_key_can_be_set_env_names_the_true_source_and_consent_shows_it(self):
+        from claude_arms import consent
+        with tempfile.TemporaryDirectory() as d:
+            env = {"CLAUDE_CONFIG_DIR": d}
+            keys = sorted(k[len("ARMS_"):].lower() for k in PROFILE_KEYS)
+            Path(d, "vobank.conf").write_text("[arms]\n" + "".join("%s = 1\n" % k for k in keys), encoding="utf-8")
+            prof = vobank_conf.load("arms", "ARMS_", PROFILE_KEYS, PROFILE_WEAKENING, env)
+            self.assertEqual(set(prof.values), set(PROFILE_KEYS), prof.notes)  # failsafe_hotkey, allow_secrets too
+            Path(d, "vobank.conf").write_text("[arms]\nallow_host = 1\ntarget = host\nyield_to_human = 0\n"
+                                              "allow_secrets = 1\n", encoding="utf-8")
+            prof = vobank_conf.load("arms", "ARMS_", PROFILE_KEYS, PROFILE_WEAKENING, env)
+            c = Config.from_env({"ARMS_ALLOW_SECRETS": "1"}, prof)
+            src = dict(c.profile_sources)
+            self.assertNotIn("ARMS_ALLOW_SECRETS", src)  # the environment set it: the file is not blamed
+            lines = consent.weakened_settings(c)
+            self.assertTrue(lines[0].startswith("ARMS_ALLOW_HOST and ARMS_TARGET set in the family profile"), lines)
+            self.assertTrue(any(l.startswith("ARMS_YIELD_TO_HUMAN=0") and l.endswith("[from vobank.conf:4]")
+                                for l in lines), lines)
+            self.assertTrue(any(l.startswith("ARMS_ALLOW_SECRETS=1") and "[from" not in l for l in lines), lines)
+            self.assertIn("family profile (vobank.conf)", consent.consent_text("/p", "ctrl+alt+end", True, lines))
 
     def test_explicit_env_reads_no_profile(self):
         c = Config.from_env({"CLAUDE_CONFIG_DIR": "/nonexistent"})

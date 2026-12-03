@@ -396,6 +396,7 @@ class Config:
             if profile is None:
                 profile = vobank_conf.load("arms", "ARMS_", PROFILE_KEYS, PROFILE_WEAKENING, env)
         prof = profile or vobank_conf.Profile()
+        own = prof.from_file(env)  # what the file decides: an environment variable that is set always wins
         env = prof.merged(env)
         warnings: List[str] = ["vobank.conf: " + n for n in prof.notes]
         state_warnings: List[str] = []
@@ -468,5 +469,5 @@ class Config:
             guest_bind=env.get("ARMS_GUEST_BIND", "auto").strip() or "auto",
             warnings=warnings,
             profile_path=str(prof.path or ""),
-            profile_sources=tuple((k, prof.sources[k]) for k in sorted(prof.sources) if k in prof.values),
+            profile_sources=tuple(sorted(own.items())),
         )
