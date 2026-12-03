@@ -15,6 +15,19 @@ from dataclasses import dataclass, field
 from typing import List, Mapping, Optional, Sequence, Tuple
 
 from . import keys as K
+from . import vobank_conf
+
+# The variables the family profile's [arms] section may set (key = name without ARMS_, lower case). Tokens are secrets:
+# environment or token file only. Nearly everything in arms guards the host, so nearly every key counts as weakening:
+# honoured only from a file no other user can write (POSIX), and every one that is set shows in the doctor and, for
+# host control, in the consent window (consent.weakened_settings).
+PROFILE_KEYS = frozenset("ARMS_" + k for k in """ALLOW_HOST ALLOW_HOST_SHELL ALLOW_SECRETS AUDIT_LOG AUDIT_SCREENSHOTS
+    AUTO_SCREENSHOT CONSENT_IDLE_MINUTES DRAW_CURSOR FAILSAFE_CORNER FAILSAFE_HOTKEY GUEST_BIND GUEST_PORT MAX_SIDE
+    RATE_BURST RATE_LIMIT SANDBOX_MEMORY_MB SANDBOX_VGPU SETTLE_MS STATE_DIR TARGET WORLD_ALLOW_PUBLIC WORLD_CONTAINER
+    WORLD_IDLE_STOP_MIN WORLD_PROJECT WORLD_PROJECT_MODE WORLD_START_TIMEOUT WORLD_URL YIELD_TO_HUMAN""".split())
+PROFILE_SAFE = frozenset("ARMS_" + k for k in """AUTO_SCREENSHOT DRAW_CURSOR MAX_SIDE SETTLE_MS WORLD_IDLE_STOP_MIN
+    WORLD_START_TIMEOUT SANDBOX_MEMORY_MB""".split())
+PROFILE_WEAKENING = PROFILE_KEYS - PROFILE_SAFE
 
 log = logging.getLogger("claude_arms")
 
@@ -369,11 +382,22 @@ class Config:
     guest_bind: str = "auto"
     extra: dict = field(default_factory=dict)
     warnings: List[str] = field(default_factory=list)  # shown in world_status and logged at startup
+    # From the family profile (vobank.conf, see vobank_conf.py): its path and the variables it set (name, "vobank.conf:3")
+    profile_path: str = ""
+    profile_sources: Tuple[Tuple[str, str], ...] = ()
 
     @classmethod
-    def from_env(cls, env: Optional[Mapping[str, str]] = None) -> "Config":
-        env = os.environ if env is None else env
-        warnings: List[str] = []
+    def from_env(cls, env: Optional[Mapping[str, str]] = None,
+                 profile: Optional["vobank_conf.Profile"] = None) -> "Config":
+        """Environment variables over the family profile (vobank.conf) over the defaults. With *env* given (tests,
+        the guest) the profile is read only when *profile* is given too; what it ignored goes to ``warnings``."""
+        if env is None:
+            env = os.environ
+            if profile is None:
+                profile = vobank_conf.load("arms", "ARMS_", PROFILE_KEYS, PROFILE_WEAKENING, env)
+        prof = profile or vobank_conf.Profile()
+        env = prof.merged(env)
+        warnings: List[str] = ["vobank.conf: " + n for n in prof.notes]
         state_warnings: List[str] = []
         state_dir, audit_log = choose_state_paths(env, state_warnings)
         for w in state_warnings:
@@ -443,4 +467,6 @@ class Config:
             guest_port=_int(env, "ARMS_GUEST_PORT", 47801, 1024, 65535),
             guest_bind=env.get("ARMS_GUEST_BIND", "auto").strip() or "auto",
             warnings=warnings,
+            profile_path=str(prof.path or ""),
+            profile_sources=tuple((k, prof.sources[k]) for k in sorted(prof.sources) if k in prof.values),
         )

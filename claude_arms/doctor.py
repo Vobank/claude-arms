@@ -13,7 +13,7 @@ import sys
 import time
 from typing import Callable, List, Mapping, Optional, Tuple
 
-from .config import Config, read_token_file
+from .config import PROFILE_WEAKENING, Config, read_token_file
 from .world import sandbox as SB
 from .world.lock import WorldLock
 
@@ -42,6 +42,7 @@ def run_checks(env: Optional[Mapping[str, str]] = None, platform: Optional[str] 
                sandbox_exe: Optional[Callable[[], Optional[str]]] = None,
                docker: Optional[Callable[[], Tuple[Optional[str], str]]] = None,
                clock: Callable[[], float] = time.time) -> List[Check]:
+    cfg = Config.from_env(env)  # env None: the real environment over the family profile (vobank.conf)
     env = os.environ if env is None else env
     platform = sys.platform if platform is None else platform
     version = tuple(sys.version_info[:2]) if version is None else version  # type: ignore[assignment]
@@ -52,7 +53,15 @@ def run_checks(env: Optional[Mapping[str, str]] = None, platform: Optional[str] 
     else:
         out.append(("fail", "Python", "%d.%d is too old" % version, "install Python 3.9 or newer from python.org"))
 
-    cfg = Config.from_env(env)
+    src = dict(cfg.profile_sources)
+    if src:
+        weak = sorted(k for k in src if k in PROFILE_WEAKENING)
+        out.append(("warn" if weak else "ok", "Profile", "%s sets %s" % (cfg.profile_path, ", ".join(
+            "%s (%s)" % (k, v) for k, v in src.items()))[:300],
+                    ("WEAKENED from the profile: %s - check that you want them" % ", ".join(weak)) if weak else ""))
+    else:
+        out.append(("ok", "Profile", "nothing set from %s (optional; environment variables win)"
+                    % (cfg.profile_path or "vobank.conf"), ""))
     on_win = platform.startswith("win")
     if on_win:
         exe = (sandbox_exe or SB.sandbox_exe)()

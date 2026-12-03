@@ -310,6 +310,14 @@ Environment variables, read when the MCP server starts. Out-of-range numbers are
 | `ARMS_GUEST_PORT` | `47801` | Guest agent port (1024-65535) |
 | `ARMS_GUEST_BIND` | `auto` | Interface IP the guest agent binds to |
 
+The same settings can live in the Vobank family profile, `~/.claude/vobank.conf` (`$CLAUDE_CONFIG_DIR/vobank.conf`),
+section `[arms]`; a key is the variable without `ARMS_`, in lower case (`max_side = 900`). An environment variable always
+wins over the file. Tokens stay in the environment or the token file. Every key except the purely visual or timing ones
+(`max_side`, `settle_ms`, `draw_cursor`, `auto_screenshot`, `world_start_timeout`, `world_idle_stop_min`,
+`sandbox_memory_mb`) can weaken safety: on Linux/macOS it is taken from the file only when no other user can write it
+(Windows has no such check), and `doctor` (`python -m claude_arms doctor`) warns about each one the file sets. Host control still needs your
+**Allow** in the consent window, which lists every weakened setting.
+
 ## Safety
 
 - Parallel world by default; the real desktop needs `ARMS_ALLOW_HOST=1` and `ARMS_TARGET=host` set by you

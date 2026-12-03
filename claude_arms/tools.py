@@ -1520,7 +1520,7 @@ class Session:
 
     def t_doctor(self, args: Dict) -> List[Dict]:
         from . import doctor
-        return [text_block(doctor.render(doctor.run_checks(os.environ)))]
+        return [text_block(doctor.render(doctor.run_checks()))]
 
     def t_world_stop(self, args: Dict) -> List[Dict]:
         self.views.pop("world", None)

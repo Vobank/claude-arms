@@ -8,6 +8,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Added
 
+#### The Vobank family profile
+- `~/.claude/vobank.conf` (`$CLAUDE_CONFIG_DIR/vobank.conf`), section `[arms]`, sets the same options as the `ARMS_*`
+  variables (`max_side = 900` is `ARMS_MAX_SIDE`); environment variables win; tokens stay in the environment or the
+  token file. Every key that can weaken safety (all but the visual and timing ones) is honoured only from a file no
+  other user can write (POSIX) and is named in a `doctor` warning; host control still needs Allow in the consent
+  window. A broken, linked or oversized file is ignored as a whole. The loader `claude_arms/vobank_conf.py` is
+  byte-identical to fresh-web's (a test checks it when both are checked out side by side).
+
 #### Show the world your project
 - `world_start(project=<folder>, project_mode="snapshot"|"live", project_git, project_include_deps)` and
   `ARMS_WORLD_PROJECT` / `ARMS_WORLD_PROJECT_MODE`. Default `snapshot`: a filtered copy (left out at any depth, any
