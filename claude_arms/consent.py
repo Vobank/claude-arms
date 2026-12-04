@@ -130,14 +130,14 @@ def weakened_settings(cfg) -> List[str]:
     # Where each came from when it was the family profile (~/.claude/vobank.conf), not this session's environment:
     # that file is global and outlives the session, so the human must know to look there.
     src = dict(getattr(cfg, "profile_sources", ()) or ())
+    for i, line in enumerate(out):
+        names = [n for n in re.findall(r"ARMS_[A-Z_]+", line.split(":", 1)[0]) if n in src]  # "A / B raised: ..."
+        if names:
+            out[i] = line + " [from %s]" % ", ".join(src[n] for n in names)
     host = [k for k in ("ARMS_ALLOW_HOST", "ARMS_TARGET") if k in src]
     if host:
         out.insert(0, "%s set in the family profile (%s), not in this session's environment." % (
             " and ".join(host), ", ".join(src[k] for k in host)))
-    for i, line in enumerate(out):
-        name = re.match(r"ARMS_[A-Z_]+", line)
-        if name and name.group() in src:
-            out[i] = line + " [from %s]" % src[name.group()]
     return out
 
 

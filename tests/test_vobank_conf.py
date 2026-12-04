@@ -122,6 +122,33 @@ class LoaderTests(unittest.TestCase):
         self.assertEqual(prof.values, {})
         self.assertTrue(prof.notes, "a directory named vobank.conf gets a note")
 
+    def test_verification_round(self):
+        # the Kelvin sign lower-cases to "k": a non-ASCII key never maps, even to a real variable
+        self.write("[fresh-web]\nrendKr = off\nrenderK = off\n")
+        self.assertEqual(self.load().values, {})
+        # a header with a comment counts for line numbers; continuation lines are not keys
+        self.write("[fresh-web]   # mine\nregion = de-DE\n  continued\nrender = off\n")
+        prof = self.load()
+        self.assertNotIn("FW_REGION", prof.values)  # its value has a line break (continuation): refused
+        self.assertTrue(any(n.startswith("vobank.conf:2:") and "line break" in n for n in prof.notes), prof.notes)
+        self.assertEqual(prof.sources.get("FW_RENDER"), "vobank.conf:4")
+        # a [DEFAULT] section is reported, not silently dropped
+        self.write("[DEFAULT]\nregion = de-DE\n[fresh-web]\n")
+        prof = self.load()
+        self.assertEqual(prof.values, {})
+        self.assertTrue(any("[DEFAULT]" in n for n in prof.notes), prof.notes)
+        # control characters in a key are never echoed
+        self.write("[fresh-web]\nx\x1b[2J = 1\n")
+        prof = self.load()
+        self.assertFalse(any("\x1b" in n for n in prof.notes), prof.notes)
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "POSIX FIFOs")
+    def test_a_fifo_does_not_block(self):
+        os.mkfifo(self.dir / "vobank.conf")
+        prof = self.load()  # would block forever without O_NONBLOCK
+        self.assertEqual(prof.values, {})
+        self.assertTrue(any("not a regular file" in n for n in prof.notes), prof.notes)
+
     def test_what_the_file_decides_excludes_the_environment(self):
         self.write("[fresh-web]\nregion = de-DE\nrender = off\n")
         prof = self.load()
@@ -172,6 +199,17 @@ class ConfigTests(unittest.TestCase):
                                 for l in lines), lines)
             self.assertTrue(any(l.startswith("ARMS_ALLOW_SECRETS=1") and "[from" not in l for l in lines), lines)
             self.assertIn("family profile (vobank.conf)", consent.consent_text("/p", "ctrl+alt+end", True, lines))
+
+    def test_consent_marks_any_setting_named_on_the_line(self):
+        from claude_arms import consent
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "vobank.conf").write_text("[arms]\nallow_host = 1\nrate_burst = 50\n", encoding="utf-8")
+            prof = vobank_conf.load("arms", "ARMS_", PROFILE_KEYS, PROFILE_WEAKENING, {"CLAUDE_CONFIG_DIR": d})
+            lines = consent.weakened_settings(Config.from_env({}, prof))
+            self.assertEqual(lines[0], "ARMS_ALLOW_HOST set in the family profile (vobank.conf:2), not in this "
+                                       "session's environment.")
+            self.assertTrue(any(l.startswith("ARMS_RATE_LIMIT / ARMS_RATE_BURST raised") and
+                                l.endswith("[from vobank.conf:3]") for l in lines), lines)
 
     def test_explicit_env_reads_no_profile(self):
         c = Config.from_env({"CLAUDE_CONFIG_DIR": "/nonexistent"})

@@ -398,7 +398,7 @@ class Config:
         prof = profile or vobank_conf.Profile()
         own = prof.from_file(env)  # what the file decides: an environment variable that is set always wins
         env = prof.merged(env)
-        warnings: List[str] = ["vobank.conf: " + n for n in prof.notes]
+        warnings: List[str] = []
         state_warnings: List[str] = []
         state_dir, audit_log = choose_state_paths(env, state_warnings)
         for w in state_warnings:
@@ -467,7 +467,7 @@ class Config:
             sandbox_vgpu=_bool(env, "ARMS_SANDBOX_VGPU", False),
             guest_port=_int(env, "ARMS_GUEST_PORT", 47801, 1024, 65535),
             guest_bind=env.get("ARMS_GUEST_BIND", "auto").strip() or "auto",
-            warnings=warnings,
+            warnings=warnings + ["vobank.conf: " + n for n in prof.notes],  # after the product's own warnings
             profile_path=str(prof.path or ""),
             profile_sources=tuple(sorted(own.items())),
         )
