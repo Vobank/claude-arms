@@ -31,10 +31,10 @@ def _git_mode(path):
 
 class LauncherModeTest(unittest.TestCase):
     def test_sh_launcher_is_executable_in_git(self):
-        mode = _git_mode("bin/claude-arms")
+        mode = _git_mode("launcher/claude-arms")
         if mode is None:
             self.skipTest("not a git checkout")
-        self.assertEqual(mode, "100755", "run: git update-index --chmod=+x bin/claude-arms")
+        self.assertEqual(mode, "100755", "run: git update-index --chmod=+x launcher/claude-arms")
 
 
 class PlantedCodeTest(unittest.TestCase):
@@ -76,20 +76,20 @@ class PlantedCodeTest(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("sh"), "needs a POSIX sh")
     def test_sh_launcher_ignores_the_working_directory(self):
-        self.run_launcher([shutil.which("sh"), os.path.join(ROOT, "bin", "claude-arms")])
+        self.run_launcher([shutil.which("sh"), os.path.join(ROOT, "launcher", "claude-arms")])
 
     @unittest.skipUnless(sys.platform == "win32", "Windows launcher")
     def test_cmd_launcher_ignores_the_working_directory(self):
-        self.run_launcher(["cmd", "/d", "/c", os.path.join(ROOT, "bin", "claude-arms.cmd")])
+        self.run_launcher(["cmd", "/d", "/c", os.path.join(ROOT, "launcher", "claude-arms.cmd")])
 
     @unittest.skipUnless(shutil.which("sh"), "needs a POSIX sh")
     def test_sh_launcher_ignores_an_injected_pythonpath(self):
-        self.run_launcher([shutil.which("sh"), os.path.join(ROOT, "bin", "claude-arms")],
+        self.run_launcher([shutil.which("sh"), os.path.join(ROOT, "launcher", "claude-arms")],
                           pythonpath=self.planted_pythonpath())
 
     @unittest.skipUnless(sys.platform == "win32", "Windows launcher")
     def test_cmd_launcher_ignores_an_injected_pythonpath(self):
-        self.run_launcher(["cmd", "/d", "/c", os.path.join(ROOT, "bin", "claude-arms.cmd")],
+        self.run_launcher(["cmd", "/d", "/c", os.path.join(ROOT, "launcher", "claude-arms.cmd")],
                           pythonpath=self.planted_pythonpath())
 
 
@@ -98,7 +98,7 @@ class LauncherFlagsTest(unittest.TestCase):
     (only then does it trust ARMS_LAUNCH_CWD, which the launchers always overwrite)."""
 
     def read(self, name):
-        with open(os.path.join(ROOT, "bin", name), encoding="utf-8") as f:
+        with open(os.path.join(ROOT, "launcher", name), encoding="utf-8") as f:
             return [ln for ln in f.read().splitlines() if not ln.lstrip().startswith(("#", "rem "))]
 
     def test_python_runs_isolated_from_python_variables(self):

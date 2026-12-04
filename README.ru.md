@@ -63,11 +63,11 @@ Claude использует свой экран. Настоящий рабочи
 
 ```
 git clone https://github.com/Vobank/claude-arms
-claude mcp add arms -- <путь>/claude-arms/bin/claude-arms
+claude mcp add arms -- <путь>/claude-arms/launcher/claude-arms
 ```
 
-Нужен Python 3.9+. В Windows лаунчер (`bin/claude-arms.cmd`) берёт Python Launcher `py -3`, если он установлен
-и находит 3.9+, иначе `python` из PATH; в других системах `bin/claude-arms` пробует `python3`, затем `python`.
+Нужен Python 3.9+. В Windows лаунчер (`launcher/claude-arms.cmd`) берёт Python Launcher `py -3`, если он установлен
+и находит 3.9+, иначе `python` из PATH; в других системах `launcher/claude-arms` пробует `python3`, затем `python`.
 Ничего устанавливать через pip не нужно.
 
 ## Настройка параллельного мира

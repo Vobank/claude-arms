@@ -23,10 +23,10 @@ A partir de um clone:
 
 ```
 git clone https://github.com/Vobank/claude-arms
-claude mcp add arms -- <path>/claude-arms/bin/claude-arms
+claude mcp add arms -- <path>/claude-arms/launcher/claude-arms
 ```
 
-Requer Python 3.9+. No Windows o inicializador tenta primeiro `py -3` e depois `python`; em outros sistemas `bin/claude-arms` tenta `python3` e depois `python`. Nada para instalar com pip.
+Requer Python 3.9+. No Windows o inicializador tenta primeiro `py -3` e depois `python`; em outros sistemas `launcher/claude-arms` tenta `python3` e depois `python`. Nada para instalar com pip.
 
 ## Configuração do mundo paralelo
 

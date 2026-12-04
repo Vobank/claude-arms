@@ -23,10 +23,10 @@
 
 ```
 git clone https://github.com/Vobank/claude-arms
-claude mcp add arms -- <path>/claude-arms/bin/claude-arms
+claude mcp add arms -- <path>/claude-arms/launcher/claude-arms
 ```
 
-Python 3.9+ が必要です。Windows ではランチャーがまず `py -3` を試し、次に `python` を試します。それ以外では `bin/claude-arms` が `python3`、次に `python` を試します。pip でインストールするものはありません。
+Python 3.9+ が必要です。Windows ではランチャーがまず `py -3` を試し、次に `python` を試します。それ以外では `launcher/claude-arms` が `python3`、次に `python` を試します。pip でインストールするものはありません。
 
 ## 並行世界のセットアップ
 

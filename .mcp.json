@@ -1,7 +1,7 @@
 {
   "mcpServers": {
     "arms": {
-      "command": "${CLAUDE_PLUGIN_ROOT}/bin/claude-arms"
+      "command": "${CLAUDE_PLUGIN_ROOT}/launcher/claude-arms"
     }
   }
 }

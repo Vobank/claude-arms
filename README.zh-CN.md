@@ -23,10 +23,10 @@
 
 ```
 git clone https://github.com/Vobank/claude-arms
-claude mcp add arms -- <path>/claude-arms/bin/claude-arms
+claude mcp add arms -- <path>/claude-arms/launcher/claude-arms
 ```
 
-需要 PATH 中有 Python 3.9+。在 Windows 上，启动器先尝试 `py -3`，再尝试 `python`；其他系统上 `bin/claude-arms` 先尝试 `python3`，再尝试 `python`。无需 pip 安装任何东西。
+需要 PATH 中有 Python 3.9+。在 Windows 上，启动器先尝试 `py -3`，再尝试 `python`；其他系统上 `launcher/claude-arms` 先尝试 `python3`，再尝试 `python`。无需 pip 安装任何东西。
 
 ## 平行世界配置
 

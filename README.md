@@ -60,11 +60,11 @@ The plugin install is in the [Quickstart](#quickstart). From a clone instead:
 
 ```
 git clone https://github.com/Vobank/claude-arms
-claude mcp add arms -- <path>/claude-arms/bin/claude-arms
+claude mcp add arms -- <path>/claude-arms/launcher/claude-arms
 ```
 
-Requires Python 3.9+. On Windows the launcher (`bin/claude-arms.cmd`) uses the Python launcher `py -3` if it
-is installed and finds 3.9+, otherwise `python` from PATH; elsewhere `bin/claude-arms` tries `python3`, then
+Requires Python 3.9+. On Windows the launcher (`launcher/claude-arms.cmd`) uses the Python launcher `py -3` if it
+is installed and finds 3.9+, otherwise `python` from PATH; elsewhere `launcher/claude-arms` tries `python3`, then
 `python`. Nothing to pip-install.
 
 ## Parallel world setup

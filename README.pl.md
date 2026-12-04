@@ -23,10 +23,10 @@ Z klonu:
 
 ```
 git clone https://github.com/Vobank/claude-arms
-claude mcp add arms -- <path>/claude-arms/bin/claude-arms
+claude mcp add arms -- <path>/claude-arms/launcher/claude-arms
 ```
 
-Wymaga Pythona 3.9+. W Windows launcher próbuje najpierw `py -3`, potem `python`; gdzie indziej `bin/claude-arms` próbuje `python3`, potem `python`. Nic do instalowania przez pip.
+Wymaga Pythona 3.9+. W Windows launcher próbuje najpierw `py -3`, potem `python`; gdzie indziej `launcher/claude-arms` próbuje `python3`, potem `python`. Nic do instalowania przez pip.
 
 ## Konfiguracja równoległego świata
 

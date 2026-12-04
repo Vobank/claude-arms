@@ -23,10 +23,10 @@
 
 ```
 git clone https://github.com/Vobank/claude-arms
-claude mcp add arms -- <path>/claude-arms/bin/claude-arms
+claude mcp add arms -- <path>/claude-arms/launcher/claude-arms
 ```
 
-Python 3.9+가 필요합니다. Windows에서는 런처가 먼저 `py -3`을 시도하고 그다음 `python`을 시도하며, 그 외 환경에서는 `bin/claude-arms`가 `python3`, 그다음 `python`을 시도합니다. pip로 설치할 것은 없습니다.
+Python 3.9+가 필요합니다. Windows에서는 런처가 먼저 `py -3`을 시도하고 그다음 `python`을 시도하며, 그 외 환경에서는 `launcher/claude-arms`가 `python3`, 그다음 `python`을 시도합니다. pip로 설치할 것은 없습니다.
 
 ## 병렬 세계 설정
 

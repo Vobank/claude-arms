@@ -23,10 +23,10 @@ Bir klondan:
 
 ```
 git clone https://github.com/Vobank/claude-arms
-claude mcp add arms -- <path>/claude-arms/bin/claude-arms
+claude mcp add arms -- <path>/claude-arms/launcher/claude-arms
 ```
 
-Python 3.9+ gerekir. Windows'ta başlatıcı önce `py -3`'ü, sonra `python`'u dener; diğer sistemlerde `bin/claude-arms` önce `python3`'ü, sonra `python`'u dener. pip ile kurulacak bir şey yok.
+Python 3.9+ gerekir. Windows'ta başlatıcı önce `py -3`'ü, sonra `python`'u dener; diğer sistemlerde `launcher/claude-arms` önce `python3`'ü, sonra `python`'u dener. pip ile kurulacak bir şey yok.
 
 ## Paralel dünya kurulumu
 

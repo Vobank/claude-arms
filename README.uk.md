@@ -23,10 +23,10 @@
 
 ```
 git clone https://github.com/Vobank/claude-arms
-claude mcp add arms -- <path>/claude-arms/bin/claude-arms
+claude mcp add arms -- <path>/claude-arms/launcher/claude-arms
 ```
 
-Потрібен Python 3.9+. У Windows лаунчер спочатку пробує `py -3`, потім `python`; в інших системах `bin/claude-arms` пробує `python3`, потім `python`. Нічого встановлювати через pip не треба.
+Потрібен Python 3.9+. У Windows лаунчер спочатку пробує `py -3`, потім `python`; в інших системах `launcher/claude-arms` пробує `python3`, потім `python`. Нічого встановлювати через pip не треба.
 
 ## Налаштування паралельного світу
 
