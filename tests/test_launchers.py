@@ -1,4 +1,4 @@
-"""The launchers in bin/: executable in git, and immune to code planted in the working directory or injected
+"""The launchers in launcher/: executable in git, and immune to code planted in the working directory or injected
 through PYTHONPATH.
 
 Claude Code starts the MCP server with the user's project as the working directory. ``python -m``

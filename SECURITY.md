@@ -485,7 +485,7 @@ makes `world_stop` ask for an agent-only stop (the test asserts `os=False`), and
   world call, without quoting the file. The handshake token from `guest.json` is checked the same way. Limit:
   a file that holds nothing but a token-shaped secret (a bare API key) passes this check; the destination
   check on `ARMS_WORLD_URL` below is the second line of defence.
-- **Launchers** (`bin/`): they change into the plugin folder before `python -E -s -m claude_arms`, so modules
+- **Launchers** (`launcher/`): they change into the plugin folder before `python -E -s -m claude_arms`, so modules
   planted in the working directory are never imported, and neither `PYTHONPATH`/`PYTHONSTARTUP`/other
   `PYTHON*` variables (which a repository's `.claude/settings.json` `env` can set, e.g. to load a
   `sitecustomize.py`) nor the user site-packages are honoured (`tests/test_launchers.py`). **Which
