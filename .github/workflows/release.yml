@@ -30,11 +30,10 @@ jobs:
     strategy:
       fail-fast: true
       matrix:
-        os: [windows-latest, ubuntu-latest]
+        # Windows only: arms drives Windows (UI Automation, Windows Sandbox, Windows paths); its tests of those parts
+        # need Windows and were never meant to run elsewhere
+        os: [windows-latest]
         python-version: ["3.9", "3.13"]
-        exclude:   # no Python 3.9 build for ubuntu-latest (Ubuntu 26.04); 3.9 runs on the other systems
-          - os: ubuntu-latest
-            python-version: "3.9"
     steps:
       - uses: actions/checkout@v6
         with:
