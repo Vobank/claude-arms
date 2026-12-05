@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-05
+
+First public release.
+
 ### Changed (launcher folder)
 - The launchers moved from `bin/` to `launcher/` (`launcher/claude-arms`, `launcher/claude-arms.cmd`): claude.ai refuses a
   plugin with files in `bin/` (`claude plugin validate --strict` now says so). The plugin itself starts the server
@@ -363,8 +367,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   `--allow-os-shutdown`. MCP server: deep nesting, empty batches and non-finite numbers are handled cleanly; host
   backend start-up errors are clear tool errors and the startup log reports the real host state.
 
-## [0.1.0] - 2026-11-21
-
 ### Added
 - MCP server `arms` (Python 3.9+, standard library only) with 14 tools: `screenshot`, `click`, `move`, `drag`,
   `scroll`, `type_text`, `press_keys`, `list_windows`, `focus_window`, `wait`, `world_status`, `world_start`,
@@ -388,4 +390,5 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ### Known limitations
 - Tested with the fake backend and unit tests; a live Windows Sandbox run is pending.
 
+[Unreleased]: https://github.com/Vobank/claude-arms/compare/v0.1.0...HEAD
 [0.1.0]: https://github.com/Vobank/claude-arms/releases/tag/v0.1.0
