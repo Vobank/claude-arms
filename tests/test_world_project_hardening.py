@@ -870,10 +870,17 @@ class ThirdReviewTest(unittest.TestCase):
         real_lstat = os.lstat
         calls = []
 
+        def moved():   # not os.path.lexists: on Python 3.9-3.11 it calls the patched os.lstat (endless recursion)
+            try:
+                real_lstat(victim + "-old")
+                return True
+            except OSError:
+                return False
+
         def lstat(p, *a, **k):
             if str(p).lower().endswith("\\victim\\a.txt"):
                 calls.append(p)
-            if len(calls) == 2 and not os.path.lexists(victim + "-old"):
+            if len(calls) == 2 and not moved():
                 os.rename(victim, victim + "-old")
                 _winapi.CreateJunction(outside, victim)
             return real_lstat(p, *a, **k)
