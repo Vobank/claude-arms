@@ -24,6 +24,9 @@ jobs:
       matrix:
         os: [windows-latest, ubuntu-latest]
         python-version: ["3.9", "3.13"]
+        exclude:   # no Python 3.9 build for ubuntu-latest (Ubuntu 26.04); 3.9 runs on the other systems
+          - os: ubuntu-latest
+            python-version: "3.9"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
