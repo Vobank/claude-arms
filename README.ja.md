@@ -1,6 +1,6 @@
 # claude-arms
 
-[English](README.md) | [Русский](README.ru.md) | [简体中文](README.zh-CN.md) | [Español](README.es.md) | [Português (Brasil)](README.pt-BR.md) | [Deutsch](README.de.md) | [Français](README.fr.md) | [**日本語**](README.ja.md) | [한국어](README.ko.md) | [Türkçe](README.tr.md) | [Polski](README.pl.md) | [Українська](README.uk.md)
+[English](README.md) | [Deutsch](README.de.md) | [Français](README.fr.md) | [Español](README.es.md) | [Português (Brasil)](README.pt-BR.md) | [**日本語**](README.ja.md) | [简体中文](README.zh-CN.md) | [한국어](README.ko.md) | [Polski](README.pl.md) | [Türkçe](README.tr.md) | [Русский](README.ru.md) | [Українська](README.uk.md)
 
 **Windows 上の Claude Code に手と目を。** Claude にスクリーンショット、マウス、キーボード、ウィンドウ操作を提供する MCP サーバー（Claude Code プラグイン `arms`）です。デフォルトでは Claude は**並行世界**、つまり使い捨ての独立した Windows デスクトップで作業するため、あなたは自分のマウスとキーボードをそのまま使えます。Python 3.9+ 標準ライブラリのみで、依存パッケージはありません。
 

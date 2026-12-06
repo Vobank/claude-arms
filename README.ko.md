@@ -1,6 +1,6 @@
 # claude-arms
 
-[English](README.md) | [Русский](README.ru.md) | [简体中文](README.zh-CN.md) | [Español](README.es.md) | [Português (Brasil)](README.pt-BR.md) | [Deutsch](README.de.md) | [Français](README.fr.md) | [日本語](README.ja.md) | [**한국어**](README.ko.md) | [Türkçe](README.tr.md) | [Polski](README.pl.md) | [Українська](README.uk.md)
+[English](README.md) | [Deutsch](README.de.md) | [Français](README.fr.md) | [Español](README.es.md) | [Português (Brasil)](README.pt-BR.md) | [日本語](README.ja.md) | [简体中文](README.zh-CN.md) | [**한국어**](README.ko.md) | [Polski](README.pl.md) | [Türkçe](README.tr.md) | [Русский](README.ru.md) | [Українська](README.uk.md)
 
 **Windows의 Claude Code를 위한 손과 눈.** Claude에게 스크린샷, 마우스, 키보드, 창 제어를 제공하는 MCP 서버(Claude Code 플러그인 `arms`)입니다. 기본적으로 Claude는 **병렬 세계**, 즉 별도의 일회용 Windows 데스크톱에서 작업하므로 사용자는 자신의 마우스와 키보드를 계속 쓸 수 있습니다. 순수 Python 3.9+ 표준 라이브러리만 사용하며 의존성이 없습니다.
 

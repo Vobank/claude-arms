@@ -1,6 +1,6 @@
 # claude-arms
 
-[English](README.md) | [Русский](README.ru.md) | [简体中文](README.zh-CN.md) | [Español](README.es.md) | [Português (Brasil)](README.pt-BR.md) | [Deutsch](README.de.md) | [**Français**](README.fr.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Türkçe](README.tr.md) | [Polski](README.pl.md) | [Українська](README.uk.md)
+[English](README.md) | [Deutsch](README.de.md) | [**Français**](README.fr.md) | [Español](README.es.md) | [Português (Brasil)](README.pt-BR.md) | [日本語](README.ja.md) | [简体中文](README.zh-CN.md) | [한국어](README.ko.md) | [Polski](README.pl.md) | [Türkçe](README.tr.md) | [Русский](README.ru.md) | [Українська](README.uk.md)
 
 **Des mains et des yeux pour Claude Code sous Windows.** Un serveur MCP (plugin Claude Code `arms`) qui donne à Claude des captures d'écran, la souris, le clavier et le contrôle des fenêtres. Par défaut, Claude travaille dans un **monde parallèle**, un bureau Windows distinct et jetable, afin que vous gardiez votre propre souris et votre clavier. Bibliothèque standard Python 3.9+ pure, aucune dépendance.
 

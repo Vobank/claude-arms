@@ -1,6 +1,6 @@
 # claude-arms
 
-[English](README.md) | [Русский](README.ru.md) | [简体中文](README.zh-CN.md) | [Español](README.es.md) | [Português (Brasil)](README.pt-BR.md) | [Deutsch](README.de.md) | [Français](README.fr.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Türkçe](README.tr.md) | [Polski](README.pl.md) | [**Українська**](README.uk.md)
+[English](README.md) | [Deutsch](README.de.md) | [Français](README.fr.md) | [Español](README.es.md) | [Português (Brasil)](README.pt-BR.md) | [日本語](README.ja.md) | [简体中文](README.zh-CN.md) | [한국어](README.ko.md) | [Polski](README.pl.md) | [Türkçe](README.tr.md) | [Русский](README.ru.md) | [**Українська**](README.uk.md)
 
 **Руки й очі для Claude Code у Windows.** MCP-сервер (плагін Claude Code `arms`), що дає Claude знімки екрана, мишу, клавіатуру та керування вікнами. За замовчуванням Claude працює в **паралельному світі**, окремому одноразовому робочому столі Windows, тож ви й далі користуєтеся власними мишею та клавіатурою. Чиста стандартна бібліотека Python 3.9+, без залежностей.
 

@@ -1,6 +1,6 @@
 # claude-arms
 
-[English](README.md) | [Русский](README.ru.md) | [**简体中文**](README.zh-CN.md) | [Español](README.es.md) | [Português (Brasil)](README.pt-BR.md) | [Deutsch](README.de.md) | [Français](README.fr.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Türkçe](README.tr.md) | [Polski](README.pl.md) | [Українська](README.uk.md)
+[English](README.md) | [Deutsch](README.de.md) | [Français](README.fr.md) | [Español](README.es.md) | [Português (Brasil)](README.pt-BR.md) | [日本語](README.ja.md) | [**简体中文**](README.zh-CN.md) | [한국어](README.ko.md) | [Polski](README.pl.md) | [Türkçe](README.tr.md) | [Русский](README.ru.md) | [Українська](README.uk.md)
 
 **Claude Code 在 Windows 上的双手和双眼。** 这是一个 MCP 服务器（Claude Code 插件 `arms`），为 Claude 提供截图、鼠标、键盘和窗口控制。默认情况下，Claude 在**平行世界**中工作，即一个独立的、用完即弃的 Windows 桌面，因此你可以继续使用自己的鼠标和键盘。纯 Python 3.9+ 标准库，无任何依赖。
 

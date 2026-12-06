@@ -1,6 +1,6 @@
 # claude-arms
 
-[English](README.md) | [Русский](README.ru.md) | [简体中文](README.zh-CN.md) | [Español](README.es.md) | [**Português (Brasil)**](README.pt-BR.md) | [Deutsch](README.de.md) | [Français](README.fr.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Türkçe](README.tr.md) | [Polski](README.pl.md) | [Українська](README.uk.md)
+[English](README.md) | [Deutsch](README.de.md) | [Français](README.fr.md) | [Español](README.es.md) | [**Português (Brasil)**](README.pt-BR.md) | [日本語](README.ja.md) | [简体中文](README.zh-CN.md) | [한국어](README.ko.md) | [Polski](README.pl.md) | [Türkçe](README.tr.md) | [Русский](README.ru.md) | [Українська](README.uk.md)
 
 **Mãos e olhos para o Claude Code no Windows.** Um servidor MCP (plugin `arms` do Claude Code) que dá ao Claude capturas de tela, mouse, teclado e controle de janelas. Por padrão o Claude trabalha em um **mundo paralelo**, uma área de trabalho Windows separada e descartável, então você continua usando seu próprio mouse e teclado. Python 3.9+ puro com a biblioteca padrão, sem dependências.
 
