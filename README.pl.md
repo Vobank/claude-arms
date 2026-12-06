@@ -2,6 +2,8 @@
 
 [English](README.md) | [Deutsch](README.de.md) | [Français](README.fr.md) | [Español](README.es.md) | [Português (Brasil)](README.pt-BR.md) | [日本語](README.ja.md) | [简体中文](README.zh-CN.md) | [한국어](README.ko.md) | [**Polski**](README.pl.md) | [Türkçe](README.tr.md) | [Русский](README.ru.md) | [Українська](README.uk.md)
 
+**Strona:** [vobank.github.io/vobank-site](https://vobank.github.io/vobank-site/pl/index.html) — wszystkie wtyczki Vobank dla Claude Code w jednym miejscu
+
 **Ręce i oczy dla Claude Code w Windows.** Serwer MCP (wtyczka Claude Code `arms`), który daje Claude zrzuty ekranu, mysz, klawiaturę i sterowanie oknami. Domyślnie Claude pracuje w **równoległym świecie**, czyli osobnym, jednorazowym pulpicie Windows, więc nadal korzystasz z własnej myszy i klawiatury. Czysta biblioteka standardowa Pythona 3.9+, bez zależności.
 
 > **Model zagrożeń w skrócie.** Kontrola hosta - Claude na twoim prawdziwym pulpicie - jest domyślnie wyłączona. Gdy ją zezwolisz, Claude może tam robić to, co ty mógłbyś robić myszą i klawiaturą. Zabezpieczenia hosta (powłoki zakazane, brak nazw plików skryptów, reguły dla programów uruchamiających / paska zadań, lista zakazanych poleceń wyłączania, wyłącznik awaryjny) powstrzymują **przypadkowe szkody i oczywiste błędy modelu** - pisanie w powłoce, zapisanie skryptu i jego uruchomienie, klawisze zasilania i wpisane polecenia zasilania -, a nie zdeterminowanego przeciwnika, który prowadzi model przez wiele zwykłych kroków interfejsu. Do niezaufanych zadań lub treści używaj świata równoległego (Windows Sandbox / maszyny wirtualnej): to prawdziwa granica izolacji. Szczegóły i uczciwa lista tego, czego zabezpieczenia nie widzą: [SECURITY.md](SECURITY.md).

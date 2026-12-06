@@ -2,6 +2,8 @@
 
 [English](README.md) | [Deutsch](README.de.md) | [Français](README.fr.md) | [Español](README.es.md) | [Português (Brasil)](README.pt-BR.md) | [日本語](README.ja.md) | [简体中文](README.zh-CN.md) | [**한국어**](README.ko.md) | [Polski](README.pl.md) | [Türkçe](README.tr.md) | [Русский](README.ru.md) | [Українська](README.uk.md)
 
+**웹사이트:** [vobank.github.io/vobank-site](https://vobank.github.io/vobank-site/ko/index.html) — Claude Code용 Vobank 플러그인을 한곳에서
+
 **Windows의 Claude Code를 위한 손과 눈.** Claude에게 스크린샷, 마우스, 키보드, 창 제어를 제공하는 MCP 서버(Claude Code 플러그인 `arms`)입니다. 기본적으로 Claude는 **병렬 세계**, 즉 별도의 일회용 Windows 데스크톱에서 작업하므로 사용자는 자신의 마우스와 키보드를 계속 쓸 수 있습니다. 순수 Python 3.9+ 표준 라이브러리만 사용하며 의존성이 없습니다.
 
 > **위협 모델 요약.** 호스트 제어 - Claude가 실제 데스크톱에서 작동하는 것 - 는 기본적으로 꺼져 있습니다. 허용하면 Claude는 그곳에서 마우스와 키보드로 할 수 있는 일을 할 수 있습니다. 호스트 보호 장치(셸 사용 금지, 스크립트 파일 이름 금지, 런처 / 작업 표시줄 규칙, 종료 거부 목록, 페일세이프)는 **우발적 피해와 모델의 명백한 실수** - 셸에 입력하기, 스크립트를 저장하고 실행하기, 전원 키와 입력된 전원 명령 - 를 막을 뿐, 수많은 평범한 UI 단계를 거쳐 모델을 조종하는 결심한 공격자를 막지는 않습니다. 신뢰할 수 없는 작업이나 콘텐츠에는 병렬 세계(Windows Sandbox / VM)를 사용하세요. 그것이 진짜 격리 경계입니다. 세부 내용과 보호 장치가 보지 못하는 것의 정직한 목록: [SECURITY.md](SECURITY.md).

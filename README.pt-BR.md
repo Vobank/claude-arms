@@ -2,6 +2,8 @@
 
 [English](README.md) | [Deutsch](README.de.md) | [Français](README.fr.md) | [Español](README.es.md) | [**Português (Brasil)**](README.pt-BR.md) | [日本語](README.ja.md) | [简体中文](README.zh-CN.md) | [한국어](README.ko.md) | [Polski](README.pl.md) | [Türkçe](README.tr.md) | [Русский](README.ru.md) | [Українська](README.uk.md)
 
+**Site:** [vobank.github.io/vobank-site](https://vobank.github.io/vobank-site/pt-BR/index.html) — todos os plugins Vobank para Claude Code em um só lugar
+
 **Mãos e olhos para o Claude Code no Windows.** Um servidor MCP (plugin `arms` do Claude Code) que dá ao Claude capturas de tela, mouse, teclado e controle de janelas. Por padrão o Claude trabalha em um **mundo paralelo**, uma área de trabalho Windows separada e descartável, então você continua usando seu próprio mouse e teclado. Python 3.9+ puro com a biblioteca padrão, sem dependências.
 
 > **Modelo de ameaças em resumo.** O controle do host - Claude na sua área de trabalho real - vem desativado por padrão. Depois que você o permite, Claude pode fazer ali o que você poderia fazer com o mouse e o teclado. As proteções do host (shells proibidos, sem nomes de arquivo de script, regras de lançadores / barra de tarefas, a lista de bloqueio de desligamento, o fail-safe) impedem **danos acidentais e erros óbvios do modelo** - digitar em um shell, salvar um script e executá-lo, teclas de energia e comandos de energia digitados -, não um adversário determinado que conduza o modelo por muitas etapas comuns da interface. Para tarefas ou conteúdo não confiáveis, use o mundo paralelo (Windows Sandbox / uma VM): ele é o verdadeiro limite de isolamento. Detalhes e a lista honesta do que as proteções não enxergam: [SECURITY.md](SECURITY.md).

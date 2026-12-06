@@ -2,6 +2,8 @@
 
 [**English**](README.md) | [Deutsch](README.de.md) | [Français](README.fr.md) | [Español](README.es.md) | [Português (Brasil)](README.pt-BR.md) | [日本語](README.ja.md) | [简体中文](README.zh-CN.md) | [한국어](README.ko.md) | [Polski](README.pl.md) | [Türkçe](README.tr.md) | [Русский](README.ru.md) | [Українська](README.uk.md)
 
+**Website:** [vobank.github.io/vobank-site](https://vobank.github.io/vobank-site/en/index.html) — all Vobank plugins for Claude Code in one place
+
 **Hands and eyes for Claude Code on Windows:** screenshots, mouse, keyboard and window control for Claude, in a
 disposable Windows desktop, so you keep using your own mouse and keyboard.
 

@@ -2,6 +2,8 @@
 
 [English](README.md) | [Deutsch](README.de.md) | [Français](README.fr.md) | [Español](README.es.md) | [Português (Brasil)](README.pt-BR.md) | [日本語](README.ja.md) | [简体中文](README.zh-CN.md) | [한국어](README.ko.md) | [Polski](README.pl.md) | [**Türkçe**](README.tr.md) | [Русский](README.ru.md) | [Українська](README.uk.md)
 
+**Web sitesi:** [vobank.github.io/vobank-site](https://vobank.github.io/vobank-site/tr/index.html) — Claude Code için tüm Vobank eklentileri tek yerde
+
 **Windows'ta Claude Code için eller ve gözler.** Claude'a ekran görüntüsü, fare, klavye ve pencere kontrolü veren bir MCP sunucusu (Claude Code eklentisi `arms`). Varsayılan olarak Claude, **paralel bir dünyada**, yani ayrı ve tek kullanımlık bir Windows masaüstünde çalışır; böylece kendi farenizi ve klavyenizi kullanmaya devam edersiniz. Saf Python 3.9+ standart kütüphanesi, bağımlılık yok.
 
 > **Tehdit modeli kısaca.** Ana makine (host) denetimi - Claude'un gerçek masaüstünüzde çalışması - varsayılan olarak kapalıdır. İzin verdiğinizde Claude orada fare ve klavyenizle yapabileceğiniz şeyleri yapabilir. Host korumaları (kabuklar yasak, betik dosya adı yok, başlatıcı / görev çubuğu kuralları, kapatma yasak listesi, acil durdurma) **kazara zararı ve modelin bariz hatalarını** engeller - bir kabuğa yazmak, bir betik kaydedip çalıştırmak, güç tuşları ve yazılan güç komutları -, modeli çok sayıda sıradan arayüz adımıyla yönlendiren kararlı bir saldırganı değil. Güvenilmeyen görevler veya içerik için paralel dünyayı (Windows Sandbox / bir VM) kullanın: gerçek yalıtım sınırı odur. Ayrıntılar ve korumaların göremediklerinin dürüst listesi: [SECURITY.md](SECURITY.md).

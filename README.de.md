@@ -2,6 +2,8 @@
 
 [English](README.md) | [**Deutsch**](README.de.md) | [Français](README.fr.md) | [Español](README.es.md) | [Português (Brasil)](README.pt-BR.md) | [日本語](README.ja.md) | [简体中文](README.zh-CN.md) | [한국어](README.ko.md) | [Polski](README.pl.md) | [Türkçe](README.tr.md) | [Русский](README.ru.md) | [Українська](README.uk.md)
 
+**Website:** [vobank.github.io/vobank-site](https://vobank.github.io/vobank-site/de/index.html) — alle Vobank-Plugins für Claude Code an einem Ort
+
 **Hände und Augen für Claude Code unter Windows.** Ein MCP-Server (Claude-Code-Plugin `arms`), der Claude Screenshots, Maus, Tastatur und Fenstersteuerung gibt. Standardmäßig arbeitet Claude in einer **Parallelwelt**, einem separaten Wegwerf-Windows-Desktop, sodass du deine eigene Maus und Tastatur weiter benutzen kannst. Reine Python-3.9+-Standardbibliothek, keine Abhängigkeiten.
 
 > **Bedrohungsmodell in Kürze.** Host-Steuerung - Claude auf deinem echten Desktop - ist standardmäßig aus. Sobald du sie erlaubst, kann Claude dort tun, was du mit Maus und Tastatur tun könntest. Die Host-Schutzmaßnahmen (Shells tabu, keine Skript-Dateinamen, Regeln für Launcher / Taskleiste, die Denylist fürs Herunterfahren, der Notausschalter) verhindern **versehentlichen Schaden und offensichtliche Fehler des Modells** - Tippen in eine Shell, ein Skript speichern und starten, Power-Tasten und getippte Power-Befehle -, nicht einen entschlossenen Angreifer, der das Modell durch viele gewöhnliche UI-Schritte lenkt. Für nicht vertrauenswürdige Aufgaben oder Inhalte die Parallelwelt (Windows Sandbox / eine VM) nutzen: Sie ist die echte Isolationsgrenze. Details und die ehrliche Liste dessen, was die Schutzmaßnahmen nicht sehen: [SECURITY.md](SECURITY.md).

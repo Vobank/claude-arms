@@ -2,6 +2,8 @@
 
 [English](README.md) | [Deutsch](README.de.md) | [Français](README.fr.md) | [Español](README.es.md) | [Português (Brasil)](README.pt-BR.md) | [日本語](README.ja.md) | [**简体中文**](README.zh-CN.md) | [한국어](README.ko.md) | [Polski](README.pl.md) | [Türkçe](README.tr.md) | [Русский](README.ru.md) | [Українська](README.uk.md)
 
+**网站:** [vobank.github.io/vobank-site](https://vobank.github.io/vobank-site/zh-CN/index.html) — Vobank 全部 Claude Code 插件一览
+
 **Claude Code 在 Windows 上的双手和双眼。** 这是一个 MCP 服务器（Claude Code 插件 `arms`），为 Claude 提供截图、鼠标、键盘和窗口控制。默认情况下，Claude 在**平行世界**中工作，即一个独立的、用完即弃的 Windows 桌面，因此你可以继续使用自己的鼠标和键盘。纯 Python 3.9+ 标准库，无任何依赖。
 
 > **威胁模型简述。** 主机控制——Claude 在你真实桌面上操作——默认关闭。一旦你允许，Claude 在那里可以做你用鼠标和键盘能做的事。主机防护（禁止 shell、禁止脚本文件名、启动器 / 任务栏规则、关机拒绝列表、紧急停止）阻止的是**意外损坏和模型的明显失误**——向 shell 输入、保存脚本并运行、电源按键和输入的电源命令——而不是一个有决心的对手通过许多普通界面步骤来操纵模型。对于不受信任的任务或内容，请使用平行世界（Windows Sandbox / 虚拟机）：它才是真正的隔离边界。详情以及防护看不到之处的如实清单：[SECURITY.md](SECURITY.md)。

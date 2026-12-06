@@ -2,6 +2,8 @@
 
 [English](README.md) | [Deutsch](README.de.md) | [Français](README.fr.md) | [Español](README.es.md) | [Português (Brasil)](README.pt-BR.md) | [**日本語**](README.ja.md) | [简体中文](README.zh-CN.md) | [한국어](README.ko.md) | [Polski](README.pl.md) | [Türkçe](README.tr.md) | [Русский](README.ru.md) | [Українська](README.uk.md)
 
+**ウェブサイト:** [vobank.github.io/vobank-site](https://vobank.github.io/vobank-site/ja/index.html) — Claude Code 向け Vobank プラグインをまとめて紹介
+
 **Windows 上の Claude Code に手と目を。** Claude にスクリーンショット、マウス、キーボード、ウィンドウ操作を提供する MCP サーバー（Claude Code プラグイン `arms`）です。デフォルトでは Claude は**並行世界**、つまり使い捨ての独立した Windows デスクトップで作業するため、あなたは自分のマウスとキーボードをそのまま使えます。Python 3.9+ 標準ライブラリのみで、依存パッケージはありません。
 
 > **脅威モデルの要点。** ホスト制御（Claude があなたの実際のデスクトップで動くこと）は、既定では無効です。許可すると、Claude はそこで、あなたがマウスとキーボードでできることを行えます。ホストのガード（シェルの使用禁止、スクリプトのファイル名の禁止、ランチャー / タスクバーのルール、シャットダウンの拒否リスト、フェイルセーフ）が防ぐのは、**偶発的な損害とモデルの明白なミス**（シェルへの入力、スクリプトを保存して起動すること、電源キーと入力された電源コマンド）であり、多数の通常の UI 操作を通じてモデルを誘導する決意した攻撃者ではありません。信頼できないタスクやコンテンツには、並行世界（Windows Sandbox / VM）を使ってください。これが本当の分離境界です。詳細と、ガードが見えないものの正直な一覧：[SECURITY.md](SECURITY.md)。
