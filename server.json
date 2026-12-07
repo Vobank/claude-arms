@@ -1,0 +1,23 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.Vobank/claude-arms",
+  "title": "Arms",
+  "description": "Computer use on Windows inside Windows Sandbox or a VM: screenshots, mouse, keyboard, UI",
+  "repository": {
+    "url": "https://github.com/Vobank/claude-arms",
+    "source": "github"
+  },
+  "websiteUrl": "https://github.com/Vobank/claude-arms",
+  "version": "0.1.0",
+  "packages": [
+    {
+      "registryType": "mcpb",
+      "identifier": "https://github.com/Vobank/claude-arms/releases/download/v0.1.0/arms-mcp.mcpb",
+      "version": "0.1.0",
+      "fileSha256": "d23c15e1a62a699d1e01f0f11751b87e8cbc58f8606aa24c4076e0aaa2d5c3dc",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}
