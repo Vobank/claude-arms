@@ -69,6 +69,13 @@ Requires Python 3.9+. On Windows the launcher (`launcher/claude-arms.cmd`) uses 
 is installed and finds 3.9+, otherwise `python` from PATH; elsewhere `launcher/claude-arms` tries `python3`, then
 `python`. Nothing to pip-install.
 
+**Claude Desktop (one click):** download `arms-mcp.mcpb` from the
+[latest release](https://github.com/Vobank/claude-arms/releases/latest) and open it (or drag it into Settings →
+Extensions). It starts with the parallel world as its only target, exactly like the plugin: the real desktop stays
+off until you allow it. It runs with `py -3` (Python 3.9+); nothing is pip-installed. The bundle is also listed in the
+[MCP Registry](https://registry.modelcontextprotocol.io) as `io.github.Vobank/claude-arms`. Build it yourself with
+`python -I tools/build_mcpb.py` (writes `dist/arms-mcp.mcpb`).
+
 ## Parallel world setup
 
 ### Windows Sandbox (recommended)
