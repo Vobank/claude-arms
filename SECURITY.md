@@ -1,5 +1,15 @@
 # Security
 
+## Reporting a vulnerability
+
+Please report security issues privately through GitHub: open the repository's **Security** tab and choose
+**Report a vulnerability** (private security advisory) at https://github.com/Vobank/claude-arms/security/advisories/new.
+Do not open a public issue for an exploitable bug. Include the version (the server logs it at start: `claude-arms 0.1.0 ready`), what you did and,
+if possible, a minimal reproduction. Expect an acknowledgement within a few days. Only the latest release is
+supported; fixes ship as a new release with a note in CHANGELOG.md.
+
+## The design
+
 claude-arms lets a language model see a screen and drive a mouse and keyboard. That is powerful and risky, so
 the design assumes the model can be tricked or can loop, and limits the damage.
 
