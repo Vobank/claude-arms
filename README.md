@@ -72,9 +72,12 @@ is installed and finds 3.9+, otherwise `python` from PATH; elsewhere `launcher/c
 **Claude Desktop (one click):** download `arms-mcp.mcpb` from the
 [latest release](https://github.com/Vobank/claude-arms/releases/latest) and open it (or drag it into Settings →
 Extensions). It starts with the parallel world as its only target, exactly like the plugin: the real desktop stays
-off until you allow it. It runs with `py -3` (Python 3.9+); nothing is pip-installed. The bundle is also listed in the
-[MCP Registry](https://registry.modelcontextprotocol.io) as `io.github.Vobank/claude-arms`. Build it yourself with
-`python -I tools/build_mcpb.py` (writes `dist/arms-mcp.mcpb`).
+off. To allow it there, put `allow_host = 1` and `target = host` in the `[arms]` section of the Vobank profile
+`~/.claude/vobank.conf` (a one-click extension has no environment of its own; see [Configuration](#configuration)),
+and you still confirm in the consent window. It runs through the Python launcher `py` (Python 3.9+; the python.org
+installer adds it by default); nothing is pip-installed. `server.json` describes the bundle for the
+[MCP Registry](https://registry.modelcontextprotocol.io) (`io.github.Vobank/claude-arms`). Build it yourself with
+`python -I tools/build_mcpb.py` (writes `dist/arms-mcp.mcpb`; the same sources give the same bytes on every OS).
 
 ## Parallel world setup
 

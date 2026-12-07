@@ -14,7 +14,7 @@
       "registryType": "mcpb",
       "identifier": "https://github.com/Vobank/claude-arms/releases/download/v0.1.0/arms-mcp.mcpb",
       "version": "0.1.0",
-      "fileSha256": "d23c15e1a62a699d1e01f0f11751b87e8cbc58f8606aa24c4076e0aaa2d5c3dc",
+      "fileSha256": "75e573196389fec73398ec4b3ce9d95601ef08988d1b9d3c02a47a25a560fd92",
       "transport": {
         "type": "stdio"
       }
