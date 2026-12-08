@@ -7,6 +7,8 @@
 **Mani e occhi per Claude Code su Windows:** screenshot, mouse, tastiera e controllo delle finestre per Claude, in un
 desktop Windows usa e getta, così continui a usare il tuo mouse e la tua tastiera.
 
+<p align="center"><img src="docs/screenshots/sandbox-world.jpg" alt="claude-arms driving a disposable Windows Sandbox desktop: it opened cmd and ran a command there, not on the real desktop" width="720"></p>
+
 ## Cosa fa
 
 - Screenshot, mouse, tastiera e controllo delle finestre per Claude Code, in un mondo parallelo usa e getta (Windows Sandbox o una VM).

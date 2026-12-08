@@ -7,6 +7,8 @@
 **Ręce i oczy dla Claude Code w Windows:** zrzuty ekranu, mysz, klawiatura i sterowanie oknami dla Claude, w
 jednorazowym pulpicie Windows, dzięki czemu nadal używasz własnej myszy i klawiatury.
 
+<p align="center"><img src="docs/screenshots/sandbox-world.jpg" alt="claude-arms driving a disposable Windows Sandbox desktop: it opened cmd and ran a command there, not on the real desktop" width="720"></p>
+
 ## Co robi
 
 - Zrzuty ekranu, mysz, klawiatura i sterowanie oknami dla Claude Code, w jednorazowym równoległym świecie (Windows Sandbox lub maszyna wirtualna).

@@ -7,6 +7,8 @@
 **Windows의 Claude Code를 위한 손과 눈:** Claude를 위한 스크린샷, 마우스, 키보드, 창 제어를 일회용
 Windows 데스크톱에서 제공하므로 여러분은 자신의 마우스와 키보드를 계속 사용합니다.
 
+<p align="center"><img src="docs/screenshots/sandbox-world.jpg" alt="claude-arms driving a disposable Windows Sandbox desktop: it opened cmd and ran a command there, not on the real desktop" width="720"></p>
+
 ## 기능
 
 - Claude Code를 위한 스크린샷, 마우스, 키보드, 창 제어를 일회용 병렬 세계(Windows Sandbox 또는 VM)에서 제공합니다.

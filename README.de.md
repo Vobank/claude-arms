@@ -7,6 +7,8 @@
 **Hände und Augen für Claude Code unter Windows:** Screenshots, Maus-, Tastatur- und Fenstersteuerung für Claude, in einem
 Einweg-Windows-Desktop, sodass Sie weiter Ihre eigene Maus und Tastatur benutzen.
 
+<p align="center"><img src="docs/screenshots/sandbox-world.jpg" alt="claude-arms driving a disposable Windows Sandbox desktop: it opened cmd and ran a command there, not on the real desktop" width="720"></p>
+
 ## Was es kann
 
 - Screenshots, Maus-, Tastatur- und Fenstersteuerung für Claude Code, in einer Einweg-Parallelwelt (Windows Sandbox oder VM).
