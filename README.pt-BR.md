@@ -7,6 +7,8 @@
 **Mãos e olhos para o Claude Code no Windows:** capturas de tela, mouse, teclado e controle de janelas para o Claude, em uma
 área de trabalho Windows descartável, para você continuar usando seu próprio mouse e teclado.
 
+<p align="center"><img src="docs/screenshots/sandbox-world.jpg" alt="claude-arms driving a disposable Windows Sandbox desktop: it opened cmd and ran a command there, not on the real desktop" width="720"></p>
+
 ## O que faz
 
 - Capturas de tela, mouse, teclado e controle de janelas para o Claude Code, em um mundo paralelo descartável (Windows Sandbox ou uma VM).

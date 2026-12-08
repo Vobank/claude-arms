@@ -7,6 +7,8 @@
 **Windows'ta Claude Code için eller ve gözler:** Claude için ekran görüntüsü, fare, klavye ve pencere kontrolü; tek kullanımlık
 bir Windows masaüstünde, böylece kendi farenizi ve klavyenizi kullanmaya devam edersiniz.
 
+<p align="center"><img src="docs/screenshots/sandbox-world.jpg" alt="claude-arms driving a disposable Windows Sandbox desktop: it opened cmd and ran a command there, not on the real desktop" width="720"></p>
+
 ## Ne yapar
 
 - Claude Code için ekran görüntüsü, fare, klavye ve pencere kontrolü; tek kullanımlık bir paralel dünyada (Windows Sandbox veya bir VM).

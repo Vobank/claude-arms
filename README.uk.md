@@ -7,6 +7,8 @@
 **Руки й очі для Claude Code у Windows:** знімки екрана, миша, клавіатура та керування вікнами для Claude — в
 одноразовому робочому столі Windows, тож ви й далі користуєтеся своєю мишею та клавіатурою.
 
+<p align="center"><img src="docs/screenshots/sandbox-world.jpg" alt="claude-arms driving a disposable Windows Sandbox desktop: it opened cmd and ran a command there, not on the real desktop" width="720"></p>
+
 ## Що вміє
 
 - Знімки екрана, миша, клавіатура та керування вікнами для Claude Code в одноразовому паралельному світі (Windows Sandbox або ВМ).

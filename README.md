@@ -7,6 +7,8 @@
 **Hands and eyes for Claude Code on Windows:** screenshots, mouse, keyboard and window control for Claude, in a
 disposable Windows desktop, so you keep using your own mouse and keyboard.
 
+<p align="center"><img src="docs/screenshots/sandbox-world.jpg" alt="claude-arms driving a disposable Windows Sandbox desktop: it opened cmd and ran a command there, not on the real desktop" width="720"></p>
+
 ## What it does
 
 - Screenshots, mouse, keyboard and window control for Claude Code, in a disposable parallel world (Windows Sandbox or a VM).

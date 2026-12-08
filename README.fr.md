@@ -7,6 +7,8 @@
 **Des mains et des yeux pour Claude Code sous Windows :** captures d'écran, souris, clavier et contrôle des fenêtres pour Claude, dans un
 bureau Windows jetable, pour que vous gardiez votre propre souris et votre propre clavier.
 
+<p align="center"><img src="docs/screenshots/sandbox-world.jpg" alt="claude-arms driving a disposable Windows Sandbox desktop: it opened cmd and ran a command there, not on the real desktop" width="720"></p>
+
 ## Ce que ça fait
 
 - Captures d'écran, souris, clavier et contrôle des fenêtres pour Claude Code, dans un monde parallèle jetable (Windows Sandbox ou une VM).

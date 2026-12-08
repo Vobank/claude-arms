@@ -7,6 +7,8 @@
 **Claude Code 在 Windows 上的双手和双眼：** 为 Claude 提供截图、鼠标、键盘和窗口控制，运行在
 一次性的 Windows 桌面中，因此你可以继续使用自己的鼠标和键盘。
 
+<p align="center"><img src="docs/screenshots/sandbox-world.jpg" alt="claude-arms driving a disposable Windows Sandbox desktop: it opened cmd and ran a command there, not on the real desktop" width="720"></p>
+
 ## 功能
 
 - 为 Claude Code 提供截图、鼠标、键盘和窗口控制，运行在一次性的平行世界中（Windows Sandbox 或虚拟机）。

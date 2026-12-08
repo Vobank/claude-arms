@@ -7,6 +7,8 @@
 **Windows 上の Claude Code に手と目を:** Claude にスクリーンショット、マウス、キーボード、ウィンドウ操作を提供します。使い捨ての
 Windows デスクトップ内で動くので、あなたは自分のマウスとキーボードをそのまま使えます。
 
+<p align="center"><img src="docs/screenshots/sandbox-world.jpg" alt="claude-arms driving a disposable Windows Sandbox desktop: it opened cmd and ran a command there, not on the real desktop" width="720"></p>
+
 ## 機能
 
 - Claude Code にスクリーンショット、マウス、キーボード、ウィンドウ操作を提供します。使い捨ての並行世界（Windows Sandbox または VM）内で動作します。
