@@ -584,7 +584,7 @@ class Session:
             view.src.to_list(), view.scale)
         if cap.blank:
             desc += (" WARNING: the frame is completely black - the screen may be locked, asleep, or (for a "
-                     "sandbox/VM) its window minimized; see README 'Limitations'.")
+                     "sandbox/VM) its window minimized; see docs/guide.md 'Status and limitations'.")
         return [text_block(desc), image_block(cap.png)]
 
     def _check_tripped(self, guard: HostGuard) -> None:

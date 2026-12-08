@@ -43,7 +43,7 @@ NOT_ENABLED_MESSAGE = (
     "  3. Reboot.\n"
     "Requirements: Windows 10/11 Pro, Enterprise or Education (not Home), and CPU virtualization enabled "
     "in BIOS/UEFI. Alternatively run the guest agent in a Hyper-V VM or another PC and set ARMS_WORLD_URL "
-    "and ARMS_WORLD_TOKEN (see 'A VM or another PC instead' in the README). Do not try to enable it yourself; tell the user."
+    "and ARMS_WORLD_TOKEN (see 'A VM or another PC instead' in docs/guide.md). Do not try to enable it yourself; tell the user."
 )
 
 SANDBOX_PROCESS_PREFIX = "windowssandbox"

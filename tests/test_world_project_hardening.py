@@ -347,7 +347,7 @@ class ReviewFindingsTest(unittest.TestCase):
         desc = [t for t in tools.TOOLS if t["name"] == "world_start"][0]["description"]
         for pat in PJ.SECRET_PATTERNS:
             self.assertIn(pat, desc)
-        for doc in ("README.md", "README.ru.md", "SECURITY.md", "CHANGELOG.md"):
+        for doc in ("docs/guide.md", "docs/guide.ru.md", "SECURITY.md", "CHANGELOG.md"):
             with open(os.path.join(REPO, doc), encoding="utf-8") as f:
                 text = f.read()
             for pat in PJ.SECRET_PATTERNS + PJ.CREDENTIAL_DIRS + PJ.CREDENTIAL_STORES + PJ.TOP_LEVEL_STORES + (
@@ -1003,14 +1003,14 @@ class FinalNitsTest(unittest.TestCase):
                               launcher=lambda p: None, sandbox_exe=lambda: "x", sandbox_procs=lambda: [])
         self.assertNotIn("project", remote._summary("unreachable"))  # unused there
 
-    # the tool text and both READMEs say a remote/container world refuses project=
+    # the tool text and both guides say a remote/container world refuses project=
     def test_docs_say_remote_refuses_a_project(self):
         from claude_arms import tools
         desc = [t for t in tools.TOOLS if t["name"] == "world_start"][0]["description"]
         self.assertIn("Refused for a remote/container world", desc)
         self.assertIn("/project:ro", desc)
-        for doc, phrase in (("README.md", "A remote/container world refuses `project=`"),
-                            ("README.ru.md", "контейнер отклоняет `project=`")):
+        for doc, phrase in (("docs/guide.md", "A remote/container world refuses `project=`"),
+                            ("docs/guide.ru.md", "контейнер отклоняет `project=`")):
             with open(os.path.join(REPO, doc), encoding="utf-8") as f:
                 self.assertIn(phrase, f.read(), doc)
 

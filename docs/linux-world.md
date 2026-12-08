@@ -3,7 +3,7 @@
 A parallel world does not have to be Windows. The guest agent can drive an X display instead: run it inside a
 container (or a Linux VM) next to **Xvfb** (a virtual X server with no real screen, mouse or keyboard) and a
 lightweight window manager, and point the host at it exactly like at a Windows VM
-([README: A VM or another PC instead](../README.md#a-vm-or-another-pc-instead)). The host side does not change: the
+([Guide: A VM or another PC instead](guide.md#a-vm-or-another-pc-instead)). The host side does not change: the
 same authenticated HTTP protocol (`claude_arms/backends/remote.py` <-> `claude_arms/guest/server.py`), the same
 token rules, the same refusal of loopback / own / public addresses.
 

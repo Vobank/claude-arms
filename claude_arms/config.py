@@ -1,4 +1,4 @@
-"""Configuration from environment variables (documented in README.md, "Configuration").
+"""Configuration from environment variables (documented in docs/guide.md, "Configuration").
 
 Everything that weakens safety (host control, typing secrets) must be set by the
 human in the environment that starts Claude Code - the model has no tool to change it.

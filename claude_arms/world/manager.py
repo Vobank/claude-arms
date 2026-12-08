@@ -497,7 +497,7 @@ class WorldManager:
                 raise BackendError("the parallel world's agent answered with an error: %s" % self._agent_error)
             if self.mode == "remote":
                 raise WorldNotRunning("the world agent at %s is not reachable. Check that the VM/PC is on and "
-                                      "the guest agent is running (README: 'A VM or another PC instead')." % self.cfg.world_url)
+                                      "the guest agent is running (docs/guide.md: 'A VM or another PC instead')." % self.cfg.world_url)
             raise WorldNotRunning("the parallel world is not running. Call world_start first (it takes "
                                   "~30-90 s the first time).")
         return self._backend  # type: ignore[return-value]
@@ -621,7 +621,7 @@ class WorldManager:
                 raise BackendError("the world agent at %s answered with an error: %s"
                                    % (self.cfg.world_url, self._agent_error))
             raise WorldNotRunning("the world agent at %s is not reachable; start the guest agent in the VM "
-                                  "(README: 'A VM or another PC instead')" % self.cfg.world_url)
+                                  "(docs/guide.md: 'A VM or another PC instead')" % self.cfg.world_url)
         if self._starting_since is None:
             if self._launcher == self._launch_windows_sandbox and not self._sandbox_exe():
                 raise BackendError(SB.NOT_ENABLED_MESSAGE)
