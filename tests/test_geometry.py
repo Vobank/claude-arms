@@ -1,7 +1,7 @@
 import random
 import unittest
 
-from claude_arms.geometry import (GeometryError, Monitor, Rect, View, full_view, monitor_rect, order_monitors,
+from claude_arms.geometry import (GeometryError, Monitor, Rect, full_view, monitor_rect, order_monitors,
                                   scaled_size, zoom_view)
 
 # A 4K primary at 150% (physical pixels, the process is DPI aware) and a 1080p monitor

@@ -196,9 +196,9 @@ class ConfigTests(unittest.TestCase):
             self.assertNotIn("ARMS_ALLOW_SECRETS", src)  # the environment set it: the file is not blamed
             lines = consent.weakened_settings(c)
             self.assertTrue(lines[0].startswith("ARMS_ALLOW_HOST and ARMS_TARGET set in the family profile"), lines)
-            self.assertTrue(any(l.startswith("ARMS_YIELD_TO_HUMAN=0") and l.endswith("[from vobank.conf:4]")
-                                for l in lines), lines)
-            self.assertTrue(any(l.startswith("ARMS_ALLOW_SECRETS=1") and "[from" not in l for l in lines), lines)
+            self.assertTrue(any(ln.startswith("ARMS_YIELD_TO_HUMAN=0") and ln.endswith("[from vobank.conf:4]")
+                                for ln in lines), lines)
+            self.assertTrue(any(ln.startswith("ARMS_ALLOW_SECRETS=1") and "[from" not in ln for ln in lines), lines)
             self.assertIn("family profile (vobank.conf)", consent.consent_text("/p", "ctrl+alt+end", True, lines))
 
     def test_consent_marks_any_setting_named_on_the_line(self):
@@ -209,8 +209,8 @@ class ConfigTests(unittest.TestCase):
             lines = consent.weakened_settings(Config.from_env({}, prof))
             self.assertEqual(lines[0], "ARMS_ALLOW_HOST set in the family profile (vobank.conf:2), not in this "
                                        "session's environment.")
-            self.assertTrue(any(l.startswith("ARMS_RATE_LIMIT / ARMS_RATE_BURST raised") and
-                                l.endswith("[from vobank.conf:3]") for l in lines), lines)
+            self.assertTrue(any(ln.startswith("ARMS_RATE_LIMIT / ARMS_RATE_BURST raised") and
+                                ln.endswith("[from vobank.conf:3]") for ln in lines), lines)
 
     def test_explicit_env_reads_no_profile(self):
         c = Config.from_env({"CLAUDE_CONFIG_DIR": "/nonexistent"})

@@ -57,7 +57,7 @@ class WsbTest(unittest.TestCase):
         self.assertIn("--allow-os-shutdown", src)
         self.assertIn("remoteip=localsubnet", src)
         ns = {}
-        cfg_line = [l for l in src.splitlines() if l.startswith("CFG = ")][0]
+        cfg_line = [ln for ln in src.splitlines() if ln.startswith("CFG = ")][0]
         exec(cfg_line, {"json": json}, ns)
         self.assertEqual(ns["CFG"], {"port": 47801, "bind": "auto", "exchange": r"C:\arms\exchange",
                                      "lib": r"C:\arms\lib"})
