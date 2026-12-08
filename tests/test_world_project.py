@@ -96,7 +96,7 @@ class RefusedPathsTest(unittest.TestCase):
 
 class BootCopyTest(unittest.TestCase):
     def cfg(self, src):
-        line = [l for l in src.splitlines() if l.startswith("CFG = ")][0]
+        line = [ln for ln in src.splitlines() if ln.startswith("CFG = ")][0]
         ns = {}
         exec(line, {"json": json}, ns)
         return ns["CFG"]

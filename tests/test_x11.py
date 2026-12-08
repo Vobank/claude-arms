@@ -609,7 +609,7 @@ class HostileServerTest(unittest.TestCase):
             FakeX._recv(sock, 4)
             sock.sendall(struct.pack("<BBHI24x", 1, 0, 1, n // 4) + b"\x07" * n)
         c = hostile_connection(script)
-        r = c.request(P.get_input_focus())
+        r = c.request(P.get_input_focus(), max_reply=4 << 20)  # a request that expects a big reply raises its own cap
         self.assertEqual((len(r), r[32], r[-1]), (32 + n, 7, 7))
 
     def test_inverted_or_out_of_range_keycodes(self):
@@ -659,7 +659,8 @@ class HostileServerTest(unittest.TestCase):
                 sock.sendall(event())
                 time.sleep(0.02)
         c = hostile_connection(script)
-        with mock.patch.object(conn_mod, "REQUEST_DEADLINE", 0.3), mock.patch.object(conn_mod, "MAX_SKIPPED", 10 ** 9):
+        c.deadline = 0.3  # the deadline is per connection (set from REQUEST_DEADLINE when it is made)
+        with mock.patch.object(conn_mod, "MAX_SKIPPED", 10 ** 9):
             t = time.monotonic()
             with self.assertRaisesRegex(P.XProtocolError, "too long"):
                 c.request(P.get_input_focus())
@@ -673,10 +674,10 @@ class HostileServerTest(unittest.TestCase):
                 sock.sendall(bytes([byte]))
                 time.sleep(0.1)
         c = hostile_connection(script)
-        with mock.patch.object(conn_mod, "REQUEST_DEADLINE", 0.5):
-            t = time.monotonic()
-            with self.assertRaisesRegex(P.XProtocolError, "too long"):
-                c.request(P.get_input_focus())
+        c.deadline = 0.5
+        t = time.monotonic()
+        with self.assertRaisesRegex(P.XProtocolError, "too long"):
+            c.request(P.get_input_focus())
         self.assertLess(time.monotonic() - t, 3)
 
     def test_oversized_and_non_utf8_titles(self):
@@ -975,7 +976,7 @@ def _good_setup(sock):
     sock.sendall(FakeX().setup_reply())
 
 
-class HostileServerTest(unittest.TestCase):
+class HostileServerKeycodeTest(unittest.TestCase):
     def test_bad_keycode_ranges_are_refused(self):
         for lo, hi in ((0, 255), (7, 255), (8, 7), (200, 100), (8, 0)):
             a = _hostile_pair(lambda s, lo=lo, hi=hi: (s.recv(1 << 12), s.sendall(_setup_with(lo, hi))))
@@ -1063,7 +1064,8 @@ def connect_pair_local(fake):
 class ContainerGuardTest(unittest.TestCase):
     def test_in_container_hints(self):
         from claude_arms.guest.__main__ import in_container
-        no = lambda p: False
+        def no(p):
+            return False
         self.assertTrue(in_container(exists=lambda p: p == "/.dockerenv", env={}))
         self.assertTrue(in_container(exists=lambda p: p == "/run/.containerenv", env={}))
         self.assertTrue(in_container(exists=no, env={"container": "podman"}))
@@ -1071,7 +1073,8 @@ class ContainerGuardTest(unittest.TestCase):
         self.assertTrue(in_container(exists=no, read=lambda p: "0::/kubepods/x\n", env={}))
         self.assertFalse(in_container(exists=no, read=lambda p: "0::/user.slice/session-2.scope\n", env={}))
 
-        wsl = lambda p: "Linux version 5.15 microsoft-standard-WSL2" if p == "/proc/version" else "0::/"
+        def wsl(p):
+            return "Linux version 5.15 microsoft-standard-WSL2" if p == "/proc/version" else "0::/"
         self.assertFalse(in_container(exists=no, read=wsl, env={"container": "wslg"}))
         self.assertTrue(in_container(exists=lambda p: p == "/.dockerenv", read=wsl, env={"container": "wslg"}))
 

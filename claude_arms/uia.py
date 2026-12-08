@@ -80,12 +80,12 @@ def rect_from_ltrb(left: Any, top: Any, right: Any, bottom: Any) -> Optional[Lis
     if any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in vals):
         return None
     try:
-        l, t, r, b = (int(v) for v in vals)
+        left, t, r, b = (int(v) for v in vals)
     except (ValueError, OverflowError):
         return None
-    if r <= l or b <= t or any(abs(v) > 1 << 24 for v in (l, t, r, b)):
+    if r <= left or b <= t or any(abs(v) > 1 << 24 for v in (left, t, r, b)):
         return None
-    return [l, t, r - l, b - t]
+    return [left, t, r - left, b - t]
 
 
 def runtime_id_text(rid: Any) -> str:

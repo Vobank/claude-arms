@@ -1,4 +1,3 @@
-import sys
 import unittest
 
 from claude_arms import keys as K
